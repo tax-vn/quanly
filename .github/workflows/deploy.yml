@@ -31,6 +31,8 @@ jobs:
           node-version: 22
 
       - name: Locate package.json and build
+        env:
+          FIREBASE_APPLET_CONFIG: ${{ secrets.FIREBASE_APPLET_CONFIG }}
         run: |
           PKG_PATH=$(find . -maxdepth 3 -name "package.json" -not -path "*/node_modules/*" | head -n 1)
           if [ -z "$PKG_PATH" ]; then
@@ -40,6 +42,14 @@ jobs:
           fi
           APP_DIR=$(dirname "$PKG_PATH")
           echo "Found project in: $APP_DIR"
+          if [ ! -f "$APP_DIR/firebase-applet-config.json" ] && [ -n "$FIREBASE_APPLET_CONFIG" ]; then
+            printf '%s\n' "$FIREBASE_APPLET_CONFIG" > "$APP_DIR/firebase-applet-config.json"
+            echo "Created firebase-applet-config.json from GitHub Secret."
+          fi
+          if [ ! -f "$APP_DIR/firebase-applet-config.json" ]; then
+            echo "ERROR: Thieu file firebase-applet-config.json! Hay upload file firebase-applet-config.json vao thu muc goc hoac tao GitHub Secret ten FIREBASE_APPLET_CONFIG."
+            exit 1
+          fi
           cd "$APP_DIR"
           npm install --legacy-peer-deps
           npm install react-is --no-save --legacy-peer-deps
@@ -61,5 +71,3 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
-      - name: Create firebase config
-  run: echo '${{ secrets.FIREBASE_APPLET_CONFIG }}' > firebase-applet-config.json
