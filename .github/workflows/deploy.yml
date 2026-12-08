@@ -61,3 +61,5 @@ jobs:
       - name: Deploy to GitHub Pages
         id: deployment
         uses: actions/deploy-pages@v4
+      - name: Create firebase config
+  run: echo '${{ secrets.FIREBASE_APPLET_CONFIG }}' > firebase-applet-config.json
