@@ -1,0 +1,508 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Building2, Link as LinkIcon, Save, X } from 'lucide-react';
+import {
+  CompanyDirectoryEntry,
+  JOB_PROGRESS_OPTIONS,
+  JobProgress,
+  JobRecord,
+} from '../types';
+import {
+  formatFee,
+  formatFeeInput,
+  getEffectiveProgress,
+  parseFee,
+  removeVietnameseTones,
+  toIsoDateString,
+} from '../utils/formatters';
+
+interface JobModalProps {
+  isOpen: boolean;
+  editingJob: JobRecord | null;
+  companyDirectory: CompanyDirectoryEntry[];
+  staffSuggestions: string[];
+  profileTypeSuggestions: string[];
+  onClose: () => void;
+  onSave: (entry: JobRecord) => void;
+}
+
+export const JobModal: React.FC<JobModalProps> = ({
+  isOpen,
+  editingJob,
+  companyDirectory,
+  staffSuggestions,
+  profileTypeSuggestions,
+  onClose,
+  onSave,
+}) => {
+  const [mst, setMst] = useState('');
+  const [tenCty, setTenCty] = useState('');
+  const [tenKhach, setTenKhach] = useState('');
+  const [fone, setFone] = useState('');
+  const [nhanVien, setNhanVien] = useState('');
+  const [loaiHs, setLoaiHs] = useState('');
+  const [phiStr, setPhiStr] = useState('');
+  const [ngayNhan, setNgayNhan] = useState('');
+  const [ngayKt, setNgayKt] = useState('');
+  const [tienDo, setTienDo] = useState<JobProgress>('Đang xử lý');
+  const [noiDung, setNoiDung] = useState('');
+  const [linkHs, setLinkHs] = useState('');
+  const [ghiChu, setGhiChu] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const [activeSuggestField, setActiveSuggestField] = useState<'mst' | 'ten_cty' | null>(
+    null
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (editingJob) {
+      setMst(editingJob.mst || '');
+      setTenCty(editingJob.ten_cty || '');
+      setTenKhach(editingJob.ten_khach || '');
+      setFone(editingJob.fone || '');
+      setNhanVien(editingJob.nhan_vien || '');
+      setLoaiHs(editingJob.loai_hs || '');
+      setPhiStr(parseFee(editingJob.phi) > 0 ? formatFee(editingJob.phi) : '');
+      setNgayNhan(toIsoDateString(editingJob.ngay_nhan) || editingJob.ngay_nhan || '');
+      setNgayKt(toIsoDateString(editingJob.ngay_kt) || editingJob.ngay_kt || '');
+      setTienDo(getEffectiveProgress(editingJob));
+      setNoiDung(editingJob.noi_dung || '');
+      setLinkHs(editingJob.link_hs || '');
+      setGhiChu(editingJob.ghi_chu || '');
+    } else {
+      const today = new Date();
+      const isoToday = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(
+        2,
+        '0'
+      )}-${String(today.getDate()).padStart(2, '0')}`;
+      setMst('');
+      setTenCty('');
+      setTenKhach('');
+      setFone('');
+      setNhanVien('');
+      setLoaiHs('');
+      setPhiStr('');
+      setNgayNhan(isoToday);
+      setNgayKt('');
+      setTienDo('Đang xử lý');
+      setNoiDung('');
+      setLinkHs('');
+      setGhiChu('');
+    }
+    setErrorMsg('');
+    setActiveSuggestField(null);
+  }, [isOpen, editingJob]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => window.removeEventListener('keydown', handleKey);
+  }, [isOpen, onClose]);
+
+  const suggestions = useMemo(() => {
+    if (!activeSuggestField) return [];
+    const rawQuery = activeSuggestField === 'mst' ? mst : tenCty;
+    const query = removeVietnameseTones(rawQuery.trim().toLowerCase());
+    if (!query) return companyDirectory.slice(0, 6);
+
+    return companyDirectory
+      .filter((item) => {
+        const haystack = removeVietnameseTones(
+          `${item.mst} ${item.ten_cty} ${item.ten_khach}`.toLowerCase()
+        );
+        return haystack.includes(query);
+      })
+      .slice(0, 6);
+  }, [activeSuggestField, mst, tenCty, companyDirectory]);
+
+  if (!isOpen) return null;
+
+  const applySuggestion = (item: CompanyDirectoryEntry) => {
+    setMst(item.mst);
+    setTenCty(item.ten_cty);
+    if (item.ten_khach) setTenKhach(item.ten_khach);
+    if (item.sdt) setFone(item.sdt);
+    setActiveSuggestField(null);
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanMst = mst.trim();
+    const cleanTenCty = tenCty.trim();
+
+    if (!cleanMst || !cleanTenCty) {
+      setErrorMsg('Vui lòng nhập đầy đủ Mã Số Thuế và Tên Công Ty.');
+      return;
+    }
+
+    const cleanLink = linkHs.trim();
+    if (cleanLink) {
+      try {
+        const parsed = new URL(cleanLink);
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          setErrorMsg('Link hồ sơ phải bắt đầu bằng http:// hoặc https://');
+          return;
+        }
+      } catch {
+        setErrorMsg('Link tải hồ sơ không đúng định dạng URL hợp lệ.');
+        return;
+      }
+    }
+
+    onSave({
+      mst: cleanMst,
+      ten_cty: cleanTenCty,
+      ten_khach: tenKhach.trim(),
+      fone: fone.trim(),
+      nhan_vien: nhanVien.trim(),
+      loai_hs: loaiHs.trim(),
+      phi: parseFee(phiStr),
+      ngay_nhan: ngayNhan,
+      ngay_kt: ngayKt,
+      noi_dung: noiDung.trim(),
+      link_hs: cleanLink,
+      ghi_chu: ghiChu.trim(),
+      tien_do: tienDo,
+    });
+  };
+
+  const renderSuggestionDropdown = () => {
+    if (!activeSuggestField || suggestions.length === 0) return null;
+    return (
+      <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-[#CBD5E1] rounded-lg shadow-lg z-30 max-h-56 overflow-y-auto py-1">
+        <div className="px-3 py-1.5 text-[11px] font-medium text-[#64748B] border-b border-[#F1F5F9]">
+          Gợi ý từ danh bạ 2 phân hệ (chọn để tự điền)
+        </div>
+        {suggestions.map((item) => (
+          <button
+            key={item.mst}
+            type="button"
+            onMouseDown={(ev) => {
+              ev.preventDefault();
+              applySuggestion(item);
+            }}
+            className="w-full px-3 py-2 text-left hover:bg-[#EFF6FF] transition-colors flex items-start justify-between gap-3"
+          >
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="font-mono tabular-nums text-xs font-semibold text-[#1D4ED8]">
+                  {item.mst}
+                </span>
+                <span className="text-xs font-medium text-[#0F172A] truncate">
+                  {item.ten_cty}
+                </span>
+              </div>
+              {(item.ten_khach || item.sdt) && (
+                <div className="text-[11px] text-[#64748B] mt-0.5 truncate">
+                  {[item.ten_khach, item.sdt].filter(Boolean).join(' · ')}
+                </div>
+              )}
+            </div>
+            <span className="text-[10px] font-medium text-[#64748B] shrink-0 mt-0.5">
+              {item.source === 'both'
+                ? 'Cả 2 mục'
+                : item.source === 'jobs'
+                ? 'Công việc'
+                : 'Tạm ngưng'}
+            </span>
+          </button>
+        ))}
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="job-modal-title"
+    >
+      <div className="w-full max-w-3xl max-h-[90vh] bg-white border border-[#E2E8F0] rounded-xl shadow-xl flex flex-col overflow-hidden">
+        {/* Header */}
+        <div className="px-6 py-4 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <Building2 className="w-4 h-4 text-[#1D4ED8]" />
+            <h3 id="job-modal-title" className="text-base font-semibold text-[#0F172A]">
+              {editingJob ? 'Cập nhật hồ sơ công việc' : 'Thêm hồ sơ công việc mới'}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng"
+            className="p-1.5 text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-md"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Form Body */}
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-6 space-y-6">
+          {errorMsg && (
+            <div className="px-4 py-3 text-xs font-medium text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded-lg">
+              {errorMsg}
+            </div>
+          )}
+
+          {/* Section 1: Customer info */}
+          <div className="space-y-4">
+            <div className="pb-2 border-b border-[#E2E8F0] flex items-center justify-between">
+              <h4 className="text-xs font-semibold text-[#334155]">
+                Thông tin doanh nghiệp & khách hàng
+              </h4>
+              {companyDirectory.length > 0 && (
+                <span className="text-[11px] text-[#64748B]">
+                  Gõ MST hoặc Tên công ty để tự động điền
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+              <div className="md:col-span-4 relative">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Mã Số Thuế <span className="text-[#DC2626]">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={mst}
+                  onChange={(e) => setMst(e.target.value)}
+                  onFocus={() => setActiveSuggestField('mst')}
+                  onBlur={() => setTimeout(() => setActiveSuggestField(null), 150)}
+                  placeholder="Nhập MST..."
+                  autoComplete="off"
+                  required
+                  className="w-full px-3 py-2 text-[13px] font-mono tabular-nums bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+                {activeSuggestField === 'mst' && renderSuggestionDropdown()}
+              </div>
+
+              <div className="md:col-span-8 relative">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Tên Công Ty <span className="text-[#DC2626]">*</span>
+                </label>
+                <input
+                  type="text"
+                  value={tenCty}
+                  onChange={(e) => setTenCty(e.target.value)}
+                  onFocus={() => setActiveSuggestField('ten_cty')}
+                  onBlur={() => setTimeout(() => setActiveSuggestField(null), 150)}
+                  placeholder="Nhập tên công ty..."
+                  autoComplete="off"
+                  required
+                  className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+                {activeSuggestField === 'ten_cty' && renderSuggestionDropdown()}
+              </div>
+
+              <div className="md:col-span-6">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Tên Khách Hàng / Người liên hệ
+                </label>
+                <input
+                  type="text"
+                  value={tenKhach}
+                  onChange={(e) => setTenKhach(e.target.value)}
+                  placeholder="Người đại diện hoặc liên hệ"
+                  className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+              </div>
+
+              <div className="md:col-span-6">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Số Điện Thoại
+                </label>
+                <input
+                  type="text"
+                  value={fone}
+                  onChange={(e) => setFone(e.target.value)}
+                  placeholder="Số điện thoại liên hệ"
+                  className="w-full px-3 py-2 text-[13px] font-mono tabular-nums bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Section 2: Job details */}
+          <div className="space-y-4">
+            <div className="pb-2 border-b border-[#E2E8F0]">
+              <h4 className="text-xs font-semibold text-[#334155]">
+                Thông tin công việc & tiến độ
+              </h4>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
+              <div className="md:col-span-4">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Nhân Viên Thực Hiện
+                </label>
+                <input
+                  type="text"
+                  list="staff-suggestions-list"
+                  value={nhanVien}
+                  onChange={(e) => setNhanVien(e.target.value)}
+                  placeholder="Tên nhân viên"
+                  className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+                <datalist id="staff-suggestions-list">
+                  {staffSuggestions.map((s) => (
+                    <option key={s} value={s} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Loại Hồ Sơ
+                </label>
+                <input
+                  type="text"
+                  list="profile-type-suggestions-list"
+                  value={loaiHs}
+                  onChange={(e) => setLoaiHs(e.target.value)}
+                  placeholder="VD: Báo cáo thuế, Thay đổi GPKD..."
+                  className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+                <datalist id="profile-type-suggestions-list">
+                  {profileTypeSuggestions.map((t) => (
+                    <option key={t} value={t} />
+                  ))}
+                </datalist>
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Số Tiền Phí (VNĐ)
+                </label>
+                <div className="relative">
+                  <input
+                    type="text"
+                    value={phiStr}
+                    onChange={(e) => setPhiStr(formatFeeInput(e.target.value))}
+                    placeholder="0"
+                    className="w-full pl-3 pr-12 py-2 text-[13px] text-right font-mono tabular-nums bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                  />
+                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#64748B] pointer-events-none">
+                    VNĐ
+                  </span>
+                </div>
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Tiến Độ
+                </label>
+                <select
+                  value={tienDo}
+                  onChange={(e) => setTienDo(e.target.value as JobProgress)}
+                  className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                >
+                  {JOB_PROGRESS_OPTIONS.map((opt) => (
+                    <option key={opt} value={opt}>
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Ngày Nhận
+                </label>
+                <input
+                  type="date"
+                  value={ngayNhan}
+                  onChange={(e) => setNgayNhan(e.target.value)}
+                  className="w-full px-3 py-2 text-[13px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+              </div>
+
+              <div className="md:col-span-4">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Ngày Kết Thúc / Trả KQ
+                </label>
+                <input
+                  type="date"
+                  value={ngayKt}
+                  onChange={(e) => setNgayKt(e.target.value)}
+                  className="w-full px-3 py-2 text-[13px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+              </div>
+
+              <div className="md:col-span-12">
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Nội Dung Công Việc
+                </label>
+                <textarea
+                  rows={2}
+                  value={noiDung}
+                  onChange={(e) => setNoiDung(e.target.value)}
+                  placeholder="Mô tả chi tiết nội dung công việc cần thực hiện..."
+                  className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Section 3: Extras */}
+          <div className="space-y-4">
+            <div className="pb-2 border-b border-[#E2E8F0]">
+              <h4 className="text-xs font-semibold text-[#334155]">Bổ sung & lưu trữ</h4>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Link Tải Hồ Sơ
+                </label>
+                <div className="relative">
+                  <LinkIcon className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="url"
+                    value={linkHs}
+                    onChange={(e) => setLinkHs(e.target.value)}
+                    placeholder="https://drive.google.com/..."
+                    className="w-full pl-9 pr-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1.5">
+                  Ghi Chú
+                </label>
+                <input
+                  type="text"
+                  value={ghiChu}
+                  onChange={(e) => setGhiChu(e.target.value)}
+                  placeholder="Ghi chú thêm..."
+                  className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Footer inside form so Enter submits properly */}
+          <div className="pt-4 border-t border-[#E2E8F0] flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] hover:bg-[#F8FAFC] rounded-lg transition-colors"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
+            >
+              <Save className="w-3.5 h-3.5" />
+              Lưu & Đồng bộ Cloud
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,634 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertCircle,
+  ArrowRight,
+  CheckCircle2,
+  Clock,
+  Cloud,
+  Plus,
+} from 'lucide-react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { JobRecord, SuspensionRecord, ViewKey } from '../types';
+import {
+  formatDateDisplay,
+  formatFee,
+  getDeadlineInfo,
+  getEffectiveProgress,
+  parseFee,
+} from '../utils/formatters';
+
+interface DashboardViewProps {
+  jobs: JobRecord[];
+  suspensions: SuspensionRecord[];
+  isConfigured: boolean;
+  isLoading: boolean;
+  onNavigate: (view: ViewKey) => void;
+  onNavigateUrgentJobs: () => void;
+  onEditJob: (index: number) => void;
+  onMarkJobDone: (index: number) => void;
+  onOpenNewJob: () => void;
+  onOpenNewSuspension: () => void;
+  onOpenConfig: () => void;
+}
+
+export const DashboardView: React.FC<DashboardViewProps> = ({
+  jobs,
+  suspensions,
+  isConfigured,
+  isLoading,
+  onNavigate,
+  onNavigateUrgentJobs,
+  onEditJob,
+  onMarkJobDone,
+  onOpenNewJob,
+  onOpenNewSuspension,
+  onOpenConfig,
+}) => {
+  const [chartMetric, setChartMetric] = useState<'revenue' | 'count'>('revenue');
+  const [breakdownTab, setBreakdownTab] = useState<'profileType' | 'suspensionStatus'>(
+    'profileType'
+  );
+
+  const stats = useMemo(() => {
+    const jobsRevenue = jobs.reduce((sum, j) => sum + parseFee(j.phi), 0);
+    const suspensionsRevenue = suspensions.reduce((sum, s) => sum + parseFee(s.phi), 0);
+    const totalRevenue = jobsRevenue + suspensionsRevenue;
+
+    let completedJobs = 0;
+    let inProgressJobs = 0;
+    let overdueCount = 0;
+    let soonCount = 0;
+
+    const urgentJobs: Array<{
+      index: number;
+      job: JobRecord;
+      level: 'overdue' | 'soon';
+      label: string;
+      daysDiff: number;
+    }> = [];
+
+    const staffMap = new Map<string, { name: string; revenue: number; count: number }>();
+    const profileTypeMap = new Map<string, { name: string; revenue: number; count: number }>();
+
+    jobs.forEach((job, index) => {
+      const progress = getEffectiveProgress(job);
+      if (progress === 'Hoàn thành' || progress === 'Đã trả KQ') {
+        completedJobs++;
+      } else {
+        inProgressJobs++;
+      }
+
+      const deadline = getDeadlineInfo(job);
+      if (deadline.level === 'overdue') {
+        overdueCount++;
+        urgentJobs.push({
+          index,
+          job,
+          level: 'overdue',
+          label: deadline.label,
+          daysDiff: deadline.daysDiff ?? -999,
+        });
+      } else if (deadline.level === 'soon') {
+        soonCount++;
+        urgentJobs.push({
+          index,
+          job,
+          level: 'soon',
+          label: deadline.label,
+          daysDiff: deadline.daysDiff ?? 0,
+        });
+      }
+
+      const staffKey = job.nhan_vien?.trim() || 'Chưa phân công';
+      const curStaff = staffMap.get(staffKey) || { name: staffKey, revenue: 0, count: 0 };
+      curStaff.revenue += parseFee(job.phi);
+      curStaff.count += 1;
+      staffMap.set(staffKey, curStaff);
+
+      const typeKey = job.loai_hs?.trim() || 'Chưa phân loại';
+      const curType = profileTypeMap.get(typeKey) || { name: typeKey, revenue: 0, count: 0 };
+      curType.revenue += parseFee(job.phi);
+      curType.count += 1;
+      profileTypeMap.set(typeKey, curType);
+    });
+
+    const suspensionStatusMap = new Map<
+      string,
+      { name: string; revenue: number; count: number }
+    >();
+    suspensions.forEach((s) => {
+      const statusKey = s.trangthai?.trim() || 'Chưa cập nhật';
+      const cur = suspensionStatusMap.get(statusKey) || {
+        name: statusKey,
+        revenue: 0,
+        count: 0,
+      };
+      cur.revenue += parseFee(s.phi);
+      cur.count += 1;
+      suspensionStatusMap.set(statusKey, cur);
+    });
+
+    urgentJobs.sort((a, b) => a.daysDiff - b.daysDiff);
+
+    const staffChartData = Array.from(staffMap.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 8);
+
+    const profileTypes = Array.from(profileTypeMap.values()).sort(
+      (a, b) => b.count - a.count
+    );
+    const suspensionStatuses = Array.from(suspensionStatusMap.values()).sort(
+      (a, b) => b.count - a.count
+    );
+
+    return {
+      jobsRevenue,
+      suspensionsRevenue,
+      totalRevenue,
+      completedJobs,
+      inProgressJobs,
+      overdueCount,
+      soonCount,
+      urgentJobs,
+      staffChartData,
+      profileTypes,
+      suspensionStatuses,
+    };
+  }, [jobs, suspensions]);
+
+  const activeBreakdownList =
+    breakdownTab === 'profileType' ? stats.profileTypes : stats.suspensionStatuses;
+  const maxBreakdownCount = Math.max(
+    1,
+    ...activeBreakdownList.map((item) => item.count)
+  );
+
+  if (isLoading && jobs.length === 0 && suspensions.length === 0) {
+    return (
+      <div className="space-y-6">
+        <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+          {[0, 1, 2, 3].map((idx) => (
+            <div
+              key={idx}
+              className="bg-white border border-[#E2E8F0] rounded-xl p-5 h-[116px] animate-pulse"
+            >
+              <div className="h-3.5 w-28 bg-[#E2E8F0] rounded mb-4" />
+              <div className="h-7 w-36 bg-[#E2E8F0] rounded mb-3" />
+              <div className="h-3 w-44 bg-[#F1F5F9] rounded" />
+            </div>
+          ))}
+        </div>
+        <div className="bg-white border border-[#E2E8F0] rounded-xl h-80 animate-pulse" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Gentle setup notice when GitHub is not yet configured */}
+      {!isConfigured && (
+        <div className="bg-white border border-[#E2E8F0] rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="text-sm font-semibold text-[#0F172A]">
+              Chưa kết nối kho dữ liệu GitHub Cloud
+            </h2>
+            <p className="text-xs text-[#475569] leading-relaxed">
+              Kết nối kho GitHub dùng chung cho <span className="font-mono text-[#0F172A]">database.json</span> và{' '}
+              <span className="font-mono text-[#0F172A]">data.json</span> để tự động tải dữ liệu cũ và đồng bộ đa thiết bị. Bạn vẫn có thể nhập liệu cục bộ ngay bây giờ.
+            </p>
+          </div>
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenConfig}
+              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              Kết nối GitHub
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 4 KPI Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 flex flex-col justify-between">
+          <div className="text-xs font-medium text-[#64748B]">
+            Tổng doanh thu kết hợp
+          </div>
+          <div className="mt-2 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold tracking-tight font-mono tabular-nums text-[#0F172A]">
+              {formatFee(stats.totalRevenue)}
+            </span>
+            <span className="text-xs font-medium text-[#64748B]">VNĐ</span>
+          </div>
+          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B] truncate">
+            <span className="tabular-nums">Công việc: {formatFee(stats.jobsRevenue)}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">Tạm ngưng: {formatFee(stats.suspensionsRevenue)}</span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('jobs')}
+          className="text-left bg-white border border-[#E2E8F0] hover:border-[#CBD5E1] rounded-xl p-5 flex flex-col justify-between transition-colors"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
+            <span>Hồ sơ công việc</span>
+            <ArrowRight className="w-3.5 h-3.5 text-[#94A3B8]" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight font-mono tabular-nums text-[#0F172A]">
+              {jobs.length}
+            </span>
+            <span className="text-xs text-[#64748B]">hồ sơ</span>
+          </div>
+          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B]">
+            <span className="tabular-nums">Đang xử lý: {stats.inProgressJobs}</span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums text-[#16A34A] font-medium">
+              Hoàn thành: {stats.completedJobs}
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => onNavigate('suspensions')}
+          className="text-left bg-white border border-[#E2E8F0] hover:border-[#CBD5E1] rounded-xl p-5 flex flex-col justify-between transition-colors"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
+            <span>Công ty tạm ngưng</span>
+            <ArrowRight className="w-3.5 h-3.5 text-[#94A3B8]" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span className="text-2xl font-bold tracking-tight font-mono tabular-nums text-[#0F172A]">
+              {suspensions.length}
+            </span>
+            <span className="text-xs text-[#64748B]">doanh nghiệp</span>
+          </div>
+          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B]">
+            <span className="tabular-nums">
+              Phí: {formatFee(stats.suspensionsRevenue)} VNĐ
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="tabular-nums">{stats.suspensionStatuses.length} nhóm trạng thái</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={onNavigateUrgentJobs}
+          className="text-left bg-white border border-[#E2E8F0] hover:border-[#CBD5E1] rounded-xl p-5 flex flex-col justify-between transition-colors"
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
+            <span>Cảnh báo hạn trả KQ</span>
+            <ArrowRight className="w-3.5 h-3.5 text-[#94A3B8]" />
+          </div>
+          <div className="mt-2 flex items-baseline gap-2">
+            <span
+              className={`text-2xl font-bold tracking-tight font-mono tabular-nums ${
+                stats.overdueCount > 0
+                  ? 'text-[#DC2626]'
+                  : stats.soonCount > 0
+                  ? 'text-[#D97706]'
+                  : 'text-[#16A34A]'
+              }`}
+            >
+              {stats.overdueCount + stats.soonCount}
+            </span>
+            <span className="text-xs text-[#64748B]">hồ sơ cần xử lý</span>
+          </div>
+          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs">
+            <span
+              className={`tabular-nums font-medium ${
+                stats.overdueCount > 0 ? 'text-[#DC2626]' : 'text-[#64748B]'
+              }`}
+            >
+              Quá hạn: {stats.overdueCount}
+            </span>
+            <span className="text-[#CBD5E1]" aria-hidden="true">
+              ·
+            </span>
+            <span
+              className={`tabular-nums font-medium ${
+                stats.soonCount > 0 ? 'text-[#D97706]' : 'text-[#64748B]'
+              }`}
+            >
+              Sắp đến hạn: {stats.soonCount}
+            </span>
+          </div>
+        </button>
+      </div>
+
+      {/* Charts & Breakdown Row */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-5">
+        {/* Left: Staff Revenue / Workload BarChart */}
+        <div className="xl:col-span-7 bg-white border border-[#E2E8F0] rounded-xl p-5 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A]">
+                Hiệu suất theo nhân viên thực hiện
+              </h2>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                Thống kê từ danh sách công việc & khách hàng
+              </p>
+            </div>
+            <div className="inline-flex items-center p-1 bg-[#F1F5F9] rounded-lg">
+              <button
+                type="button"
+                onClick={() => setChartMetric('revenue')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  chartMetric === 'revenue'
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Doanh thu (VNĐ)
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartMetric('count')}
+                className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  chartMetric === 'count'
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Số hồ sơ
+              </button>
+            </div>
+          </div>
+
+          {stats.staffChartData.length === 0 ? (
+            <div className="flex-1 min-h-[260px] flex flex-col items-center justify-center text-center py-8 px-4 border border-dashed border-[#E2E8F0] rounded-lg">
+              <p className="text-sm font-medium text-[#334155]">
+                Chưa có dữ liệu công việc để thống kê
+              </p>
+              <p className="text-xs text-[#64748B] mt-1 mb-4">
+                Thêm hồ sơ mới hoặc đồng bộ từ GitHub để xem biểu đồ phân bổ theo nhân viên.
+              </p>
+              <button
+                type="button"
+                onClick={onOpenNewJob}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Thêm công việc đầu tiên
+              </button>
+            </div>
+          ) : (
+            <div className="h-[270px] w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart
+                  data={stats.staffChartData}
+                  margin={{ top: 8, right: 12, left: 4, bottom: 8 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                  <XAxis
+                    dataKey="name"
+                    tick={{ fontSize: 12, fill: '#475569' }}
+                    axisLine={{ stroke: '#E2E8F0' }}
+                    tickLine={false}
+                    interval={0}
+                    tickFormatter={(val: string) =>
+                      val.length > 14 ? `${val.slice(0, 14)}…` : val
+                    }
+                  />
+                  <YAxis
+                    tick={{ fontSize: 11, fill: '#64748B' }}
+                    axisLine={false}
+                    tickLine={false}
+                    width={chartMetric === 'revenue' ? 72 : 36}
+                    tickFormatter={(val: number) => {
+                      if (chartMetric === 'count') return String(val);
+                      if (val >= 1_000_000) return `${(val / 1_000_000).toFixed(1)}tr`;
+                      if (val >= 1_000) return `${Math.round(val / 1_000)}k`;
+                      return String(val);
+                    }}
+                  />
+                  <Tooltip
+                    cursor={{ fill: '#F1F5F9' }}
+                    contentStyle={{
+                      backgroundColor: '#FFFFFF',
+                      border: '1px solid #E2E8F0',
+                      borderRadius: '8px',
+                      fontSize: '12px',
+                      boxShadow: '0 4px 12px rgba(15, 23, 42, 0.08)',
+                    }}
+                    formatter={(value: unknown) => {
+                      const num = Number(value) || 0;
+                      return chartMetric === 'revenue'
+                        ? [`${formatFee(num)} VNĐ`, 'Doanh thu']
+                        : [`${num} hồ sơ`, 'Số lượng'];
+                    }}
+                  />
+                  <Bar
+                    dataKey={chartMetric}
+                    fill="#1D4ED8"
+                    radius={[5, 5, 0, 0]}
+                    maxBarSize={44}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+
+        {/* Right: Category Breakdown */}
+        <div className="xl:col-span-5 bg-white border border-[#E2E8F0] rounded-xl p-5 flex flex-col">
+          <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+            <h2 className="text-sm font-semibold text-[#0F172A]">
+              Cơ cấu hồ sơ & trạng thái
+            </h2>
+            <div className="inline-flex items-center p-1 bg-[#F1F5F9] rounded-lg">
+              <button
+                type="button"
+                onClick={() => setBreakdownTab('profileType')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  breakdownTab === 'profileType'
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Loại hồ sơ
+              </button>
+              <button
+                type="button"
+                onClick={() => setBreakdownTab('suspensionStatus')}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                  breakdownTab === 'suspensionStatus'
+                    ? 'bg-white text-[#0F172A] shadow-xs'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Tạm ngưng
+              </button>
+            </div>
+          </div>
+
+          {activeBreakdownList.length === 0 ? (
+            <div className="flex-1 min-h-[240px] flex flex-col items-center justify-center text-center py-6 px-4 border border-dashed border-[#E2E8F0] rounded-lg">
+              <p className="text-sm font-medium text-[#334155]">Chưa có dữ liệu phân loại</p>
+              <p className="text-xs text-[#64748B] mt-1 mb-4">
+                {breakdownTab === 'profileType'
+                  ? 'Các loại hồ sơ sẽ tự động tổng hợp khi có công việc.'
+                  : 'Các trạng thái tạm ngưng sẽ tự động tổng hợp khi có doanh nghiệp.'}
+              </p>
+              <button
+                type="button"
+                onClick={
+                  breakdownTab === 'profileType' ? onOpenNewJob : onOpenNewSuspension
+                }
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {breakdownTab === 'profileType' ? 'Thêm công việc' : 'Thêm công ty tạm ngưng'}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3.5 overflow-y-auto max-h-[270px] pr-1">
+              {activeBreakdownList.slice(0, 8).map((item) => {
+                const widthPct = Math.max(8, Math.round((item.count / maxBreakdownCount) * 100));
+                return (
+                  <div key={item.name} className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-3 text-xs">
+                      <span className="font-medium text-[#0F172A] truncate" title={item.name}>
+                        {item.name}
+                      </span>
+                      <span className="shrink-0 font-mono tabular-nums text-[#475569]">
+                        <strong className="text-[#0F172A]">{item.count}</strong> ·{' '}
+                        {formatFee(item.revenue)} đ
+                      </span>
+                    </div>
+                    <div className="h-2 w-full bg-[#F1F5F9] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-[#1D4ED8]/80 rounded-full transition-all duration-300"
+                        style={{ width: `${widthPct}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Actionable Table: Urgent Deadlines */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-[#0F172A]">
+              Hồ sơ cần chú ý (Quá hạn & Sắp đến hạn trong 3 ngày)
+            </h2>
+            <p className="text-xs text-[#64748B] mt-0.5">
+              Chỉ hiển thị các công việc chưa hoàn thành có ngày trả kết quả sắp đến hoặc đã quá hạn
+            </p>
+          </div>
+          {stats.urgentJobs.length > 0 && (
+            <button
+              type="button"
+              onClick={onNavigateUrgentJobs}
+              className="text-xs font-semibold text-[#1D4ED8] hover:text-[#1E40AF] inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              Xem trong danh sách công việc
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {stats.urgentJobs.length === 0 ? (
+          <div className="px-6 py-10 text-center">
+            <CheckCircle2 className="w-8 h-8 text-[#16A34A] mx-auto mb-2.5" />
+            <p className="text-sm font-medium text-[#0F172A]">
+              Không có hồ sơ nào quá hạn hoặc sắp đến hạn
+            </p>
+            <p className="text-xs text-[#64748B] mt-1">
+              Tất cả các hồ sơ có hẹn ngày trả kết quả đều đang đúng tiến độ hoặc đã hoàn thành.
+            </p>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[12px] font-semibold text-[#475569]">
+                  <th className="py-3 px-4 whitespace-nowrap">MST</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Tên Công Ty</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Loại Hồ Sơ</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Nhân Viên</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Ngày Trả KQ</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Cảnh Báo</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Thao Tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0] text-[13px]">
+                {stats.urgentJobs.slice(0, 10).map(({ index, job, level, label }) => (
+                  <tr
+                    key={`${job.mst}-${index}`}
+                    className="hover:bg-[#F8FAFC] transition-colors"
+                  >
+                    <td className="py-3 px-4 font-mono tabular-nums font-medium text-[#1D4ED8] whitespace-nowrap">
+                      {job.mst}
+                    </td>
+                    <td className="py-3 px-4 font-medium text-[#0F172A] max-w-[260px] truncate" title={job.ten_cty}>
+                      {job.ten_cty}
+                    </td>
+                    <td className="py-3 px-4 text-[#475569] whitespace-nowrap">
+                      {job.loai_hs || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-[#475569] whitespace-nowrap">
+                      {job.nhan_vien || '—'}
+                    </td>
+                    <td className="py-3 px-4 font-mono tabular-nums text-[#334155] whitespace-nowrap">
+                      {formatDateDisplay(job.ngay_kt)}
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center gap-1.5 text-xs font-semibold ${
+                          level === 'overdue' ? 'text-[#DC2626]' : 'text-[#D97706]'
+                        }`}
+                      >
+                        {level === 'overdue' ? (
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <Clock className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        {label}
+                      </span>
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap space-x-2">
+                      <button
+                        type="button"
+                        onClick={() => onMarkJobDone(index)}
+                        className="px-2.5 py-1 text-xs font-medium text-[#16A34A] hover:bg-[#F0FDF4] rounded-md transition-colors"
+                      >
+                        Hoàn thành
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onEditJob(index)}
+                        className="px-2.5 py-1 text-xs font-medium text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md transition-colors"
+                      >
+                        Chi tiết
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

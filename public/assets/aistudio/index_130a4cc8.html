@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Quản Lý Công Việc & Khách Hàng</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        :root {
+            --primary-color: #0d6efd;
+            --bg-color: #f4f7f6;
+        }
+        body {
+            background-color: var(--bg-color);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            color: #333;
+        }
+        .app-header {
+            background: linear-gradient(135deg, #0d6efd, #0dcaf0);
+            color: white;
+            padding: 1.5rem 0;
+            margin-bottom: 2rem;
+            box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+        }
+        .main-container {
+            background: white;
+            border-radius: 12px;
+            padding: 24px;
+            box-shadow: 0 5px 20px rgba(0,0,0,0.05);
+            margin-bottom: 30px;
+        }
+        .table-responsive {
+            max-height: 70vh;
+            overflow-y: auto;
+        }
+        /* Sticky header */
+        .table thead th {
+            position: sticky;
+            top: 0;
+            background-color: #212529;
+            color: white;
+            z-index: 1;
+            white-space: nowrap;
+        }
+        .table td {
+            vertical-align: middle;
+            white-space: nowrap;
+        }
+        .table td.wrap-text {
+            white-space: normal;
+            min-width: 200px;
+        }
+        .summary-row {
+            background-color: #fff3cd !important;
+            font-weight: bold;
+            position: sticky;
+            bottom: 0;
+            z-index: 1;
+            box-shadow: 0 -2px 10px rgba(0,0,0,0.05);
+        }
+        .summary-row td {
+            border-top: 2px solid #ffc107;
+        }
+        .fee-col {
+            text-align: right;
+            font-family: monospace;
+            font-size: 1.1em;
+            color: #198754;
+            font-weight: 600;
+        }
+        .action-btns .btn {
+            padding: 0.25rem 0.5rem;
+            font-size: 0.875rem;
+        }
+        /* Status badge styling */
+        .status-badge {
+            font-size: 0.85em;
+            padding: 5px 10px;
+            border-radius: 20px;
+        }
+        /* Loading Overlay */
+        #loadingOverlay {
+            position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(255,255,255,0.9); z-index: 10000;
+            display: none; align-items: center; justify-content: center; flex-direction: column;
+            backdrop-filter: blur(5px);
+        }
+        .truncate-link {
+            display: inline-block;
+            max-width: 150px;
+            white-space: nowrap;
+            overflow: hidden;
+            text-overflow: ellipsis;
+            vertical-align: middle;
+        }
+        .required-star {
+            color: red;
+        }
+    </style>
+</head>
+<body>
+    <div id="loadingOverlay">
+        <div class="spinner-border text-primary" role="status" style="width: 3rem; height: 3rem;"></div>
+        <h4 class="mt-3 text-primary fw-bold" id="loadingText">Đang xử lý...</h4>
+    </div>
+
+    <header class="app-header">
+        <div class="container-fluid d-flex justify-content-between align-items-center">
+            <h2 class="mb-0 fw-bold"><i class="fas fa-briefcase me-2"></i> Quản Lý Công Việc & Khách Hàng</h2>
+            <div>
+                <span id="syncStatusBadge" class="badge bg-secondary me-3 fs-6"><i class="fas fa-cloud-slash"></i> Chưa kết nối</span>
+                <button class="btn btn-light btn-sm fw-bold shadow-sm" onclick="app.openConfigModal()">
+                    <i class="fas fa-cog"></i> Cài Đặt GitHub
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <div class="container-fluid px-4">
+        <div class="main-container">
+            <div class="row mb-4 align-items-center">
+                <div class="col-md-7 d-flex flex-wrap gap-2 mb-2 mb-md-0">
+                    <button class="btn btn-primary shadow-sm" onclick="app.openDataModal()"><i class="fas fa-plus me-1"></i> Thêm Mới</button>
+                    <button class="btn btn-info text-white shadow-sm" onclick="app.manualSync()"><i class="fas fa-sync-alt me-1"></i> Làm mới Data</button>
+                    <button class="btn btn-outline-secondary shadow-sm" onclick="app.exportData()"><i class="fas fa-download me-1"></i> Backup (JSON)</button>
+                    <label class="btn btn-outline-warning mb-0 shadow-sm text-dark fw-bold">
+                        <i class="fas fa-upload me-1"></i> Import Data
+                        <input type="file" id="fileImport" accept=".json" style="display: none;" onchange="app.handleImport(event)">
+                    </label>
+                </div>
+                <div class="col-md-5">
+                    <div class="input-group shadow-sm">
+                        <span class="input-group-text bg-white border-end-0"><i class="fas fa-search text-muted"></i></span>
+                        <input type="text" id="searchInput" class="form-control border-start-0" placeholder="Tìm kiếm theo MST, Tên Cty, Khách hàng, Nội dung..." oninput="app.renderTable()">
+                    </div>
+                </div>
+            </div>
+
+            <div class="table-responsive">
+                <table class="table table-hover table-bordered" id="mainTable">
+                    <thead>
+                        <tr>
+                            <th width="50" class="text-center">STT</th>
+                            <th>Mã Số Thuế</th>
+                            <th>Tên Công Ty</th>
+                            <th>Khách Hàng</th>
+                            <th>SĐT</th>
+                            <th>Nhân Viên</th>
+                            <th>Loại Hồ Sơ</th>
+                            <th>Ngày Nhận</th>
+                            <th>Ngày Trả KQ</th>
+                            <th class="wrap-text">Nội Dung Công Việc</th>
+                            <th class="text-end">Số Tiền Phí (VNĐ)</th>
+                            <th class="wrap-text">Ghi Chú</th>
+                            <th>Link Hồ Sơ</th>
+                            <th width="90" class="text-center">Thao Tác</th>
+                        </tr>
+                    </thead>
+                    <tbody id="tableBody">
+                        <!-- Data rows will be injected here -->
+                    </tbody>
+                    <tfoot id="tableFoot" style="display: none;">
+                        <tr class="summary-row">
+                            <td colspan="4" class="text-end fs-5"><strong>TỔNG CỘNG:</strong></td>
+                            <td colspan="6" class="text-start fs-5"><span class="badge bg-primary text-white" id="totalRowsCount">0</span> dòng đang hiển thị</td>
+                            <td id="totalFeeAmount" class="fee-col fs-5 text-danger">0</td>
+                            <td colspan="3"></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        </div>
+    </div>
+
+    <!-- Modal Entry Form -->
+    <div class="modal fade" id="dataModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+      <div class="modal-dialog modal-xl modal-dialog-centered modal-dialog-scrollable">
+        <div class="modal-content">
+          <div class="modal-header bg-primary text-white">
+            <h5 class="modal-title fw-bold" id="dataModalTitle"><i class="fas fa-edit me-2"></i> Thông Tin Công Việc</h5>
+            <button type="button" class="btn-close btn-close-white" onclick="app.closeDataModal()"></button>
+          </div>
+          <div class="modal-body bg-light">
+            <form id="dataEntryForm">
+                <input type="hidden" id="editItemIndex" value="-1">
+                
+                <div class="row bg-white p-3 rounded shadow-sm mb-3">
+                    <h6 class="text-primary border-bottom pb-2 mb-3">Thông Tin Khách Hàng</h6>
+                    <div class="col-md-3 mb-3">
+                        <label class="form-label fw-semibold">Mã Số Thuế <span class="required-star">*</span></label>
+                        <input type="text" class="form-control" id="f_mst" required placeholder="Nhập MST">
+                    </div>
+                    <div class="col-md-9 mb-3">
+                        <label class="form-label fw-semibold">Tên Công Ty <span class="required-star">*</span></label>
+                        <input type="text" class="form-control" id="f_ten_cty" required placeholder="Nhập tên công ty">
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-semibold">Tên Khách Hàng</label>
+                        <input type="text" class="form-control" id="f_ten_khach" placeholder="Người đại diện/Liên hệ">
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-semibold">Số Điện Thoại</label>
+                        <input type="text" class="form-control" id="f_fone" placeholder="Số điện thoại">
+                    </div>
+                </div>
+
+                <div class="row bg-white p-3 rounded shadow-sm mb-3">
+                    <h6 class="text-primary border-bottom pb-2 mb-3">Thông Tin Công Việc</h6>
+                    <div class="col-md-4 mb-3">
+                        <label class="form-label fw-semibold">Nhân Viên Thực Hiện</label>
+                        <input type="text" class="form-control" id="f_nhan_vien" placeholder="Tên nhân viên">
+                    </div>
+                    <div class="col-md-4 mb-3">
+                        <label class="form-label fw-semibold">Loại Hồ Sơ</label>
+                        <input type="text" class="form-control" id="f_loai_hs" placeholder="Ví dụ: Báo cáo thuế, Thay đổi GPKD...">
+                    </div>
+                    <div class="col-md-4 mb-3">
+                        <label class="form-label fw-semibold">Số Tiền Phí (VNĐ)</label>
+                        <div class="input-group">
+                            <input type="text" class="form-control text-end" id="f_phi" placeholder="0" onkeyup="app.formatInputFee(this)">
+                            <span class="input-group-text">VNĐ</span>
+                        </div>
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-semibold">Ngày Nhận</label>
+                        <input type="date" class="form-control" id="f_ngay_nhan">
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-semibold">Ngày Kết Thúc</label>
+                        <input type="date" class="form-control" id="f_ngay_kt">
+                    </div>
+                    <div class="col-md-12 mb-3">
+                        <label class="form-label fw-semibold">Nội Dung Công Việc</label>
+                        <textarea class="form-control" id="f_noi_dung" rows="2" placeholder="Mô tả chi tiết công việc"></textarea>
+                    </div>
+                </div>
+
+                <div class="row bg-white p-3 rounded shadow-sm">
+                    <h6 class="text-primary border-bottom pb-2 mb-3">Bổ Sung</h6>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-semibold">Link Tải Hồ Sơ</label>
+                        <div class="input-group">
+                            <span class="input-group-text"><i class="fas fa-link"></i></span>
+                            <input type="url" class="form-control" id="f_link_hs" placeholder="https://drive.google.com/...">
+                        </div>
+                    </div>
+                    <div class="col-md-6 mb-3">
+                        <label class="form-label fw-semibold">Ghi Chú</label>
+                        <input type="text" class="form-control" id="f_ghi_chu" placeholder="Ghi chú thêm...">
+                    </div>
+                </div>
+            </form>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-secondary" onclick="app.closeDataModal()">Hủy</button>
+            <button type="button" class="btn btn-primary" onclick="app.saveData()"><i class="fas fa-save me-1"></i> Lưu & Cập Nhật Lên Cloud</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal GitHub Config -->
+    <div class="modal fade" id="configModal" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered">
+          <div class="modal-content">
+            <div class="modal-header bg-dark text-white">
+              <h5 class="modal-title fw-bold"><i class="fab fa-github me-2"></i> Cấu Hình Lưu Trữ Đám Mây</h5>
+              <button type="button" class="btn-close btn-close-white" onclick="app.closeConfigModal()"></button>
+            </div>
+            <div class="modal-body">
+                <div class="alert alert-info py-2" style="font-size: 0.9em;">
+                    <i class="fas fa-info-circle me-1"></i> Dữ liệu được lưu trực tiếp trên Repository của bạn. Token chỉ lưu trên trình duyệt máy tính này.
+                </div>
+                <form id="configForm">
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold">Tên Tài Khoản (Owner) <span class="required-star">*</span></label>
+                        <input type="text" class="form-control" id="c_owner" placeholder="Ví dụ: myusername" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold">Tên Repo <span class="required-star">*</span></label>
+                        <input type="text" class="form-control" id="c_repo" placeholder="Ví dụ: ql-khachhang" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold">Personal Access Token (PAT) <span class="required-star">*</span></label>
+                        <input type="password" class="form-control" id="c_token" placeholder="ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxx" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label fw-semibold">Đường dẫn File (Path)</label>
+                        <input type="text" class="form-control bg-light" id="c_path" value="database.json">
+                        <small class="text-muted">Mặc định lưu vào file <code>database.json</code></small>
+                    </div>
+                </form>
+            </div>
+            <div class="modal-footer">
+              <button type="button" class="btn btn-secondary" onclick="app.closeConfigModal()">Đóng</button>
+              <button type="button" class="btn btn-success" onclick="app.saveConfig()"><i class="fas fa-check me-1"></i> Lưu & Kết Nối</button>
+            </div>
+          </div>
+        </div>
+    </div>
+
+    <!-- Custom Dialog Modal -->
+    <div class="modal fade" id="customDialog" tabindex="-1" aria-hidden="true" data-bs-backdrop="static">
+        <div class="modal-dialog modal-dialog-centered modal-sm">
+            <div class="modal-content border-0 shadow-lg">
+                <div class="modal-header text-white" id="dialogHeader">
+                    <h5 class="modal-title fw-bold" id="dialogTitle">Thông báo</h5>
+                </div>
+                <div class="modal-body text-center py-4">
+                    <p id="dialogMessage" class="fs-6 mb-0"></p>
+                </div>
+                <div class="modal-footer justify-content-center bg-light" id="dialogFooter">
+                    <!-- Buttons injected via JS -->
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
+    
+    <script>
+        const app = {
+            data: [], 
+            config: {
+                owner: '', repo: '', token: '', path: 'database.json', sha: null
+            },
+            modals: {}, 
+
+            init() {
+                this.modals.data = new bootstrap.Modal(document.getElementById('dataModal'));
+                this.modals.config = new bootstrap.Modal(document.getElementById('configModal'));
+                this.modals.dialog = new bootstrap.Modal(document.getElementById('customDialog'));
+
+                this.loadConfig();
+                
+                if (this.isConfigValid()) {
+                    this.fetchFromGithub();
+                } else {
+                    this.updateSyncStatus('missing');
+                    this.renderTable();
+                    setTimeout(() => this.openConfigModal(), 1000);
+                }
+            },
+
+            // Hàm xử lý loại bỏ dấu tiếng Việt để tìm kiếm thông minh hơn
+            removeVietnameseTones(str) {
+                if (!str) return '';
+                return str.toString().normalize('NFD')
+                          .replace(/[\u0300-\u036f]/g, '')
+                          .replace(/đ/g, 'd').replace(/Đ/g, 'D');
+            },
+
+            showDialog(options) {
+                const { title, message, type = 'info', buttons = [] } = options;
+                
+                document.getElementById('dialogTitle').innerHTML = title;
+                document.getElementById('dialogMessage').innerHTML = message;
+                
+                const header = document.getElementById('dialogHeader');
+                header.className = 'modal-header text-white';
+                if (type === 'error') header.classList.add('bg-danger');
+                else if (type === 'warning') header.classList.add('bg-warning', 'text-dark');
+                else if (type === 'success') header.classList.add('bg-success');
+                else header.classList.add('bg-primary');
+
+                const footer = document.getElementById('dialogFooter');
+                footer.innerHTML = '';
+
+                if (buttons.length === 0) {
+                    const btn = document.createElement('button');
+                    btn.className = 'btn btn-primary px-4';
+                    btn.textContent = 'Đóng';
+                    btn.onclick = () => this.modals.dialog.hide();
+                    footer.appendChild(btn);
+                } else {
+                    buttons.forEach(b => {
+                        const btn = document.createElement('button');
+                        btn.className = `btn ${b.class || 'btn-secondary'} px-3`;
+                        btn.innerHTML = b.label;
+                        btn.onclick = () => {
+                            this.modals.dialog.hide();
+                            if (b.onClick) b.onClick();
+                        };
+                        footer.appendChild(btn);
+                    });
+                }
+                this.modals.dialog.show();
+            },
+
+            loadConfig() {
+                const saved = localStorage.getItem('qlcv_gh_config');
+                if (saved) {
+                    try {
+                        const parsed = JSON.parse(saved);
+                        this.config = { ...this.config, ...parsed };
+                    } catch(e) { console.error("Error parsing config"); }
+                }
+            },
+
+            saveConfig() {
+                const form = document.getElementById('configForm');
+                if (!form.checkValidity()) {
+                    form.reportValidity();
+                    return;
+                }
+
+                this.config.owner = document.getElementById('c_owner').value.trim();
+                this.config.repo = document.getElementById('c_repo').value.trim();
+                this.config.token = document.getElementById('c_token').value.trim();
+                this.config.path = document.getElementById('c_path').value.trim() || 'database.json';
+                
+                localStorage.setItem('qlcv_gh_config', JSON.stringify({
+                    owner: this.config.owner,
+                    repo: this.config.repo,
+                    token: this.config.token,
+                    path: this.config.path
+                }));
+
+                this.closeConfigModal();
+                this.fetchFromGithub();
+            },
+
+            isConfigValid() {
+                return this.config.owner && this.config.repo && this.config.token;
+            },
+
+            updateSyncStatus(status) {
+                const badge = document.getElementById('syncStatusBadge');
+                badge.className = 'badge me-3 fs-6 ';
+                if (status === 'success') {
+                    badge.classList.add('bg-success');
+                    badge.innerHTML = '<i class="fas fa-check-circle"></i> Đã đồng bộ';
+                } else if (status === 'error') {
+                    badge.classList.add('bg-danger');
+                    badge.innerHTML = '<i class="fas fa-exclamation-triangle"></i> Lỗi đồng bộ';
+                } else if (status === 'missing') {
+                    badge.classList.add('bg-secondary');
+                    badge.innerHTML = '<i class="fas fa-cloud-slash"></i> Chưa cấu hình';
+                } else if (status === 'syncing') {
+                    badge.classList.add('bg-info', 'text-dark');
+                    badge.innerHTML = '<i class="fas fa-spinner fa-spin"></i> Đang tải...';
+                }
+            },
+
+            setLoading(isLoad, text = 'Đang xử lý...') {
+                document.getElementById('loadingText').innerText = text;
+                document.getElementById('loadingOverlay').style.display = isLoad ? 'flex' : 'none';
+            },
+
+            safeBase64Encode(str) {
+                return btoa(encodeURIComponent(str).replace(/%([0-9A-F]{2})/g, (match, p1) => String.fromCharCode('0x' + p1)));
+            },
+
+            safeBase64Decode(str) {
+                return decodeURIComponent(atob(str).split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''));
+            },
+
+            async fetchFromGithub() {
+                if (!this.isConfigValid()) return;
+                
+                this.setLoading(true, 'Đang tải dữ liệu từ Cloud...');
+                this.updateSyncStatus('syncing');
+                const url = `https://api.github.com/repos/${this.config.owner}/${this.config.repo}/contents/${this.config.path}`;
+                
+                try {
+                    const res = await fetch(url, {
+                        headers: {
+                            'Authorization': `token ${this.config.token}`,
+                            'Accept': 'application/vnd.github.v3+json'
+                        },
+                        cache: 'no-store'
+                    });
+
+                    if (res.status === 404) {
+                        this.showDialog({
+                            title: 'Khởi tạo File',
+                            message: 'Không tìm thấy tệp dữ liệu trên kho lưu trữ. Hệ thống sẽ tạo một tệp trống mới.',
+                            type: 'info',
+                            buttons: [{ label: 'Đồng ý', class: 'btn-primary', onClick: () => {
+                                this.data = [];
+                                this.pushToGithub('Khởi tạo file database rỗng', true);
+                            }}]
+                        });
+                        this.setLoading(false);
+                        return;
+                    }
+
+                    if (!res.ok) throw new Error(`Lỗi kết nối: ${res.status}`);
+
+                    const jsonRes = await res.json();
+                    this.config.sha = jsonRes.sha;
+                    
+                    const decoded = this.safeBase64Decode(jsonRes.content);
+                    this.data = JSON.parse(decoded);
+                    if (!Array.isArray(this.data)) this.data = [];
+                    
+                    this.updateSyncStatus('success');
+                    this.renderTable();
+                } catch (err) {
+                    console.error(err);
+                    this.updateSyncStatus('error');
+                    this.showDialog({ title: 'Lỗi', message: 'Không thể tải dữ liệu từ GitHub. Kiểm tra lại cấu hình.', type: 'error' });
+                    this.renderTable();
+                } finally {
+                    this.setLoading(false);
+                }
+            },
+
+            async pushToGithub(commitMsg, isNew = false) {
+                if (!this.isConfigValid()) {
+                    this.showDialog({title: 'Lỗi', message: 'Chưa cấu hình GitHub', type: 'error'});
+                    return;
+                }
+
+                this.setLoading(true, 'Đang lưu lên Cloud...');
+                this.updateSyncStatus('syncing');
+                
+                const url = `https://api.github.com/repos/${this.config.owner}/${this.config.repo}/contents/${this.config.path}`;
+                const content = this.safeBase64Encode(JSON.stringify(this.data, null, 2));
+                
+                const body = { message: commitMsg, content: content };
+                if (!isNew && this.config.sha) body.sha = this.config.sha;
+
+                try {
+                    const res = await fetch(url, {
+                        method: 'PUT',
+                        headers: {
+                            'Authorization': `token ${this.config.token}`,
+                            'Content-Type': 'application/json'
+                        },
+                        body: JSON.stringify(body)
+                    });
+
+                    if (!res.ok) {
+                        if (res.status === 409) throw new Error('Xung đột phiên bản. Ai đó đã cập nhật dữ liệu. Vui lòng Tải lại data trước khi lưu.');
+                        throw new Error(`Lỗi cập nhật: ${res.status}`);
+                    }
+
+                    const jsonRes = await res.json();
+                    this.config.sha = jsonRes.content.sha; 
+                    this.updateSyncStatus('success');
+                } catch (err) {
+                    console.error(err);
+                    this.updateSyncStatus('error');
+                    this.showDialog({ title: 'Lỗi lưu dữ liệu', message: err.message, type: 'error' });
+                } finally {
+                    this.setLoading(false);
+                }
+            },
+
+            manualSync() {
+                if (!this.isConfigValid()) {
+                    this.openConfigModal();
+                    return;
+                }
+                this.fetchFromGithub();
+            },
+
+            formatFeeDisplay(num) {
+                if (!num || isNaN(num)) return '0';
+                return Number(num).toLocaleString('vi-VN');
+            },
+
+            parseFeeInput(str) {
+                if (!str) return 0;
+                const clean = str.toString().replace(/\D/g, '');
+                return parseInt(clean, 10) || 0;
+            },
+
+            formatInputFee(inputEl) {
+                const val = this.parseFeeInput(inputEl.value);
+                if (val === 0 && inputEl.value === '') {
+                    inputEl.value = '';
+                } else {
+                    inputEl.value = this.formatFeeDisplay(val);
+                }
+            },
+
+            formatDateDisplay(dateStr) {
+                if (!dateStr) return '';
+                const parts = dateStr.split('-');
+                if (parts.length === 3) return `${parts[2]}/${parts[1]}/${parts[0]}`; 
+                return dateStr;
+            },
+
+            renderTable() {
+                const tbody = document.getElementById('tableBody');
+                const tfoot = document.getElementById('tableFoot');
+                
+                // Lấy từ khóa và loại bỏ dấu tiếng Việt
+                const rawSearch = document.getElementById('searchInput').value.trim();
+                const searchTerm = this.removeVietnameseTones(rawSearch.toLowerCase());
+                
+                tbody.innerHTML = '';
+                
+                if (!this.data || this.data.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="14" class="text-center py-4 text-muted"><i class="fas fa-folder-open fs-1 d-block mb-2"></i>Không có dữ liệu. Hãy thêm mới hoặc Import file.</td></tr>';
+                    tfoot.style.display = 'none';
+                    return;
+                }
+
+                let visibleCount = 0;
+                let totalFee = 0;
+
+                this.data.forEach((row, index) => {
+                    // Gom toàn bộ dữ liệu của 1 dòng (kể cả định dạng Ngày và Tiền tệ) để phục vụ bộ lọc
+                    const rowValuesForSearch = [
+                        row.mst,
+                        row.ten_cty,
+                        row.ten_khach,
+                        row.fone,
+                        row.nhan_vien,
+                        row.loai_hs,
+                        this.formatDateDisplay(row.ngay_nhan),
+                        this.formatDateDisplay(row.ngay_kt),
+                        row.noi_dung,
+                        this.formatFeeDisplay(row.phi),
+                        row.ghi_chu,
+                        row.link_hs
+                    ];
+                    
+                    // Chuyển toàn bộ nội dung dòng thành không dấu để so khớp
+                    const searchableString = this.removeVietnameseTones(rowValuesForSearch.join(' ').toLowerCase());
+                    
+                    // Bỏ qua dòng này nếu không khớp với từ khóa tìm kiếm
+                    if (searchTerm && !searchableString.includes(searchTerm)) return;
+
+                    visibleCount++;
+                    totalFee += this.parseFeeInput(row.phi);
+
+                    // Xử lý Link hiển thị
+                    let linkHtml = '';
+                    if (row.link_hs) {
+                        linkHtml = `<a href="${row.link_hs}" target="_blank" class="truncate-link" title="${row.link_hs}"><i class="fas fa-external-link-alt me-1"></i>Mở link</a>`;
+                    }
+
+                    const tr = document.createElement('tr');
+                    tr.innerHTML = `
+                        <td class="text-center fw-bold text-secondary">${visibleCount}</td>
+                        <td class="fw-bold text-primary">${row.mst || ''}</td>
+                        <td class="fw-semibold">${row.ten_cty || ''}</td>
+                        <td>${row.ten_khach || ''}</td>
+                        <td>${row.fone || ''}</td>
+                        <td>${row.nhan_vien || ''}</td>
+                        <td><span class="badge bg-info text-dark status-badge">${row.loai_hs || ''}</span></td>
+                        <td>${this.formatDateDisplay(row.ngay_nhan)}</td>
+                        <td>${this.formatDateDisplay(row.ngay_kt)}</td>
+                        <td class="wrap-text" style="font-size: 0.9em">${row.noi_dung || ''}</td>
+                        <td class="fee-col">${this.formatFeeDisplay(row.phi)}</td>
+                        <td class="wrap-text text-muted" style="font-size: 0.85em">${row.ghi_chu || ''}</td>
+                        <td>${linkHtml}</td>
+                        <td class="text-center action-btns">
+                            <button class="btn btn-sm btn-outline-primary" onclick="app.editData(${index})" title="Sửa"><i class="fas fa-pen"></i></button>
+                            <button class="btn btn-sm btn-outline-danger" onclick="app.deleteData(${index})" title="Xóa"><i class="fas fa-trash"></i></button>
+                        </td>
+                    `;
+                    tbody.appendChild(tr);
+                });
+
+                if (visibleCount === 0) {
+                    tbody.innerHTML = `<tr><td colspan="14" class="text-center py-4 text-danger"><i class="fas fa-search me-2"></i>Không tìm thấy kết quả nào cho "${rawSearch}".</td></tr>`;
+                    tfoot.style.display = 'none';
+                } else {
+                    tfoot.style.display = 'table-footer-group';
+                    document.getElementById('totalRowsCount').innerText = visibleCount;
+                    document.getElementById('totalFeeAmount').innerText = this.formatFeeDisplay(totalFee);
+                }
+            },
+
+            openDataModal() {
+                document.getElementById('dataEntryForm').reset();
+                document.getElementById('editItemIndex').value = -1;
+                document.getElementById('dataModalTitle').innerHTML = '<i class="fas fa-plus-circle me-2"></i> Thêm Công Việc Mới';
+                this.modals.data.show();
+            },
+
+            closeDataModal() {
+                this.modals.data.hide();
+            },
+
+            editData(index) {
+                const row = this.data[index];
+                document.getElementById('editItemIndex').value = index;
+                document.getElementById('dataModalTitle').innerHTML = '<i class="fas fa-edit me-2"></i> Cập Nhật Thông Tin';
+                
+                document.getElementById('f_mst').value = row.mst || '';
+                document.getElementById('f_ten_cty').value = row.ten_cty || '';
+                document.getElementById('f_ten_khach').value = row.ten_khach || '';
+                document.getElementById('f_fone').value = row.fone || '';
+                document.getElementById('f_nhan_vien').value = row.nhan_vien || '';
+                document.getElementById('f_loai_hs').value = row.loai_hs || '';
+                document.getElementById('f_phi').value = this.formatFeeDisplay(row.phi) || '';
+                document.getElementById('f_ngay_nhan').value = row.ngay_nhan || '';
+                document.getElementById('f_ngay_kt').value = row.ngay_kt || '';
+                document.getElementById('f_noi_dung').value = row.noi_dung || '';
+                document.getElementById('f_link_hs').value = row.link_hs || '';
+                document.getElementById('f_ghi_chu').value = row.ghi_chu || '';
+                
+                this.modals.data.show();
+            },
+
+            saveData() {
+                const form = document.getElementById('dataEntryForm');
+                if (!form.checkValidity()) {
+                    form.reportValidity();
+                    return;
+                }
+
+                const mst = document.getElementById('f_mst').value.trim();
+                const rawPhi = document.getElementById('f_phi').value;
+                const numericPhi = this.parseFeeInput(rawPhi); 
+
+                const entry = {
+                    mst: mst,
+                    ten_cty: document.getElementById('f_ten_cty').value.trim(),
+                    ten_khach: document.getElementById('f_ten_khach').value.trim(),
+                    fone: document.getElementById('f_fone').value.trim(),
+                    nhan_vien: document.getElementById('f_nhan_vien').value.trim(),
+                    loai_hs: document.getElementById('f_loai_hs').value.trim(),
+                    phi: numericPhi, 
+                    ngay_nhan: document.getElementById('f_ngay_nhan').value,
+                    ngay_kt: document.getElementById('f_ngay_kt').value,
+                    noi_dung: document.getElementById('f_noi_dung').value.trim(),
+                    link_hs: document.getElementById('f_link_hs').value.trim(),
+                    ghi_chu: document.getElementById('f_ghi_chu').value.trim()
+                };
+
+                const idx = parseInt(document.getElementById('editItemIndex').value, 10);
+                let actionMsg = "";
+
+                if (idx === -1) {
+                    this.data.push(entry);
+                    actionMsg = `Thêm mới MST: ${mst}`;
+                } else {
+                    this.data[idx] = entry;
+                    actionMsg = `Cập nhật MST: ${mst}`;
+                }
+
+                this.closeDataModal();
+                this.renderTable();
+                
+                this.pushToGithub(actionMsg);
+            },
+
+            deleteData(index) {
+                const mst = this.data[index].mst;
+                
+                this.showDialog({
+                    title: 'Xác nhận Xóa',
+                    message: `Bạn có chắc chắn muốn xóa dữ liệu của công ty có MST <strong>${mst}</strong>?<br>Hành động này sẽ xóa vĩnh viễn trên Cloud.`,
+                    type: 'warning',
+                    buttons: [
+                        { label: 'Hủy', class: 'btn-secondary' },
+                        { label: '<i class="fas fa-trash me-1"></i> Xóa vĩnh viễn', class: 'btn-danger', onClick: () => {
+                            this.data.splice(index, 1);
+                            this.renderTable();
+                            this.pushToGithub(`Xóa MST: ${mst}`);
+                        }}
+                    ]
+                });
+            },
+
+            exportData() {
+                if(this.data.length === 0) {
+                    this.showDialog({title: 'Trống', message: 'Không có dữ liệu để xuất.', type: 'info'});
+                    return;
+                }
+                const dataStr = JSON.stringify(this.data, null, 2);
+                const blob = new Blob([dataStr], { type: "application/json" });
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement('a');
+                a.href = url;
+                
+                const d = new Date();
+                const dateString = `${d.getFullYear()}${String(d.getMonth()+1).padStart(2,'0')}${String(d.getDate()).padStart(2,'0')}`;
+                
+                a.download = `backup_congviec_${dateString}.json`;
+                a.click();
+                URL.revokeObjectURL(url);
+            },
+
+            handleImport(event) {
+                const file = event.target.files[0];
+                if (!file) return;
+
+                const reader = new FileReader();
+                reader.onload = (e) => {
+                    try {
+                        const importedData = JSON.parse(e.target.result);
+                        if (!Array.isArray(importedData)) throw new Error("Định dạng file không hợp lệ. Phải là mảng JSON.");
+                        
+                        this.showDialog({
+                            title: 'Tùy chọn Import',
+                            message: `Tìm thấy ${importedData.length} bản ghi trong file.<br>Bạn muốn GHI ĐÈ toàn bộ dữ liệu hiện có hay CỘNG DỒN thêm vào?`,
+                            type: 'primary',
+                            buttons: [
+                                { label: 'Hủy bỏ', class: 'btn-secondary' },
+                                { label: '<i class="fas fa-plus me-1"></i> Cộng dồn', class: 'btn-success', onClick: () => {
+                                    this.data = this.data.concat(importedData);
+                                    this.finalizeImport(file.name);
+                                }},
+                                { label: '<i class="fas fa-exclamation-triangle me-1"></i> Ghi đè', class: 'btn-danger', onClick: () => {
+                                    this.data = importedData;
+                                    this.finalizeImport(file.name);
+                                }}
+                            ]
+                        });
+                        
+                    } catch (err) {
+                        this.showDialog({title: 'Lỗi File', message: err.message, type: 'error'});
+                    }
+                    document.getElementById('fileImport').value = '';
+                };
+                reader.readAsText(file);
+            },
+
+            finalizeImport(filename) {
+                this.renderTable();
+                this.pushToGithub(`Import dữ liệu từ file: ${filename}`);
+            },
+
+            openConfigModal() {
+                document.getElementById('c_owner').value = this.config.owner;
+                document.getElementById('c_repo').value = this.config.repo;
+                document.getElementById('c_token').value = this.config.token;
+                document.getElementById('c_path').value = this.config.path;
+                this.modals.config.show();
+            },
+            
+            closeConfigModal() {
+                this.modals.config.hide();
+            }
+        };
+
+        window.addEventListener('DOMContentLoaded', () => {
+            app.init();
+        });
+    </script>
+</body>
+</html>

@@ -1,0 +1,6 @@
+{
+  "name": "Quản Lý Hồ Sơ & Tạm Ngưng Doanh Nghiệp",
+  "description": "Ứng dụng quản lý tập trung hồ sơ công việc khách hàng và danh sách công ty tạm ngưng với đồng bộ GitHub Cloud, thống kê doanh thu, xuất Excel/CSV và cảnh báo hạn trả kết quả.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
