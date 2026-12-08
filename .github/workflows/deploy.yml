@@ -53,6 +53,9 @@ jobs:
           cd "$APP_DIR"
           npm install --legacy-peer-deps
           npm install react-is --no-save --legacy-peer-deps
+          if [ ! -d "node_modules/firebase" ]; then
+            npm install firebase --no-save --legacy-peer-deps
+          fi
           npm run build
           echo "DIST_DIR=$APP_DIR/dist" >> "$GITHUB_ENV"
 
