@@ -7,6 +7,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Forward,
   HardDrive,
   Inbox,
   KeyRound,
@@ -16,7 +17,9 @@ import {
   Pin,
   Plus,
   RefreshCw,
+  Reply,
   Search,
+  Send,
   Settings,
   ShieldCheck,
   Square,
@@ -39,6 +42,7 @@ import {
   downloadSmtpMessageEml,
   extractOtpAndLinks,
   fetchAccountInboxId,
+  fetchAccountMailboxes,
   fetchInboxMessages,
   fetchMessageDetail,
   fetchSmtpDomains,
@@ -47,8 +51,13 @@ import {
   getSevenDayRetentionInfo,
   listSmtpAccounts,
   savedEmailToDocId,
+  sendSmtpMessage,
+  SendSmtpAttachmentInput,
 } from '../utils/smtpDevApi';
+import { sendBrevoEmail } from '../utils/brevoApi';
 import {
+  ComposeDraft,
+  ComposeEmailModal,
   ConnectMailboxModal,
   SmtpSettingsModal,
   StorageCleanupModal,
@@ -63,6 +72,7 @@ interface VirtualMailViewProps {
   userRole: MemberRole;
   onSaveSmtpSettings: (settings: {
     apiKey: string;
+    brevoApiKey?: string;
     defaultDomain: string;
     defaultPassword: string;
   }) => Promise<void>;
@@ -99,10 +109,16 @@ interface VirtualMailViewProps {
     emails: SavedEmailRecord[],
     reasonLabel: string
   ) => Promise<{ deletedCount: number; freedBytes: number }>;
+  onLogSentEmail: (input: {
+    mailbox: VirtualMailbox;
+    to: string[];
+    subject: string;
+    attachmentCount: number;
+  }) => Promise<void>;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
 
-type MailboxTab = 'live' | 'saved';
+type MailboxTab = 'live' | 'sent' | 'saved';
 type AutoRefreshInterval = 0 | 15 | 30;
 
 function formatShortDate(iso: string | number): string {
@@ -177,6 +193,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
   onUpdateSavedEmailNote,
   onDeleteSavedEmail,
   onBatchDeleteSavedEmails,
+  onLogSentEmail,
   onNotify,
 }) => {
   // Modals
@@ -184,6 +201,8 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [editingMailbox, setEditingMailbox] = useState<VirtualMailbox | null>(null);
   const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
+  const [composeOpen, setComposeOpen] = useState(false);
+  const [composeDraft, setComposeDraft] = useState<ComposeDraft | null>(null);
 
   // Domains & Sync
   const [availableDomains, setAvailableDomains] = useState<string[]>(['dulieu.io.vn']);
@@ -201,6 +220,10 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
   const [liveMessages, setLiveMessages] = useState<SmtpMessageSummary[]>([]);
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [inboxError, setInboxError] = useState<string | null>(null);
+  const [sentMailboxIdByAccount, setSentMailboxIdByAccount] = useState<Record<string, string>>({});
+  const [sentMessages, setSentMessages] = useState<SmtpMessageSummary[]>([]);
+  const [loadingSent, setLoadingSent] = useState(false);
+  const [sentError, setSentError] = useState<string | null>(null);
   const [autoRefreshSec, setAutoRefreshSec] = useState<AutoRefreshInterval>(0);
   const [countdownSec, setCountdownSec] = useState<number>(0);
 
@@ -224,6 +247,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
   const prevLiveTopIdRef = useRef<string | null>(null);
 
   const apiKey = smtpSettings?.apiKey || '';
+  const brevoApiKey = smtpSettings?.brevoApiKey?.trim() || '';
   const defaultDomain = smtpSettings?.defaultDomain || 'dulieu.io.vn';
   const defaultPassword = smtpSettings?.defaultPassword || 'Misa1601*';
 
@@ -364,17 +388,84 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
     [apiKey, activeMailbox, onNotify]
   );
 
-  // Reload live inbox when switching active mailbox
+  const currentSentId = activeMailbox
+    ? sentMailboxIdByAccount[activeMailbox.accountId] || ''
+    : '';
+  const activeFolderId =
+    activeTab === 'sent' ? currentSentId : activeMailbox?.inboxId || '';
+
+  // Load Sent folder messages from SMTP.dev for active mailbox
+  const loadSent = useCallback(
+    async (silent = false) => {
+      if (!apiKey || !activeMailbox) {
+        setSentMessages([]);
+        setSentError(null);
+        return;
+      }
+
+      if (!silent) {
+        setLoadingSent(true);
+        setSentError(null);
+      }
+
+      try {
+        let sentId = sentMailboxIdByAccount[activeMailbox.accountId];
+        if (sentId === undefined) {
+          const boxes = await fetchAccountMailboxes(apiKey, activeMailbox.accountId);
+          sentId = boxes.sentId || '';
+          setSentMailboxIdByAccount((prev) => ({
+            ...prev,
+            [activeMailbox.accountId]: sentId,
+          }));
+        }
+
+        if (!sentId) {
+          setSentMessages([]);
+          setSentError(null);
+          return;
+        }
+
+        const list = await fetchInboxMessages(apiKey, activeMailbox.accountId, sentId);
+        setSentMessages(list);
+        setSentError(null);
+      } catch (err) {
+        if (!silent) {
+          setSentError(
+            err instanceof Error
+              ? err.message
+              : 'Không thể tải danh sách thư đã gửi từ SMTP.dev.'
+          );
+        }
+      } finally {
+        if (!silent) {
+          setLoadingSent(false);
+        }
+      }
+    },
+    [apiKey, activeMailbox, sentMailboxIdByAccount]
+  );
+
+  // Reload live inbox & reset sent list when switching active mailbox
   useEffect(() => {
     prevLiveTopIdRef.current = null;
     setSelectedLiveMessageId(null);
     setLiveMessageDetail(null);
+    setSentMessages([]);
+    setSentError(null);
     if (activeMailbox && apiKey) {
       loadInbox(false);
+      loadSent(true);
     } else {
       setLiveMessages([]);
     }
   }, [activeMailbox?.docId, apiKey, loadInbox]);
+
+  // Refresh Sent folder when switching onto the Sent tab
+  useEffect(() => {
+    if (activeTab === 'sent' && activeMailbox && apiKey) {
+      loadSent(false);
+    }
+  }, [activeTab, activeMailbox?.docId, apiKey]);
 
   // Auto-refresh timer (15s / 30s) when waiting for OTP in Live tab
   useEffect(() => {
@@ -398,13 +489,14 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
     return () => window.clearInterval(intervalId);
   }, [autoRefreshSec, activeTab, activeMailbox?.docId, apiKey, loadInbox]);
 
-  // Hydrate full message detail when user selects a live message
+  // Hydrate full message detail when user selects a live or sent message
   useEffect(() => {
-    if (!selectedLiveMessageId || !activeMailbox || !apiKey) {
+    if (!selectedLiveMessageId || !activeMailbox || !apiKey || !activeFolderId) {
       setLiveMessageDetail(null);
       return;
     }
-    const summary = liveMessages.find((m) => m.id === selectedLiveMessageId) || null;
+    const sourceList = activeTab === 'sent' ? sentMessages : liveMessages;
+    const summary = sourceList.find((m) => m.id === selectedLiveMessageId) || null;
     if (summary) {
       setLiveMessageDetail(summary);
     }
@@ -414,7 +506,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
     fetchMessageDetail(
       apiKey,
       activeMailbox.accountId,
-      activeMailbox.inboxId,
+      activeFolderId,
       selectedLiveMessageId
     )
       .then((detail) => {
@@ -433,7 +525,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [selectedLiveMessageId, activeMailbox?.docId, apiKey]);
+  }, [selectedLiveMessageId, activeMailbox?.docId, activeFolderId, activeTab, apiKey]);
 
   // Filtered live messages
   const filteredLiveMessages = useMemo(() => {
@@ -448,6 +540,27 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
       return hay.includes(q);
     });
   }, [liveMessages, messageSearch]);
+
+  // Filtered sent messages
+  const filteredSentMessages = useMemo(() => {
+    const q = removeVietnameseTones(messageSearch.trim().toLowerCase());
+    if (!q) return sentMessages;
+    return sentMessages.filter((msg) => {
+      const hay = removeVietnameseTones(
+        [
+          ...(msg.toAddresses || []),
+          msg.fromName,
+          msg.fromAddress,
+          msg.subject,
+          msg.intro,
+          msg.text,
+        ]
+          .join(' ')
+          .toLowerCase()
+      );
+      return hay.includes(q);
+    });
+  }, [sentMessages, messageSearch]);
 
   // Filtered saved emails
   const filteredSavedEmails = useMemo(() => {
@@ -678,17 +791,25 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
     }
   };
 
-  // Delete a temporary message directly on SMTP.dev
+  // Delete a temporary message directly on SMTP.dev (works for Inbox & Sent)
   const handleDeleteLiveMessage = async (msg: SmtpMessageSummary) => {
-    if (!apiKey || !activeMailbox) return;
+    if (!apiKey || !activeMailbox || !activeFolderId) return;
     try {
-      await deleteSmtpMessage(apiKey, activeMailbox.accountId, activeMailbox.inboxId, msg.id);
-      setLiveMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      await deleteSmtpMessage(apiKey, activeMailbox.accountId, activeFolderId, msg.id);
+      if (activeTab === 'sent') {
+        setSentMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      } else {
+        setLiveMessages((prev) => prev.filter((m) => m.id !== msg.id));
+      }
       if (selectedLiveMessageId === msg.id) {
         setSelectedLiveMessageId(null);
         setLiveMessageDetail(null);
       }
-      onNotify('Đã xóa thư khỏi hộp thư tạm 7 ngày', 'info', msg.subject);
+      onNotify(
+        activeTab === 'sent' ? 'Đã xóa thư khỏi mục Đã gửi' : 'Đã xóa thư khỏi hộp thư tạm 7 ngày',
+        'info',
+        msg.subject
+      );
     } catch (err) {
       onNotify(
         'Không thể xóa thư trên SMTP.dev',
@@ -700,13 +821,13 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
 
   // Download attachment from SMTP.dev
   const handleDownloadAttachment = async (att: SmtpAttachment) => {
-    if (!apiKey || !activeMailbox || !liveMessageDetail) return;
+    if (!apiKey || !activeMailbox || !liveMessageDetail || !activeFolderId) return;
     setDownloadingAttId(att.id);
     try {
       await downloadSmtpAttachment(
         apiKey,
         activeMailbox.accountId,
-        activeMailbox.inboxId,
+        activeFolderId,
         liveMessageDetail.id,
         att
       );
@@ -724,13 +845,13 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
 
   // Download .eml
   const handleDownloadEml = async () => {
-    if (!apiKey || !activeMailbox || !liveMessageDetail) return;
+    if (!apiKey || !activeMailbox || !liveMessageDetail || !activeFolderId) return;
     setDownloadingEml(true);
     try {
       await downloadSmtpMessageEml(
         apiKey,
         activeMailbox.accountId,
-        activeMailbox.inboxId,
+        activeFolderId,
         liveMessageDetail.id,
         liveMessageDetail.subject
       );
@@ -743,6 +864,146 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
       );
     } finally {
       setDownloadingEml(false);
+    }
+  };
+
+  // Compose / Reply / Forward helpers
+  const openNewCompose = (mailbox?: VirtualMailbox | null) => {
+    setComposeDraft({
+      mode: 'new',
+      fromMailboxId: (mailbox || activeMailbox)?.docId,
+    });
+    setComposeOpen(true);
+  };
+
+  const openReplyCompose = (params: {
+    toAddress: string;
+    fromLabel: string;
+    subject: string;
+    dateLabel: string;
+    bodyText: string;
+    mailboxId?: string;
+  }) => {
+    const cleanSub = params.subject.trim() || '(Không có tiêu đề)';
+    const replySub = /^re:/i.test(cleanSub) ? cleanSub : `Re: ${cleanSub}`;
+    const quoted = params.bodyText
+      ? `\n\n--- Thư gốc ---\nTừ: ${params.fromLabel}\nThời gian: ${params.dateLabel}\n\n${params.bodyText.slice(0, 2000)}`
+      : '';
+    setComposeDraft({
+      mode: 'reply',
+      fromMailboxId: params.mailboxId || activeMailbox?.docId,
+      to: params.toAddress,
+      subject: replySub,
+      body: quoted,
+    });
+    setComposeOpen(true);
+  };
+
+  const openForwardCompose = (params: {
+    fromLabel: string;
+    subject: string;
+    dateLabel: string;
+    bodyText: string;
+    mailboxId?: string;
+  }) => {
+    const cleanSub = params.subject.trim() || '(Không có tiêu đề)';
+    const fwdSub = /^fwd:/i.test(cleanSub) ? cleanSub : `Fwd: ${cleanSub}`;
+    const body = `\n\n--- Thư chuyển tiếp ---\nTừ: ${params.fromLabel}\nThời gian: ${params.dateLabel}\nTiêu đề: ${cleanSub}\n\n${(params.bodyText || '').slice(0, 3000)}`;
+    setComposeDraft({
+      mode: 'forward',
+      fromMailboxId: params.mailboxId || activeMailbox?.docId,
+      to: '',
+      subject: fwdSub,
+      body,
+    });
+    setComposeOpen(true);
+  };
+
+  const handleSendEmail = async (input: {
+    mailbox: VirtualMailbox;
+    fromName: string;
+    to: string[];
+    cc: string[];
+    bcc: string[];
+    subject: string;
+    text: string;
+    attachments: SendSmtpAttachmentInput[];
+    saveCopyToArchive: boolean;
+  }) => {
+    let sentMessageId = `sent_${Date.now()}`;
+
+    if (brevoApiKey) {
+      const res = await sendBrevoEmail(brevoApiKey, {
+        fromAddress: input.mailbox.address,
+        fromName: input.fromName || undefined,
+        to: input.to.map((address) => ({ address })),
+        cc: input.cc.map((address) => ({ address })),
+        bcc: input.bcc.map((address) => ({ address })),
+        subject: input.subject,
+        text: input.text,
+        attachments: input.attachments,
+      });
+      sentMessageId = res.messageId || sentMessageId;
+    } else {
+      await sendSmtpMessage(apiKey, {
+        accountId: input.mailbox.accountId,
+        fromAddress: input.mailbox.address,
+        fromName: input.fromName || undefined,
+        to: input.to.map((address) => ({ address })),
+        cc: input.cc.map((address) => ({ address })),
+        bcc: input.bcc.map((address) => ({ address })),
+        subject: input.subject,
+        text: input.text,
+        attachments: input.attachments,
+      });
+    }
+
+    await onLogSentEmail({
+      mailbox: input.mailbox,
+      to: input.to,
+      subject: input.subject,
+      attachmentCount: input.attachments.length,
+    });
+
+    if (input.saveCopyToArchive) {
+      const syntheticMsg: SmtpMessageSummary = {
+        id: sentMessageId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64),
+        fromName: input.fromName || input.mailbox.companyName || input.mailbox.address,
+        fromAddress: input.mailbox.address,
+        toAddresses: input.to,
+        subject: `[Đã gửi] ${input.subject}`,
+        intro: input.text.slice(0, 200),
+        text: `Người nhận: ${input.to.join(', ')}${input.cc.length ? `\nCC: ${input.cc.join(', ')}` : ''}\n\n${input.text}`,
+        html: '',
+        dateIso: new Date().toISOString(),
+        seen: true,
+        hasAttachments: input.attachments.length > 0,
+        attachments: input.attachments.map((att, idx) => ({
+          id: `att_${idx}`,
+          filename: att.filename,
+          contentType: att.contentType,
+          size: Math.round((att.contentBase64.length * 3) / 4),
+        })),
+        size: input.text.length,
+      };
+      await onSaveEmailArchive({
+        mailbox: input.mailbox,
+        message: syntheticMsg,
+        otpCodes: [],
+        note: `Đã gửi qua ${brevoApiKey ? 'Brevo' : 'SMTP.dev'} tới ${input.to.join(', ')}`,
+      });
+    }
+
+    onNotify(
+      brevoApiKey ? 'Đã gửi email thật qua Brevo' : 'Đã gửi email nội bộ qua SMTP.dev',
+      'success',
+      `Từ ${input.mailbox.address} đến ${input.to.join(', ')}`
+    );
+
+    if (!brevoApiKey && activeMailbox && input.mailbox.docId === activeMailbox.docId) {
+      window.setTimeout(() => {
+        loadSent(true);
+      }, 1500);
     }
   };
 
@@ -936,6 +1197,55 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {((activeTab === 'live' && liveMessageDetail.fromAddress) ||
+                (activeTab === 'sent' &&
+                  liveMessageDetail.toAddresses &&
+                  liveMessageDetail.toAddresses.length > 0)) && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openReplyCompose({
+                      toAddress:
+                        activeTab === 'sent'
+                          ? (liveMessageDetail.toAddresses || []).join(', ')
+                          : liveMessageDetail.fromAddress,
+                      fromLabel:
+                        liveMessageDetail.fromName ||
+                        liveMessageDetail.fromAddress ||
+                        activeMailbox.address,
+                      subject: liveMessageDetail.subject,
+                      dateLabel: formatFullDateTime(liveMessageDetail.dateIso),
+                      bodyText: liveMessageDetail.text || liveMessageDetail.intro,
+                      mailboxId: activeMailbox.docId,
+                    })
+                  }
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Reply className="w-3.5 h-3.5" />
+                  <span>{activeTab === 'sent' ? 'Gửi tiếp' : 'Trả lời'}</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() =>
+                  openForwardCompose({
+                    fromLabel:
+                      liveMessageDetail.fromName ||
+                      liveMessageDetail.fromAddress ||
+                      activeMailbox.address,
+                    subject: liveMessageDetail.subject,
+                    dateLabel: formatFullDateTime(liveMessageDetail.dateIso),
+                    bodyText: liveMessageDetail.text || liveMessageDetail.intro,
+                    mailboxId: activeMailbox.docId,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Forward className="w-3.5 h-3.5" />
+                <span>Chuyển tiếp</span>
+              </button>
+
               {currentLiveSavedRecord ? (
                 <button
                   type="button"
@@ -971,7 +1281,11 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
               <button
                 type="button"
                 onClick={() => handleDeleteLiveMessage(liveMessageDetail)}
-                title="Xóa thư khỏi hộp thư tạm 7 ngày"
+                title={
+                  activeTab === 'sent'
+                    ? 'Xóa thư khỏi mục Đã gửi'
+                    : 'Xóa thư khỏi hộp thư tạm 7 ngày'
+                }
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEF2F2] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap"
               >
                 <Trash2 className="w-3.5 h-3.5" />
@@ -982,9 +1296,15 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#64748B]">
             <span>
-              Đến:{' '}
-              <span className="font-mono text-[#334155]">{activeMailbox.address}</span>
-              {activeMailbox.companyName && (
+              {activeTab === 'sent' ? 'Người nhận: ' : 'Đến: '}
+              <span className="font-mono text-[#334155]">
+                {activeTab === 'sent' &&
+                liveMessageDetail.toAddresses &&
+                liveMessageDetail.toAddresses.length > 0
+                  ? liveMessageDetail.toAddresses.join(', ')
+                  : activeMailbox.address}
+              </span>
+              {activeTab !== 'sent' && activeMailbox.companyName && (
                 <>
                   <span className="mx-1.5" aria-hidden="true">·</span>
                   <span>{activeMailbox.companyName}</span>
@@ -1180,14 +1500,69 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
               </div>
             </div>
 
-            <button
-              type="button"
-              onClick={() => onDeleteSavedEmail(activeSavedEmail)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Xóa khỏi kho lưu</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {activeSavedEmail.fromAddress && mailboxes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const matchedMb = mailboxes.find(
+                      (m) =>
+                        m.address.toLowerCase() ===
+                        activeSavedEmail.mailboxAddress.toLowerCase()
+                    );
+                    openReplyCompose({
+                      toAddress: activeSavedEmail.fromAddress,
+                      fromLabel:
+                        activeSavedEmail.fromName || activeSavedEmail.fromAddress,
+                      subject: activeSavedEmail.subject,
+                      dateLabel: formatFullDateTime(activeSavedEmail.receivedAtIso),
+                      bodyText: activeSavedEmail.textContent,
+                      mailboxId: matchedMb?.docId,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Reply className="w-3.5 h-3.5" />
+                  <span>Trả lời</span>
+                </button>
+              )}
+
+              {mailboxes.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const matchedMb = mailboxes.find(
+                      (m) =>
+                        m.address.toLowerCase() ===
+                        activeSavedEmail.mailboxAddress.toLowerCase()
+                    );
+                    openForwardCompose({
+                      fromLabel:
+                        activeSavedEmail.fromName ||
+                        activeSavedEmail.fromAddress ||
+                        activeSavedEmail.mailboxAddress,
+                      subject: activeSavedEmail.subject,
+                      dateLabel: formatFullDateTime(activeSavedEmail.receivedAtIso),
+                      bodyText: activeSavedEmail.textContent,
+                      mailboxId: matchedMb?.docId,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Forward className="w-3.5 h-3.5" />
+                  <span>Chuyển tiếp</span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => onDeleteSavedEmail(activeSavedEmail)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Xóa khỏi kho lưu</span>
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#64748B]">
@@ -1343,11 +1718,21 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={mailboxes.length === 0}
+            onClick={() => openNewCompose(activeMailbox)}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Send className="w-3.5 h-3.5" />
+            <span>Soạn thư</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setEditingMailbox(null);
               setConnectModalOpen(true);
             }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
+            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>Tạo / Kết nối hòm thư</span>
@@ -1543,27 +1928,46 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
         >
           {/* Tabs + Search + Controls */}
           <div className="p-3 border-b border-[#E2E8F0] space-y-2.5 shrink-0 bg-[#F8FAFC]/60">
-            {/* Segmented Switch: Live 7-Day vs Saved Permanent */}
-            <div className="grid grid-cols-2 gap-1 p-1 bg-[#E2E8F0]/70 rounded-lg">
+            {/* 3-Way Segmented Switch: Inbox (7-day), Sent, Saved Permanent */}
+            <div className="grid grid-cols-3 gap-1 p-1 bg-[#E2E8F0]/70 rounded-lg">
               <button
                 type="button"
                 onClick={() => {
                   setActiveTab('live');
+                  setSelectedLiveMessageId(null);
+                  setLiveMessageDetail(null);
                   setSelectionMode(false);
                   setSelectedSavedIds(new Set());
                 }}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`px-2 py-1.5 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap ${
                   activeTab === 'live'
                     ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
                     : 'text-[#475569] hover:text-[#0F172A]'
                 }`}
               >
-                Hộp thư 7 ngày ({liveMessages.length})
+                Đến ({liveMessages.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('sent');
+                  setSelectedLiveMessageId(null);
+                  setLiveMessageDetail(null);
+                  setSelectionMode(false);
+                  setSelectedSavedIds(new Set());
+                }}
+                className={`px-2 py-1.5 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap ${
+                  activeTab === 'sent'
+                    ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Đã gửi ({sentMessages.length})
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('saved')}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap ${
+                className={`px-2 py-1.5 text-[11.5px] font-medium rounded-md transition-colors whitespace-nowrap ${
                   activeTab === 'saved'
                     ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
                     : 'text-[#475569] hover:text-[#0F172A]'
@@ -1620,6 +2024,28 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium text-[#1D4ED8] bg-white hover:bg-[#EFF6FF] border border-[#BFDBFE] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
                 >
                   <RefreshCw className={`w-3 h-3 ${loadingInbox ? 'animate-spin' : ''}`} />
+                  <span>Làm mới</span>
+                </button>
+              </div>
+            ) : activeTab === 'sent' ? (
+              <div className="flex items-center justify-between gap-2">
+                <button
+                  type="button"
+                  disabled={!activeMailbox}
+                  onClick={() => openNewCompose(activeMailbox)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  <Send className="w-3 h-3" />
+                  <span>Soạn thư mới</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loadingSent || !activeMailbox}
+                  onClick={() => loadSent(false)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-medium text-[#1D4ED8] bg-white hover:bg-[#EFF6FF] border border-[#BFDBFE] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3 h-3 ${loadingSent ? 'animate-spin' : ''}`} />
                   <span>Làm mới</span>
                 </button>
               </div>
@@ -1797,6 +2223,89 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
                   );
                 })
               )
+            ) : activeTab === 'sent' ? (
+              sentError ? (
+                <div className="p-5 text-center space-y-2.5">
+                  <p className="text-xs text-[#B91C1C] leading-relaxed">{sentError}</p>
+                  <button
+                    type="button"
+                    onClick={() => loadSent(false)}
+                    className="px-3 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] rounded-lg hover:bg-[#DBEAFE]"
+                  >
+                    Thử tải lại
+                  </button>
+                </div>
+              ) : loadingSent && sentMessages.length === 0 ? (
+                Array.from({ length: 4 }).map((_, idx) => (
+                  <div key={idx} className="p-3.5 space-y-2 animate-pulse">
+                    <div className="flex justify-between">
+                      <div className="h-3 bg-[#F1F5F9] rounded w-28" />
+                      <div className="h-3 bg-[#F1F5F9] rounded w-10" />
+                    </div>
+                    <div className="h-3.5 bg-[#F1F5F9] rounded w-4/5" />
+                    <div className="h-2.5 bg-[#F1F5F9] rounded w-3/5" />
+                  </div>
+                ))
+              ) : filteredSentMessages.length === 0 ? (
+                <div className="p-8 text-center space-y-2">
+                  <Send className="w-7 h-7 text-[#CBD5E1] mx-auto" />
+                  <p className="text-xs font-medium text-[#334155]">
+                    {sentMessages.length === 0
+                      ? 'Chưa có thư nào được gửi đi'
+                      : 'Không có thư đã gửi phù hợp bộ lọc'}
+                  </p>
+                  <p className="text-[11.5px] text-[#64748B]">
+                    {sentMessages.length === 0
+                      ? 'Bấm "Soạn thư" để gửi email đi từ địa chỉ mail ảo này.'
+                      : 'Thử xóa từ khóa tìm kiếm để xem lại toàn bộ.'}
+                  </p>
+                </div>
+              ) : (
+                filteredSentMessages.map((msg) => {
+                  const isSelected = msg.id === selectedLiveMessageId;
+                  const recipientsText =
+                    msg.toAddresses && msg.toAddresses.length > 0
+                      ? `Đến: ${msg.toAddresses.join(', ')}`
+                      : msg.fromAddress || 'Thư đã gửi';
+
+                  return (
+                    <button
+                      key={msg.id}
+                      type="button"
+                      onClick={() => setSelectedLiveMessageId(msg.id)}
+                      className={`w-full text-left px-3.5 py-3 transition-colors space-y-1 ${
+                        isSelected ? 'bg-[#EFF6FF]' : 'hover:bg-[#F8FAFC]'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-[#0F172A] truncate">
+                          {recipientsText}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-[#64748B] shrink-0">
+                          {formatShortDate(msg.dateIso)}
+                        </span>
+                      </div>
+
+                      <div
+                        className={`text-[12.5px] truncate ${
+                          isSelected ? 'text-[#1D4ED8] font-semibold' : 'text-[#1E293B] font-medium'
+                        }`}
+                      >
+                        {msg.subject}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 text-[11.5px] text-[#64748B]">
+                        <span className="truncate">
+                          {msg.intro || msg.text || 'Bấm để xem nội dung đã gửi'}
+                        </span>
+                        {msg.hasAttachments && (
+                          <Paperclip className="w-3 h-3 text-[#475569] shrink-0" aria-label="Có tệp đính kèm" />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })
+              )
             ) : filteredSavedEmails.length === 0 ? (
               <div className="p-8 text-center space-y-1.5">
                 <Archive className="w-7 h-7 text-[#CBD5E1] mx-auto" />
@@ -1896,11 +2405,26 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
           aria-label="Khung đọc thư chi tiết"
           className="lg:col-span-5 xl:col-span-6 flex flex-col min-h-0 bg-white"
         >
-          {activeTab === 'live' ? renderLiveReader() : renderSavedReader()}
+          {activeTab === 'saved' ? renderSavedReader() : renderLiveReader()}
         </section>
       </div>
 
       {/* Modals */}
+      <ComposeEmailModal
+        isOpen={composeOpen}
+        mailboxes={sortedMailboxes}
+        activeMailbox={activeMailbox}
+        draft={composeDraft}
+        hasBrevoKey={Boolean(brevoApiKey)}
+        canOpenSettings={userRole === 'admin'}
+        onOpenSettings={() => setSettingsModalOpen(true)}
+        onClose={() => {
+          setComposeOpen(false);
+          setComposeDraft(null);
+        }}
+        onSend={handleSendEmail}
+      />
+
       <SmtpSettingsModal
         isOpen={settingsModalOpen}
         initialSettings={smtpSettings}

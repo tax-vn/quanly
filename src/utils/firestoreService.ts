@@ -510,6 +510,7 @@ export async function saveSmtpDevSettingsDoc(
   user: User,
   settings: {
     apiKey: string;
+    brevoApiKey?: string;
     defaultDomain: string;
     defaultPassword: string;
   }
@@ -517,12 +518,14 @@ export async function saveSmtpDevSettingsDoc(
   const actor = getActorInfo(user);
   const path = 'appSettings/smtpDev';
   const cleanApiKey = clampStr(settings.apiKey, 256);
+  const cleanBrevoKey = clampStr(settings.brevoApiKey || '', 256);
   const cleanDomain = clampStr(settings.defaultDomain, 120).toLowerCase() || 'dulieu.io.vn';
   const cleanPassword = clampStr(settings.defaultPassword, 120) || 'Misa1601*';
 
   try {
     await setDoc(doc(db, 'appSettings', 'smtpDev'), {
       apiKey: cleanApiKey,
+      brevoApiKey: cleanBrevoKey,
       defaultDomain: cleanDomain,
       defaultPassword: cleanPassword,
       updatedByUid: actor.uid,
@@ -539,7 +542,9 @@ export async function saveSmtpDevSettingsDoc(
     module: 'mail',
     mst: '',
     ten_cty: cleanDomain,
-    summary: `Cập nhật cấu hình kết nối SMTP.dev (tên miền mặc định: ${cleanDomain})`,
+    summary: cleanBrevoKey
+      ? `Cập nhật kết nối SMTP.dev & Brevo gửi mail thật (tên miền: ${cleanDomain})`
+      : `Cập nhật cấu hình kết nối SMTP.dev (tên miền mặc định: ${cleanDomain})`,
   });
 }
 
@@ -865,6 +870,28 @@ export async function deleteSavedEmailsBatch(
   });
 
   return { deletedCount: emails.length, freedBytes };
+}
+
+export async function logSentEmailAudit(
+  user: User,
+  input: {
+    mailbox: VirtualMailbox;
+    to: string[];
+    subject: string;
+    attachmentCount: number;
+  }
+): Promise<void> {
+  const recipientPreview = input.to.slice(0, 3).join(', ');
+  const extra = input.to.length > 3 ? ` (+${input.to.length - 3})` : '';
+  const attInfo =
+    input.attachmentCount > 0 ? ` · ${input.attachmentCount} tệp đính kèm` : '';
+  await writeAuditLog(user, {
+    action: 'create',
+    module: 'mail',
+    mst: clampStr(input.mailbox.prefix, 40),
+    ten_cty: input.mailbox.companyName || input.mailbox.address,
+    summary: `Gửi email từ ${input.mailbox.address} đến ${recipientPreview}${extra} — "${clampStr(input.subject, 120)}"${attInfo}`,
+  });
 }
 
 export { collection };

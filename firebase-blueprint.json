@@ -304,13 +304,18 @@
     },
     "SmtpDevSettings": {
       "title": "SmtpDevSettings",
-      "description": "Admin-managed SMTP.dev API credentials and default mailbox settings shared securely with verified office staff.",
+      "description": "Admin-managed SMTP.dev (inbound) and Brevo (outbound) API credentials and default mailbox settings shared securely with verified office staff.",
       "type": "object",
       "properties": {
         "apiKey": {
           "type": "string",
           "minLength": 1,
           "maxLength": 256
+        },
+        "brevoApiKey": {
+          "type": "string",
+          "maxLength": 256,
+          "description": "Optional Brevo API v3 key for sending real outbound emails from authenticated custom domains."
         },
         "defaultDomain": {
           "type": "string",

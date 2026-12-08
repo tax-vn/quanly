@@ -49,6 +49,7 @@ import {
   deleteVirtualMailboxDoc,
   importJobsToFirestore,
   importSuspensionsToFirestore,
+  logSentEmailAudit,
   removeAllowedMemberDoc,
   saveEmailArchiveDoc,
   saveSmtpDevSettingsDoc,
@@ -359,6 +360,7 @@ export default function App() {
           const data = snap.data();
           setSmtpSettings({
             apiKey: data.apiKey || '',
+            brevoApiKey: data.brevoApiKey || '',
             defaultDomain: data.defaultDomain || 'dulieu.io.vn',
             defaultPassword: data.defaultPassword || 'Misa1601*',
             updatedByEmail: data.updatedByEmail || '',
@@ -936,13 +938,16 @@ export default function App() {
   // Virtual Mail Handlers
   const handleSaveSmtpSettings = async (settings: {
     apiKey: string;
+    brevoApiKey?: string;
     defaultDomain: string;
     defaultPassword: string;
   }) => {
     if (!user) return;
     await saveSmtpDevSettingsDoc(user, settings);
     pushToast(
-      'Đã lưu cấu hình SMTP.dev lên đám mây',
+      settings.brevoApiKey
+        ? 'Đã lưu cấu hình SMTP.dev & Brevo'
+        : 'Đã lưu cấu hình SMTP.dev lên đám mây',
       'success',
       `Tên miền mặc định: ${settings.defaultDomain}`
     );
@@ -1065,6 +1070,20 @@ export default function App() {
   ) => {
     if (!user) return { deletedCount: 0, freedBytes: 0 };
     return deleteSavedEmailsBatch(user, emails, reasonLabel);
+  };
+
+  const handleLogSentEmail = async (input: {
+    mailbox: VirtualMailbox;
+    to: string[];
+    subject: string;
+    attachmentCount: number;
+  }) => {
+    if (!user) return;
+    try {
+      await logSentEmailAudit(user, input);
+    } catch {
+      // Non-blocking audit write
+    }
   };
 
   // Auth Gate Renders
@@ -1303,6 +1322,7 @@ export default function App() {
               onUpdateSavedEmailNote={handleUpdateSavedEmailNote}
               onDeleteSavedEmail={handleDeleteSavedEmail}
               onBatchDeleteSavedEmails={handleBatchDeleteSavedEmails}
+              onLogSentEmail={handleLogSentEmail}
               onNotify={pushToast}
             />
           )}

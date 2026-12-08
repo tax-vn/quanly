@@ -7,7 +7,9 @@ import {
   HardDrive,
   KeyRound,
   Link2,
+  Paperclip,
   Save,
+  Send,
   ShieldCheck,
   Trash2,
   X,
@@ -18,15 +20,22 @@ import {
   SmtpDevSettings,
   VirtualMailbox,
 } from '../types';
-import { fetchSmtpDomains, formatBytes } from '../utils/smtpDevApi';
+import {
+  fetchSmtpDomains,
+  fileToBase64,
+  formatBytes,
+  SendSmtpAttachmentInput,
+} from '../utils/smtpDevApi';
+import { verifyBrevoApiKey } from '../utils/brevoApi';
 
-// --- 1. Admin SMTP.dev Connection Settings Modal ---
+// --- 1. Admin SMTP.dev & Brevo Connection Settings Modal ---
 interface SmtpSettingsModalProps {
   isOpen: boolean;
   initialSettings: SmtpDevSettings | null;
   onClose: () => void;
   onSave: (settings: {
     apiKey: string;
+    brevoApiKey?: string;
     defaultDomain: string;
     defaultPassword: string;
   }) => Promise<void>;
@@ -39,21 +48,27 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
   onSave,
 }) => {
   const [apiKey, setApiKey] = useState('');
+  const [brevoApiKey, setBrevoApiKey] = useState('');
   const [defaultDomain, setDefaultDomain] = useState('dulieu.io.vn');
   const [defaultPassword, setDefaultPassword] = useState('Misa1601*');
   const [showKey, setShowKey] = useState(false);
+  const [showBrevoKey, setShowBrevoKey] = useState(false);
   const [testing, setTesting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [verifiedDomains, setVerifiedDomains] = useState<string[]>([]);
+  const [verifiedBrevoEmail, setVerifiedBrevoEmail] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) return;
     setApiKey(initialSettings?.apiKey || '');
+    setBrevoApiKey(initialSettings?.brevoApiKey || '');
     setDefaultDomain(initialSettings?.defaultDomain || 'dulieu.io.vn');
     setDefaultPassword(initialSettings?.defaultPassword || 'Misa1601*');
     setShowKey(false);
+    setShowBrevoKey(false);
     setErrorMsg(null);
     setVerifiedDomains([]);
+    setVerifiedBrevoEmail(null);
   }, [isOpen, initialSettings]);
 
   if (!isOpen) return null;
@@ -61,6 +76,7 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const cleanKey = apiKey.trim();
+    const cleanBrevoKey = brevoApiKey.trim();
     if (!cleanKey) {
       setErrorMsg('Vui lòng nhập khóa API SMTP.dev (bắt đầu bằng smtplabs_...).');
       return;
@@ -71,10 +87,19 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
     try {
       const domains = await fetchSmtpDomains(cleanKey);
       setVerifiedDomains(domains);
+
+      if (cleanBrevoKey) {
+        const brevoInfo = await verifyBrevoApiKey(cleanBrevoKey);
+        setVerifiedBrevoEmail(brevoInfo.email || 'Đã xác thực');
+      } else {
+        setVerifiedBrevoEmail(null);
+      }
+
       const chosenDomain =
         defaultDomain.trim().toLowerCase() || domains[0] || 'dulieu.io.vn';
       await onSave({
         apiKey: cleanKey,
+        brevoApiKey: cleanBrevoKey,
         defaultDomain: chosenDomain,
         defaultPassword: defaultPassword.trim() || 'Misa1601*',
       });
@@ -83,7 +108,7 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
       setErrorMsg(
         err instanceof Error
           ? err.message
-          : 'Không thể kết nối tới SMTP.dev. Vui lòng kiểm tra lại khóa API.'
+          : 'Không thể kết nối tới SMTP.dev hoặc Brevo. Vui lòng kiểm tra lại khóa API.'
       );
     } finally {
       setTesting(false);
@@ -132,7 +157,7 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
 
           <div className="space-y-1.5">
             <label className="block text-xs font-medium text-[#334155]">
-              Khóa API SMTP.dev (X-API-KEY) <span className="text-[#DC2626]">*</span>
+              Khóa API SMTP.dev — Nhận thư (X-API-KEY) <span className="text-[#DC2626]">*</span>
             </label>
             <div className="relative">
               <input
@@ -152,6 +177,32 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
                 {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#334155]">
+              Khóa API Brevo — Gửi mail thật ra Gmail / Khách hàng (tùy chọn)
+            </label>
+            <div className="relative">
+              <input
+                type={showBrevoKey ? 'text' : 'password'}
+                value={brevoApiKey}
+                onChange={(e) => setBrevoApiKey(e.target.value)}
+                placeholder="xkeysib-... (để trống nếu chỉ nhận thư trên SMTP.dev)"
+                className="w-full pl-3 pr-10 py-2 text-[13px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+              />
+              <button
+                type="button"
+                onClick={() => setShowBrevoKey((prev) => !prev)}
+                aria-label={showBrevoKey ? 'Ẩn khóa Brevo' : 'Hiện khóa Brevo'}
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[#64748B] hover:text-[#0F172A]"
+              >
+                {showBrevoKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+              </button>
+            </div>
+            <p className="text-[11px] text-[#64748B] leading-relaxed">
+              Dán khóa API v3 lấy từ Brevo (Miễn phí 300 thư/ngày) sau khi đã xác thực tên miền <span className="font-mono">{defaultDomain || 'dulieu.io.vn'}</span>.
+            </p>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -185,7 +236,14 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
           {verifiedDomains.length > 0 && (
             <div className="text-xs text-[#16A34A] flex items-center gap-1.5">
               <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Đã xác thực tên miền: {verifiedDomains.join(', ')}</span>
+              <span>Đã xác thực SMTP.dev: {verifiedDomains.join(', ')}</span>
+            </div>
+          )}
+
+          {verifiedBrevoEmail && (
+            <div className="text-xs text-[#16A34A] flex items-center gap-1.5">
+              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Đã kết nối tài khoản Brevo: {verifiedBrevoEmail}</span>
             </div>
           )}
 
@@ -720,6 +778,476 @@ export const StorageCleanupModal: React.FC<StorageCleanupModalProps> = ({
             </div>
           </div>
         </div>
+      </div>
+    </div>
+  );
+};
+
+// --- 4. Compose / Reply / Forward Email Modal (Outbound via SMTP.dev) ---
+export interface ComposeDraft {
+  mode: 'new' | 'reply' | 'forward';
+  fromMailboxId?: string;
+  to?: string;
+  subject?: string;
+  body?: string;
+}
+
+interface ComposeEmailModalProps {
+  isOpen: boolean;
+  mailboxes: VirtualMailbox[];
+  activeMailbox: VirtualMailbox | null;
+  draft: ComposeDraft | null;
+  hasBrevoKey: boolean;
+  canOpenSettings: boolean;
+  onOpenSettings?: () => void;
+  onClose: () => void;
+  onSend: (input: {
+    mailbox: VirtualMailbox;
+    fromName: string;
+    to: string[];
+    cc: string[];
+    bcc: string[];
+    subject: string;
+    text: string;
+    attachments: SendSmtpAttachmentInput[];
+    saveCopyToArchive: boolean;
+  }) => Promise<void>;
+}
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const MAX_TOTAL_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function parseRecipientInput(raw: string): { valid: string[]; invalid: string[] } {
+  const parts = raw
+    .split(/[,;\n]+/)
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  const valid: string[] = [];
+  const invalid: string[] = [];
+  parts.forEach((p) => {
+    if (EMAIL_RE.test(p)) {
+      if (!valid.includes(p)) valid.push(p);
+    } else {
+      invalid.push(p);
+    }
+  });
+  return { valid, invalid };
+}
+
+export const ComposeEmailModal: React.FC<ComposeEmailModalProps> = ({
+  isOpen,
+  mailboxes,
+  activeMailbox,
+  draft,
+  hasBrevoKey,
+  canOpenSettings,
+  onOpenSettings,
+  onClose,
+  onSend,
+}) => {
+  const [fromMailboxId, setFromMailboxId] = useState('');
+  const [fromName, setFromName] = useState('');
+  const [toRaw, setToRaw] = useState('');
+  const [ccRaw, setCcRaw] = useState('');
+  const [bccRaw, setBccRaw] = useState('');
+  const [showCcBcc, setShowCcBcc] = useState(false);
+  const [subject, setSubject] = useState('');
+  const [body, setBody] = useState('');
+  const [files, setFiles] = useState<File[]>([]);
+  const [saveCopyToArchive, setSaveCopyToArchive] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const initialMb =
+      mailboxes.find((m) => m.docId === draft?.fromMailboxId) ||
+      activeMailbox ||
+      mailboxes[0] ||
+      null;
+    setFromMailboxId(initialMb?.docId || '');
+    setFromName(initialMb?.companyName || '');
+    setToRaw(draft?.to || '');
+    setCcRaw('');
+    setBccRaw('');
+    setShowCcBcc(false);
+    setSubject(draft?.subject || '');
+    setBody(draft?.body || '');
+    setFiles([]);
+    setSaveCopyToArchive(false);
+    setSending(false);
+    setErrorMsg(null);
+  }, [isOpen, draft, activeMailbox, mailboxes]);
+
+  const selectedMailbox = useMemo(
+    () => mailboxes.find((m) => m.docId === fromMailboxId) || null,
+    [mailboxes, fromMailboxId]
+  );
+
+  const totalAttachmentBytes = useMemo(
+    () => files.reduce((sum, f) => sum + f.size, 0),
+    [files]
+  );
+
+  if (!isOpen) return null;
+
+  const handleMailboxChange = (nextId: string) => {
+    setFromMailboxId(nextId);
+    const mb = mailboxes.find((m) => m.docId === nextId);
+    if (mb) {
+      setFromName(mb.companyName || '');
+    }
+  };
+
+  const handleFilesSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const picked = Array.from(e.target.files || []);
+    if (picked.length === 0) return;
+    const nextList = [...files, ...picked];
+    const nextBytes = nextList.reduce((sum, f) => sum + f.size, 0);
+    if (nextBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+      setErrorMsg('Tổng dung lượng tệp đính kèm không được vượt quá 10 MB.');
+    } else {
+      setErrorMsg(null);
+      setFiles(nextList);
+    }
+    e.target.value = '';
+  };
+
+  const handleRemoveFile = (index: number) => {
+    setFiles((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedMailbox) {
+      setErrorMsg('Vui lòng chọn hòm thư ảo dùng để gửi đi.');
+      return;
+    }
+
+    const parsedTo = parseRecipientInput(toRaw);
+    const parsedCc = parseRecipientInput(ccRaw);
+    const parsedBcc = parseRecipientInput(bccRaw);
+
+    if (parsedTo.valid.length === 0) {
+      setErrorMsg('Vui lòng nhập ít nhất 1 địa chỉ email người nhận hợp lệ ở mục "Đến".');
+      return;
+    }
+
+    const allInvalid = [...parsedTo.invalid, ...parsedCc.invalid, ...parsedBcc.invalid];
+    if (allInvalid.length > 0) {
+      setErrorMsg(`Địa chỉ email không đúng định dạng: ${allInvalid.join(', ')}`);
+      return;
+    }
+
+    if (!subject.trim()) {
+      setErrorMsg('Vui lòng nhập tiêu đề thư.');
+      return;
+    }
+
+    if (!body.trim() && files.length === 0) {
+      setErrorMsg('Vui lòng nhập nội dung thư hoặc đính kèm ít nhất 1 tệp.');
+      return;
+    }
+
+    setSending(true);
+    setErrorMsg(null);
+    try {
+      const encodedAttachments: SendSmtpAttachmentInput[] = [];
+      for (const file of files) {
+        const contentBase64 = await fileToBase64(file);
+        encodedAttachments.push({
+          filename: file.name,
+          contentType: file.type || 'application/octet-stream',
+          contentBase64,
+        });
+      }
+
+      await onSend({
+        mailbox: selectedMailbox,
+        fromName: fromName.trim(),
+        to: parsedTo.valid,
+        cc: parsedCc.valid,
+        bcc: parsedBcc.valid,
+        subject: subject.trim(),
+        text: body,
+        attachments: encodedAttachments,
+        saveCopyToArchive,
+      });
+      onClose();
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Không thể gửi email lúc này. Vui lòng thử lại.'
+      );
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const modalTitle =
+    draft?.mode === 'reply'
+      ? 'Trả lời thư'
+      : draft?.mode === 'forward'
+        ? 'Chuyển tiếp thư'
+        : 'Soạn thư mới';
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="compose-email-title"
+    >
+      <div className="bg-white border border-[#E2E8F0] rounded-xl shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] flex items-center justify-center shrink-0">
+              <Send className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 id="compose-email-title" className="text-sm font-semibold text-[#0F172A]">
+                {modalTitle}
+              </h3>
+              <p className="text-xs text-[#64748B]">
+                {hasBrevoKey
+                  ? 'Gửi mail thật ra Gmail và khách hàng qua cổng Brevo'
+                  : 'Chế độ gửi nội bộ SMTP.dev (thêm khóa Brevo để gửi ra Gmail)'}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Đóng"
+            className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto p-5 space-y-4">
+          {hasBrevoKey ? (
+            <div className="px-3 py-2 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] text-xs text-[#15803D] flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+              <span>
+                Đang gửi bằng <strong>Brevo</strong> — Hỗ trợ gửi trực tiếp tới Gmail và mọi email khách hàng bằng tên miền của bạn.
+              </span>
+            </div>
+          ) : (
+            <div className="px-3 py-2.5 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] flex flex-wrap items-center justify-between gap-2">
+              <span className="leading-relaxed">
+                Chưa gắn khóa API <strong>Brevo</strong>: SMTP.dev chỉ cho gửi nội bộ giữa các hòm thư ảo. Để gửi ra Gmail/khách hàng, hãy dán khóa API Brevo trong mục Cài đặt.
+              </span>
+              {canOpenSettings && onOpenSettings && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenSettings();
+                  }}
+                  className="px-2.5 py-1 text-[11.5px] font-semibold text-[#92400E] bg-white hover:bg-[#FEF3C7] border border-[#F59E0B] rounded-md transition-colors whitespace-nowrap"
+                >
+                  Cài đặt Brevo
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* From Mailbox + Display Name */}
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+            <div className="sm:col-span-7 space-y-1.5">
+              <label className="block text-xs font-medium text-[#334155]">
+                Gửi từ hòm thư <span className="text-[#DC2626]">*</span>
+              </label>
+              <select
+                value={fromMailboxId}
+                onChange={(e) => handleMailboxChange(e.target.value)}
+                required
+                className="w-full px-3 py-2 text-[13px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#1D4ED8] font-medium focus:outline-none focus:border-[#1D4ED8]"
+              >
+                {mailboxes.map((mb) => (
+                  <option key={mb.docId} value={mb.docId}>
+                    {mb.address}
+                    {mb.companyName ? ` — ${mb.companyName}` : ''}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="sm:col-span-5 space-y-1.5">
+              <label className="block text-xs font-medium text-[#334155]">
+                Tên hiển thị người gửi
+              </label>
+              <input
+                type="text"
+                value={fromName}
+                onChange={(e) => setFromName(e.target.value)}
+                placeholder="Tùy chọn (VD: Kế toán ABC)"
+                className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+              />
+            </div>
+          </div>
+
+          {/* To + CC/BCC Toggle */}
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="block text-xs font-medium text-[#334155]">
+                Đến (To) <span className="text-[#DC2626]">*</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowCcBcc((prev) => !prev)}
+                className="text-[11.5px] font-medium text-[#1D4ED8] hover:underline"
+              >
+                {showCcBcc ? 'Ẩn CC / BCC' : '+ Thêm CC / BCC'}
+              </button>
+            </div>
+            <input
+              type="text"
+              value={toRaw}
+              onChange={(e) => setToRaw(e.target.value)}
+              placeholder="nguoinhan@gmail.com (nhiều địa chỉ cách nhau bằng dấu phẩy)"
+              required
+              className="w-full px-3 py-2 text-[13px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+            />
+          </div>
+
+          {showCcBcc && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#334155]">
+                  CC (Đồng gửi)
+                </label>
+                <input
+                  type="text"
+                  value={ccRaw}
+                  onChange={(e) => setCcRaw(e.target.value)}
+                  placeholder="cc@example.com"
+                  className="w-full px-3 py-2 text-[12.5px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8]"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <label className="block text-xs font-medium text-[#334155]">
+                  BCC (Đồng gửi ẩn)
+                </label>
+                <input
+                  type="text"
+                  value={bccRaw}
+                  onChange={(e) => setBccRaw(e.target.value)}
+                  placeholder="bcc@example.com"
+                  className="w-full px-3 py-2 text-[12.5px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8]"
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Subject */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#334155]">
+              Tiêu đề <span className="text-[#DC2626]">*</span>
+            </label>
+            <input
+              type="text"
+              value={subject}
+              onChange={(e) => setSubject(e.target.value)}
+              placeholder="Nhập tiêu đề email..."
+              required
+              className="w-full px-3 py-2 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+            />
+          </div>
+
+          {/* Body */}
+          <div className="space-y-1.5">
+            <label className="block text-xs font-medium text-[#334155]">
+              Nội dung thư
+            </label>
+            <textarea
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+              rows={8}
+              placeholder="Nhập nội dung cần gửi..."
+              className="w-full px-3 py-2.5 text-[13px] bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] leading-relaxed focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 resize-y"
+            />
+          </div>
+
+          {/* Attachments */}
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-[#F8FAFC] hover:bg-[#EFF6FF] hover:text-[#1D4ED8] border border-[#CBD5E1] rounded-lg cursor-pointer transition-colors">
+                <Paperclip className="w-3.5 h-3.5" />
+                <span>Đính kèm tệp (PDF, XML, Excel, ảnh...)</span>
+                <input
+                  type="file"
+                  multiple
+                  onChange={handleFilesSelected}
+                  className="hidden"
+                />
+              </label>
+              {files.length > 0 && (
+                <span className="text-[11.5px] font-mono tabular-nums text-[#64748B]">
+                  {files.length} tệp · {formatBytes(totalAttachmentBytes)} / 10 MB
+                </span>
+              )}
+            </div>
+
+            {files.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {files.map((file, idx) => (
+                  <div
+                    key={`${file.name}-${idx}`}
+                    className="inline-flex items-center gap-2 px-2.5 py-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-xs text-[#334155]"
+                  >
+                    <span className="truncate max-w-[200px] font-medium">{file.name}</span>
+                    <span className="font-mono tabular-nums text-[11px] text-[#64748B]">
+                      {formatBytes(file.size)}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveFile(idx)}
+                      aria-label={`Bỏ tệp ${file.name}`}
+                      className="text-[#94A3B8] hover:text-[#DC2626]"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <label className="flex items-center gap-2 text-xs text-[#475569] cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={saveCopyToArchive}
+              onChange={(e) => setSaveCopyToArchive(e.target.checked)}
+              className="rounded border-[#CBD5E1] text-[#1D4ED8] focus:ring-[#1D4ED8]"
+            />
+            <span>Lưu bản sao thư đã gửi vào kho lưu trữ Firebase (có thể xóa dọn bất kỳ lúc nào)</span>
+          </label>
+
+          {errorMsg && (
+            <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] text-xs text-[#B91C1C] leading-relaxed">
+              {errorMsg}
+            </div>
+          )}
+
+          <div className="pt-3 flex items-center justify-end gap-2.5 border-t border-[#E2E8F0]">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-lg transition-colors"
+            >
+              Hủy
+            </button>
+            <button
+              type="submit"
+              disabled={sending}
+              className="inline-flex items-center gap-1.5 px-5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-60 rounded-lg transition-colors"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>{sending ? 'Đang gửi thư...' : 'Gửi thư ngay'}</span>
+            </button>
+          </div>
+        </form>
       </div>
     </div>
   );

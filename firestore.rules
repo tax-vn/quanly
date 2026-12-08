@@ -174,10 +174,11 @@ service cloud.firestore {
           'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'apiKey', 'defaultDomain', 'defaultPassword',
+          'apiKey', 'brevoApiKey', 'defaultDomain', 'defaultPassword',
           'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
         ]) &&
         data.apiKey is string && data.apiKey.size() >= 1 && data.apiKey.size() <= 256 &&
+        (!('brevoApiKey' in data) || (data.brevoApiKey is string && data.brevoApiKey.size() <= 256)) &&
         data.defaultDomain is string && data.defaultDomain.size() >= 1 && data.defaultDomain.size() <= 120 &&
         data.defaultPassword is string && data.defaultPassword.size() >= 1 && data.defaultPassword.size() <= 120 &&
         data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
@@ -416,7 +417,7 @@ service cloud.firestore {
         isValidSmtpSettingsData(incoming()) &&
         isAdmin() &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'apiKey', 'defaultDomain', 'defaultPassword',
+          'apiKey', 'brevoApiKey', 'defaultDomain', 'defaultPassword',
           'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
         ]);
 

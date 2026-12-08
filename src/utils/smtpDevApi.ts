@@ -54,6 +54,19 @@ function normalizeMessage(raw: Record<string, unknown>): SmtpMessageSummary {
       ? (raw.from as Record<string, unknown>)
       : null;
 
+  const toAddresses: string[] = Array.isArray(raw.to)
+    ? raw.to
+        .map((item) => {
+          if (typeof item === 'string') return item.trim();
+          if (item && typeof item === 'object') {
+            const obj = item as Record<string, unknown>;
+            return String(obj.address || '').trim();
+          }
+          return '';
+        })
+        .filter(Boolean)
+    : [];
+
   const attachments = normalizeAttachments(raw.attachments);
   const dateVal = raw.createdAt || raw.date || raw.updatedAt || '';
 
@@ -65,6 +78,7 @@ function normalizeMessage(raw: Record<string, unknown>): SmtpMessageSummary {
       : typeof raw.from === 'string'
         ? raw.from
         : '',
+    toAddresses,
     subject: String(raw.subject || '').trim() || '(Không có tiêu đề)',
     intro: String(raw.intro || '').trim(),
     text: String(raw.text || '').trim(),
@@ -116,10 +130,15 @@ export interface SmtpAccountItem {
   createdAt?: string;
 }
 
-export async function fetchAccountInboxId(
+export interface AccountMailboxesMap {
+  inboxId: string;
+  sentId: string;
+}
+
+export async function fetchAccountMailboxes(
   apiKey: string,
   accountId: string
-): Promise<string> {
+): Promise<AccountMailboxesMap> {
   const res = await fetch(
     `${SMTP_DEV_BASE_URL}/accounts/${encodeURIComponent(accountId)}/mailboxes`,
     { headers: buildHeaders(apiKey, false) }
@@ -132,7 +151,157 @@ export async function fetchAccountInboxId(
   const boxes = extractArray(data);
   const inbox =
     boxes.find((b) => String(b.path || '').toUpperCase() === 'INBOX') || boxes[0];
-  return inbox ? String(inbox.id || '') : '';
+  const sent = boxes.find((b) => {
+    const path = String(b.path || '').toLowerCase();
+    const specialUse = String(b.specialUse || '').toLowerCase();
+    return path === 'sent' || path.includes('sent') || specialUse === '\\sent';
+  });
+  return {
+    inboxId: inbox ? String(inbox.id || '') : '',
+    sentId: sent ? String(sent.id || '') : '',
+  };
+}
+
+export async function fetchAccountInboxId(
+  apiKey: string,
+  accountId: string
+): Promise<string> {
+  const { inboxId } = await fetchAccountMailboxes(apiKey, accountId);
+  return inboxId;
+}
+
+export interface SendSmtpAttachmentInput {
+  filename: string;
+  contentType: string;
+  contentBase64: string;
+}
+
+export interface SendSmtpMessageInput {
+  accountId: string;
+  fromAddress: string;
+  fromName?: string;
+  to: Array<{ address: string; name?: string }>;
+  cc?: Array<{ address: string; name?: string }>;
+  bcc?: Array<{ address: string; name?: string }>;
+  subject: string;
+  text: string;
+  attachments?: SendSmtpAttachmentInput[];
+}
+
+function escapeHtmlForEmail(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function parseErrorDetail(bodyText: string): string {
+  if (!bodyText) return '';
+  try {
+    const parsed = JSON.parse(bodyText) as Record<string, unknown>;
+    if (typeof parsed.detail === 'string' && parsed.detail.trim()) {
+      return parsed.detail.trim();
+    }
+    if (typeof parsed.message === 'string' && parsed.message.trim()) {
+      return parsed.message.trim();
+    }
+    if (Array.isArray(parsed.violations) && parsed.violations.length > 0) {
+      const first = parsed.violations[0] as Record<string, unknown>;
+      if (typeof first?.message === 'string') return first.message;
+    }
+  } catch {
+    // Plain text fallback
+  }
+  return bodyText.slice(0, 180);
+}
+
+export async function sendSmtpMessage(
+  apiKey: string,
+  input: SendSmtpMessageInput
+): Promise<void> {
+  const htmlBody = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.6;color:#0f172a;">${escapeHtmlForEmail(
+    input.text
+  ).replace(/\r?\n/g, '<br/>')}</div>`;
+
+  const payload: Record<string, unknown> = {
+    from: {
+      address: input.fromAddress.trim().toLowerCase(),
+      name: input.fromName?.trim() || null,
+    },
+    to: input.to.map((r) => ({
+      address: r.address.trim().toLowerCase(),
+      name: r.name?.trim() || null,
+    })),
+    subject: input.subject.trim(),
+    text: input.text,
+    html: htmlBody,
+  };
+
+  if (input.cc && input.cc.length > 0) {
+    payload.cc = input.cc.map((r) => ({
+      address: r.address.trim().toLowerCase(),
+      name: r.name?.trim() || null,
+    }));
+  }
+
+  if (input.bcc && input.bcc.length > 0) {
+    payload.bcc = input.bcc.map((r) => ({
+      address: r.address.trim().toLowerCase(),
+      name: r.name?.trim() || null,
+    }));
+  }
+
+  if (input.attachments && input.attachments.length > 0) {
+    payload.attachments = input.attachments.map((att) => ({
+      filename: att.filename,
+      contentType: att.contentType || 'application/octet-stream',
+      content: att.contentBase64,
+      disposition: 'attachment',
+    }));
+  }
+
+  const res = await fetch(
+    `${SMTP_DEV_BASE_URL}/accounts/${encodeURIComponent(input.accountId)}/messages/send`,
+    {
+      method: 'POST',
+      headers: buildHeaders(apiKey, true),
+      body: JSON.stringify(payload),
+    }
+  );
+
+  if (res.status === 204 || res.ok) {
+    return;
+  }
+
+  const text = await res.text().catch(() => '');
+  const detail = parseErrorDetail(text);
+
+  if (res.status === 403) {
+    throw new Error(
+      `SMTP.dev từ chối gửi thư (HTTP 403). Tài khoản/tên miền của bạn có thể chưa bật quyền gửi thư ra ngoài hoặc chưa xác thực DNS (SPF/DKIM).${detail ? ` Chi tiết: ${detail}` : ''}`
+    );
+  }
+  if (res.status === 422 || res.status === 400) {
+    throw new Error(
+      `Dữ liệu gửi thư chưa hợp lệ.${detail ? ` Chi tiết: ${detail}` : ''}`
+    );
+  }
+  throw new Error(formatApiError(res.status, detail));
+}
+
+export function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || '');
+      const commaIdx = result.indexOf(',');
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+    };
+    reader.onerror = () => reject(new Error(`Không thể đọc tệp "${file.name}"`));
+    reader.readAsDataURL(file);
+  });
 }
 
 export async function listSmtpAccounts(
