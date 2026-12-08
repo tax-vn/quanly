@@ -249,7 +249,7 @@
     },
     "AuditLog": {
       "title": "AuditLog",
-      "description": "Immutable append-only history log recording create, update, delete, import, and member actions.",
+      "description": "Immutable append-only history log recording create, update, delete, import, mail, and member actions.",
       "type": "object",
       "properties": {
         "action": {
@@ -258,7 +258,7 @@
         },
         "module": {
           "type": "string",
-          "enum": ["jobs", "suspensions", "members"]
+          "enum": ["jobs", "suspensions", "members", "mail"]
         },
         "mst": {
           "type": "string",
@@ -301,6 +301,236 @@
         "actorName",
         "createdAt"
       ]
+    },
+    "SmtpDevSettings": {
+      "title": "SmtpDevSettings",
+      "description": "Admin-managed SMTP.dev API credentials and default mailbox settings shared securely with verified office staff.",
+      "type": "object",
+      "properties": {
+        "apiKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
+        },
+        "defaultDomain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "defaultPassword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "apiKey",
+        "defaultDomain",
+        "defaultPassword",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "updatedAt"
+      ]
+    },
+    "VirtualMailbox": {
+      "title": "VirtualMailbox",
+      "description": "Shared office SMTP.dev virtual mailbox directory entry linked to a client tax code (MST).",
+      "type": "object",
+      "properties": {
+        "address": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "prefix": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "domain": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "accountId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "inboxId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "address",
+        "prefix",
+        "domain",
+        "accountId",
+        "inboxId",
+        "companyName",
+        "note",
+        "pinned",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SavedEmail": {
+      "title": "SavedEmail",
+      "description": "Archived email snapshot stored in Firestore beyond SMTP.dev 7-day retention, with storage size tracking and full cleanup support.",
+      "type": "object",
+      "properties": {
+        "smtpMessageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "mailboxAddress": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 200
+        },
+        "mst": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "companyName": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "fromName": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "fromAddress": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "subject": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "receivedAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "textContent": {
+          "type": "string",
+          "maxLength": 50000
+        },
+        "htmlContent": {
+          "type": "string",
+          "maxLength": 150000
+        },
+        "otpCodes": {
+          "type": "array",
+          "description": "Up to 10 extracted OTP/verification codes."
+        },
+        "attachmentNames": {
+          "type": "array",
+          "description": "Up to 20 attachment display labels (filename + size)."
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "savedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "savedByEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "savedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "smtpMessageId",
+        "mailboxAddress",
+        "mst",
+        "companyName",
+        "fromName",
+        "fromAddress",
+        "subject",
+        "receivedAtIso",
+        "textContent",
+        "htmlContent",
+        "otpCodes",
+        "attachmentNames",
+        "note",
+        "sizeBytes",
+        "savedByUid",
+        "savedByEmail",
+        "savedByName",
+        "savedAt"
+      ]
     }
   },
   "firestore": {
@@ -318,7 +548,19 @@
     },
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
-      "description": "Append-only immutable audit trail of all office data modifications."
+      "description": "Append-only immutable audit trail of all office data and virtual mail modifications."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/SmtpDevSettings" },
+      "description": "Admin-managed application integration settings (specifically appSettings/smtpDev) readable by verified office members."
+    },
+    "/virtualMailboxes/{mailboxId}": {
+      "schema": { "$ref": "#/entities/VirtualMailbox" },
+      "description": "Shared office SMTP.dev virtual mailbox directory accessible strictly to verified office members."
+    },
+    "/savedEmails/{savedEmailId}": {
+      "schema": { "$ref": "#/entities/SavedEmail" },
+      "description": "Permanently archived emails saved beyond 7-day retention with single/batch/age-based cleanup support."
     }
   }
 }

@@ -1,4 +1,4 @@
-export type ViewKey = 'dashboard' | 'jobs' | 'suspensions' | 'audit' | 'members';
+export type ViewKey = 'dashboard' | 'jobs' | 'suspensions' | 'mail' | 'audit' | 'members';
 
 export type JobProgress =
   | 'Chưa bắt đầu'
@@ -72,7 +72,7 @@ export type AuditAction =
   | 'member_add'
   | 'member_remove';
 
-export type AuditModule = 'jobs' | 'suspensions' | 'members';
+export type AuditModule = 'jobs' | 'suspensions' | 'members' | 'mail';
 
 export interface AuditLogRecord {
   docId: string;
@@ -85,6 +85,76 @@ export interface AuditLogRecord {
   actorEmail: string;
   actorName: string;
   createdAtMs: number;
+}
+
+export interface SmtpDevSettings {
+  apiKey: string;
+  defaultDomain: string;
+  defaultPassword: string;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
+}
+
+export interface VirtualMailbox {
+  docId: string;
+  address: string;
+  prefix: string;
+  domain: string;
+  accountId: string;
+  inboxId: string;
+  companyName: string;
+  note: string;
+  pinned: boolean;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  createdAtMs?: number;
+  updatedAtMs?: number;
+}
+
+export interface SmtpAttachment {
+  id: string;
+  filename: string;
+  contentType: string;
+  size: number;
+  downloadUrl?: string;
+}
+
+export interface SmtpMessageSummary {
+  id: string;
+  fromName: string;
+  fromAddress: string;
+  subject: string;
+  intro: string;
+  text: string;
+  html: string;
+  dateIso: string;
+  seen: boolean;
+  hasAttachments: boolean;
+  attachments: SmtpAttachment[];
+  size: number;
+}
+
+export interface SavedEmailRecord {
+  docId: string;
+  smtpMessageId: string;
+  mailboxAddress: string;
+  mst: string;
+  companyName: string;
+  fromName: string;
+  fromAddress: string;
+  subject: string;
+  receivedAtIso: string;
+  textContent: string;
+  htmlContent: string;
+  otpCodes: string[];
+  attachmentNames: string[];
+  note: string;
+  sizeBytes: number;
+  savedByUid: string;
+  savedByEmail: string;
+  savedByName: string;
+  savedAtMs: number;
 }
 
 export interface CompanyDirectoryEntry {

@@ -158,7 +158,7 @@ service cloud.firestore {
           'actorUid', 'actorEmail', 'actorName', 'createdAt'
         ]) &&
         data.action in ['create', 'update', 'progress', 'delete', 'import', 'member_add', 'member_remove'] &&
-        data.module in ['jobs', 'suspensions', 'members'] &&
+        data.module in ['jobs', 'suspensions', 'members', 'mail'] &&
         data.mst is string && data.mst.size() <= 40 &&
         data.ten_cty is string && data.ten_cty.size() <= 300 &&
         data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500 &&
@@ -166,6 +166,92 @@ service cloud.firestore {
         data.actorEmail is string && data.actorEmail.lower() == request.auth.token.email.lower() &&
         data.actorName is string && data.actorName.size() <= 120 &&
         data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    function isValidSmtpSettingsData(data) {
+      return data.keys().hasAll([
+          'apiKey', 'defaultDomain', 'defaultPassword',
+          'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'apiKey', 'defaultDomain', 'defaultPassword',
+          'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.apiKey is string && data.apiKey.size() >= 1 && data.apiKey.size() <= 256 &&
+        data.defaultDomain is string && data.defaultDomain.size() >= 1 && data.defaultDomain.size() <= 120 &&
+        data.defaultPassword is string && data.defaultPassword.size() >= 1 && data.defaultPassword.size() <= 120 &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.updatedByEmail is string && data.updatedByEmail.lower() == request.auth.token.email.lower() &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidVirtualMailboxData(data) {
+      return data.keys().hasAll([
+          'address', 'prefix', 'domain', 'accountId', 'inboxId',
+          'companyName', 'note', 'pinned',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'address', 'prefix', 'domain', 'accountId', 'inboxId',
+          'companyName', 'note', 'pinned',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.address is string && data.address.size() >= 3 && data.address.size() <= 200 &&
+        data.prefix is string && data.prefix.size() >= 1 && data.prefix.size() <= 120 &&
+        data.domain is string && data.domain.size() >= 1 && data.domain.size() <= 120 &&
+        data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128 &&
+        data.inboxId is string && data.inboxId.size() >= 1 && data.inboxId.size() <= 128 &&
+        data.companyName is string && data.companyName.size() <= 300 &&
+        data.note is string && data.note.size() <= 500 &&
+        data.pinned is bool &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidStringArray(arr, maxLen, itemMaxLen) {
+      return arr is list &&
+        arr.size() <= maxLen &&
+        (arr.size() == 0 || (arr[0] is string && arr[0].size() <= itemMaxLen));
+    }
+
+    function isValidSavedEmailData(data) {
+      return data.keys().hasAll([
+          'smtpMessageId', 'mailboxAddress', 'mst', 'companyName',
+          'fromName', 'fromAddress', 'subject', 'receivedAtIso',
+          'textContent', 'htmlContent', 'otpCodes', 'attachmentNames',
+          'note', 'sizeBytes', 'savedByUid', 'savedByEmail', 'savedByName', 'savedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'smtpMessageId', 'mailboxAddress', 'mst', 'companyName',
+          'fromName', 'fromAddress', 'subject', 'receivedAtIso',
+          'textContent', 'htmlContent', 'otpCodes', 'attachmentNames',
+          'note', 'sizeBytes', 'savedByUid', 'savedByEmail', 'savedByName', 'savedAt'
+        ]) &&
+        data.smtpMessageId is string && data.smtpMessageId.size() >= 1 && data.smtpMessageId.size() <= 128 &&
+        data.mailboxAddress is string && data.mailboxAddress.size() >= 3 && data.mailboxAddress.size() <= 200 &&
+        data.mst is string && data.mst.size() <= 40 &&
+        data.companyName is string && data.companyName.size() <= 300 &&
+        data.fromName is string && data.fromName.size() <= 200 &&
+        data.fromAddress is string && data.fromAddress.size() <= 200 &&
+        data.subject is string && data.subject.size() <= 500 &&
+        data.receivedAtIso is string && data.receivedAtIso.size() <= 64 &&
+        data.textContent is string && data.textContent.size() <= 50000 &&
+        data.htmlContent is string && data.htmlContent.size() <= 150000 &&
+        isValidStringArray(data.otpCodes, 10, 32) &&
+        isValidStringArray(data.attachmentNames, 20, 250) &&
+        data.note is string && data.note.size() <= 500 &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 300000 &&
+        data.savedByUid is string && data.savedByUid.size() >= 1 && data.savedByUid.size() <= 128 &&
+        data.savedByEmail is string && data.savedByEmail.size() >= 3 && data.savedByEmail.size() <= 200 &&
+        data.savedByName is string && data.savedByName.size() <= 120 &&
+        data.savedAt is timestamp;
     }
 
     // --- Collection 1: Allowed Office Members (PII Isolated) ---
@@ -307,6 +393,121 @@ service cloud.firestore {
         isOfficeMember();
 
       allow update, delete: if false;
+    }
+
+    // --- Collection 5: Admin-Managed App Settings (SMTP.dev Config) ---
+    match /appSettings/{settingId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        settingId == 'smtpDev' &&
+        isOfficeMember();
+
+      allow list: if false;
+
+      allow create: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        settingId == 'smtpDev' &&
+        isValidSmtpSettingsData(incoming()) &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        settingId == 'smtpDev' &&
+        isValidSmtpSettingsData(incoming()) &&
+        isAdmin() &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'apiKey', 'defaultDomain', 'defaultPassword',
+          'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+        ]);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        settingId == 'smtpDev' &&
+        isAdmin();
+    }
+
+    // --- Collection 6: Shared Office Virtual Mailboxes ---
+    match /virtualMailboxes/{mailboxId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(mailboxId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(mailboxId) &&
+        isValidVirtualMailboxData(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(mailboxId) &&
+        isValidVirtualMailboxData(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().address == existing().address &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() && (
+          isAdmin() ||
+          // Action 1: Toggle pin
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'pinned', 'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ]) ||
+          // Action 2: Update metadata or refreshed mailbox IDs
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'accountId', 'inboxId', 'companyName', 'note', 'pinned',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(mailboxId) &&
+        isOfficeMember();
+    }
+
+    // --- Collection 7: Archived Emails (With Storage Cleanup Support) ---
+    match /savedEmails/{savedEmailId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(savedEmailId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(savedEmailId) &&
+        isValidSavedEmailData(incoming()) &&
+        incoming().savedByUid == request.auth.uid &&
+        incoming().savedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().savedAt == request.time &&
+        isOfficeMember();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(savedEmailId) &&
+        isValidSavedEmailData(incoming()) &&
+        incoming().smtpMessageId == existing().smtpMessageId &&
+        incoming().mailboxAddress == existing().mailboxAddress &&
+        incoming().savedByUid == existing().savedByUid &&
+        incoming().savedByEmail == existing().savedByEmail &&
+        incoming().savedAt == existing().savedAt &&
+        isOfficeMember() && (
+          isAdmin() ||
+          // Action: Edit note or company label on archived email
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'note', 'companyName', 'sizeBytes'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(savedEmailId) &&
+        isOfficeMember();
     }
   }
 }

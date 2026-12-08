@@ -22,3 +22,18 @@
 10. **Denial-of-Wallet Oversized String**: Office member creating `/jobs/{id}` with 50KB `noi_dung` string exceeding `maxLength: 2000`.
 11. **Timestamp Forgery**: Office member creating `/jobs/{id}` with backdated `createdAt` not equal to `request.time`.
 12. **Immutable Field Mutation**: Office member updating `/jobs/{id}` while modifying `createdByUid` or `createdAt`.
+
+---
+
+## Virtual Mail Extension Security Spec (`appSettings`, `virtualMailboxes`, `savedEmails`)
+
+### Data Invariants
+1. `appSettings/smtpDev`: Strictly restricted to single document ID `smtpDev`. `allow list` is unconditionally `false`. Only verified office members may `get`; only verified `admin` users may `create`, `update`, or `delete`. `apiKey` is never embedded in client source code.
+2. `virtualMailboxes/{mailboxId}`: Strictly validated by `isValidVirtualMailboxData` on both `create` and `update`. `createdByUid`, `createdAt`, and `address` are immutable after creation. Only verified office members may read/write/delete.
+3. `savedEmails/{savedEmailId}`: Strictly validated by `isValidSavedEmailData` with explicit size ceilings (`textContent <= 50000`, `htmlContent <= 150000`, `otpCodes.size() <= 10`, `attachmentNames.size() <= 20`, `sizeBytes <= 300000`). `smtpMessageId`, `mailboxAddress`, `savedByUid`, `savedByEmail`, and `savedAt` are immutable after creation. Verified office members may delete single or batched records to reclaim storage; all deletions log to immutable `auditLogs`.
+
+### Red Team Audit (Mail Extension)
+- **Shadow Update Test**: Rejected via `hasAll` + `hasOnly` on every entity validator and `affectedKeys().hasOnly(...)` on every update action.
+- **Email Spoofing Test**: Rejected via `isVerifiedUser()` requiring `request.auth.token.email_verified == true`.
+- **Non-Admin API Key Tampering**: Rejected on `appSettings/smtpDev` create/update/delete because `isAdmin()` is required.
+- **Resource Poisoning / Denial of Wallet**: Rejected via `isValidId()` + explicit `.size()` ceilings on all strings and bounded arrays (`otpCodes`, `attachmentNames`).

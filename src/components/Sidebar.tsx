@@ -6,6 +6,7 @@ import {
   History,
   LayoutDashboard,
   LogOut,
+  Mail,
   ShieldCheck,
   Users,
   X,
@@ -17,6 +18,7 @@ interface SidebarProps {
   onSelectView: (view: ViewKey) => void;
   jobsCount: number;
   suspensionsCount: number;
+  mailboxesCount: number;
   urgentDeadlinesCount: number;
   auditLogsCount: number;
   membersCount: number;
@@ -34,6 +36,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectView,
   jobsCount,
   suspensionsCount,
+  mailboxesCount,
   urgentDeadlinesCount,
   auditLogsCount,
   membersCount,
@@ -87,6 +90,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Công ty Tạm ngưng',
       icon: <Building2 className="w-[18px] h-[18px] shrink-0" />,
       count: suspensionsCount,
+    },
+    {
+      key: 'mail',
+      label: 'Mail ảo',
+      icon: <Mail className="w-[18px] h-[18px] shrink-0" />,
+      count: mailboxesCount,
     },
   ];
 

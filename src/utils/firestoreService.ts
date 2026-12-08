@@ -14,7 +14,10 @@ import {
   JobProgress,
   JobRecord,
   MemberRole,
+  SavedEmailRecord,
+  SmtpMessageSummary,
   SuspensionRecord,
+  VirtualMailbox,
 } from '../types';
 import {
   db,
@@ -23,6 +26,12 @@ import {
   OperationType,
 } from '../firebase';
 import { getEffectiveProgress, parseFee } from './formatters';
+import {
+  estimateBytes,
+  formatBytes,
+  mailboxAddressToDocId,
+  savedEmailToDocId,
+} from './smtpDevApi';
 
 function clampStr(value: unknown, maxLen: number): string {
   if (value === null || value === undefined) return '';
@@ -494,6 +503,368 @@ export async function removeAllowedMemberDoc(
     ten_cty: email,
     summary: `Thu hồi quyền truy cập của ${email}`,
   });
+}
+
+// --- VIRTUAL MAIL: SMTP.DEV SETTINGS (ADMIN WRITE / OFFICE MEMBER READ) ---
+export async function saveSmtpDevSettingsDoc(
+  user: User,
+  settings: {
+    apiKey: string;
+    defaultDomain: string;
+    defaultPassword: string;
+  }
+): Promise<void> {
+  const actor = getActorInfo(user);
+  const path = 'appSettings/smtpDev';
+  const cleanApiKey = clampStr(settings.apiKey, 256);
+  const cleanDomain = clampStr(settings.defaultDomain, 120).toLowerCase() || 'dulieu.io.vn';
+  const cleanPassword = clampStr(settings.defaultPassword, 120) || 'Misa1601*';
+
+  try {
+    await setDoc(doc(db, 'appSettings', 'smtpDev'), {
+      apiKey: cleanApiKey,
+      defaultDomain: cleanDomain,
+      defaultPassword: cleanPassword,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'mail',
+    mst: '',
+    ten_cty: cleanDomain,
+    summary: `Cập nhật cấu hình kết nối SMTP.dev (tên miền mặc định: ${cleanDomain})`,
+  });
+}
+
+// --- VIRTUAL MAIL: SHARED OFFICE MAILBOXES ---
+export async function upsertVirtualMailboxDoc(
+  user: User,
+  input: {
+    address: string;
+    accountId: string;
+    inboxId: string;
+    companyName?: string;
+    note?: string;
+    pinned?: boolean;
+  },
+  existing?: VirtualMailbox | null
+): Promise<string> {
+  const actor = getActorInfo(user);
+  const cleanAddress = clampStr(input.address, 200).toLowerCase();
+  const [rawPrefix = cleanAddress, rawDomain = 'dulieu.io.vn'] = cleanAddress.split('@');
+  const docId = existing?.docId || mailboxAddressToDocId(cleanAddress);
+  const path = `virtualMailboxes/${docId}`;
+
+  const cleanCompany = clampStr(input.companyName ?? existing?.companyName ?? '', 300);
+  const cleanNote = clampStr(input.note ?? existing?.note ?? '', 500);
+  const cleanPinned = typeof input.pinned === 'boolean' ? input.pinned : Boolean(existing?.pinned);
+
+  try {
+    if (existing) {
+      await updateDoc(doc(db, 'virtualMailboxes', docId), {
+        accountId: clampStr(input.accountId, 128),
+        inboxId: clampStr(input.inboxId, 128),
+        companyName: cleanCompany,
+        note: cleanNote,
+        pinned: cleanPinned,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'virtualMailboxes', docId), {
+        address: cleanAddress,
+        prefix: clampStr(rawPrefix, 120) || 'mail',
+        domain: clampStr(rawDomain, 120) || 'dulieu.io.vn',
+        accountId: clampStr(input.accountId, 128),
+        inboxId: clampStr(input.inboxId, 128),
+        companyName: cleanCompany,
+        note: cleanNote,
+        pinned: cleanPinned,
+        createdByUid: actor.uid,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existing ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+
+  await writeAuditLog(user, {
+    action: existing ? 'update' : 'create',
+    module: 'mail',
+    mst: clampStr(rawPrefix, 40),
+    ten_cty: cleanCompany || cleanAddress,
+    summary: existing
+      ? `Cập nhật thông tin hòm thư ảo ${cleanAddress}`
+      : `Kết nối hòm thư ảo dùng chung ${cleanAddress}`,
+  });
+
+  return docId;
+}
+
+export async function toggleVirtualMailboxPinDoc(
+  user: User,
+  mailbox: VirtualMailbox,
+  nextPinned: boolean
+): Promise<void> {
+  const actor = getActorInfo(user);
+  const path = `virtualMailboxes/${mailbox.docId}`;
+  try {
+    await updateDoc(doc(db, 'virtualMailboxes', mailbox.docId), {
+      pinned: nextPinned,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteVirtualMailboxDoc(
+  user: User,
+  mailbox: VirtualMailbox
+): Promise<void> {
+  const path = `virtualMailboxes/${mailbox.docId}`;
+  try {
+    await deleteDoc(doc(db, 'virtualMailboxes', mailbox.docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'mail',
+    mst: clampStr(mailbox.prefix, 40),
+    ten_cty: mailbox.companyName || mailbox.address,
+    summary: `Xóa hòm thư ${mailbox.address} khỏi danh bạ dùng chung`,
+  });
+}
+
+export async function syncVirtualMailboxesBatch(
+  user: User,
+  items: Array<{
+    address: string;
+    accountId: string;
+    inboxId: string;
+    companyName: string;
+  }>
+): Promise<number> {
+  if (items.length === 0) return 0;
+  const actor = getActorInfo(user);
+  const CHUNK_SIZE = 350;
+
+  try {
+    for (let i = 0; i < items.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      items.slice(i, i + CHUNK_SIZE).forEach((item) => {
+        const cleanAddress = clampStr(item.address, 200).toLowerCase();
+        const [rawPrefix = cleanAddress, rawDomain = 'dulieu.io.vn'] =
+          cleanAddress.split('@');
+        const docId = mailboxAddressToDocId(cleanAddress);
+        batch.set(doc(db, 'virtualMailboxes', docId), {
+          address: cleanAddress,
+          prefix: clampStr(rawPrefix, 120) || 'mail',
+          domain: clampStr(rawDomain, 120) || 'dulieu.io.vn',
+          accountId: clampStr(item.accountId, 128),
+          inboxId: clampStr(item.inboxId, 128),
+          companyName: clampStr(item.companyName, 300),
+          note: '',
+          pinned: false,
+          createdByUid: actor.uid,
+          updatedByUid: actor.uid,
+          updatedByEmail: actor.email,
+          updatedByName: actor.name,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'virtualMailboxes');
+  }
+
+  await writeAuditLog(user, {
+    action: 'import',
+    module: 'mail',
+    mst: '',
+    ten_cty: 'SMTP.dev',
+    summary: `Đồng bộ thêm ${items.length} hòm thư từ SMTP.dev vào danh bạ chung`,
+  });
+
+  return items.length;
+}
+
+// --- VIRTUAL MAIL: PERMANENTLY SAVED EMAILS + STORAGE CLEANUP ---
+export async function saveEmailArchiveDoc(
+  user: User,
+  input: {
+    mailbox: VirtualMailbox;
+    message: SmtpMessageSummary;
+    otpCodes: string[];
+    note?: string;
+  }
+): Promise<{ docId: string; sizeBytes: number }> {
+  const actor = getActorInfo(user);
+  const docId = savedEmailToDocId(input.mailbox.address, input.message.id);
+  const path = `savedEmails/${docId}`;
+
+  const cleanText = (input.message.text || input.message.intro || '').slice(0, 50000);
+  const cleanHtml = (input.message.html || '').slice(0, 150000);
+  const cleanOtpCodes = input.otpCodes
+    .map((c) => clampStr(c, 32))
+    .filter(Boolean)
+    .slice(0, 10);
+  const cleanAttachmentNames = input.message.attachments
+    .map((att) =>
+      clampStr(
+        `${att.filename}${att.size > 0 ? ` (${formatBytes(att.size)})` : ''}`,
+        250
+      )
+    )
+    .filter(Boolean)
+    .slice(0, 20);
+  const cleanNote = clampStr(input.note || '', 500);
+  const cleanSubject = clampStr(input.message.subject || '(Không có tiêu đề)', 500);
+
+  const estimatedBytes = Math.min(
+    300000,
+    estimateBytes(cleanText) +
+      estimateBytes(cleanHtml) +
+      estimateBytes(cleanSubject) +
+      estimateBytes(cleanNote) +
+      estimateBytes(cleanAttachmentNames.join(' ')) +
+      512
+  );
+
+  try {
+    await setDoc(doc(db, 'savedEmails', docId), {
+      smtpMessageId: clampStr(input.message.id, 128) || 'msg',
+      mailboxAddress: clampStr(input.mailbox.address, 200).toLowerCase(),
+      mst: clampStr(input.mailbox.prefix, 40),
+      companyName: clampStr(input.mailbox.companyName, 300),
+      fromName: clampStr(input.message.fromName, 200),
+      fromAddress: clampStr(input.message.fromAddress, 200),
+      subject: cleanSubject,
+      receivedAtIso: clampStr(input.message.dateIso, 64),
+      textContent: cleanText,
+      htmlContent: cleanHtml,
+      otpCodes: cleanOtpCodes,
+      attachmentNames: cleanAttachmentNames,
+      note: cleanNote,
+      sizeBytes: estimatedBytes,
+      savedByUid: actor.uid,
+      savedByEmail: actor.email,
+      savedByName: actor.name,
+      savedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'create',
+    module: 'mail',
+    mst: clampStr(input.mailbox.prefix, 40),
+    ten_cty: input.mailbox.companyName || input.mailbox.address,
+    summary: `Lưu vĩnh viễn thư "${cleanSubject.slice(0, 120)}" (${formatBytes(estimatedBytes)})`,
+  });
+
+  return { docId, sizeBytes: estimatedBytes };
+}
+
+export async function updateSavedEmailNoteDoc(
+  user: User,
+  savedEmail: SavedEmailRecord,
+  nextNote: string
+): Promise<void> {
+  const path = `savedEmails/${savedEmail.docId}`;
+  const cleanNote = clampStr(nextNote, 500);
+  const nextSize = Math.min(
+    300000,
+    Math.max(
+      512,
+      savedEmail.sizeBytes - estimateBytes(savedEmail.note) + estimateBytes(cleanNote)
+    )
+  );
+  try {
+    await updateDoc(doc(db, 'savedEmails', savedEmail.docId), {
+      note: cleanNote,
+      sizeBytes: nextSize,
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteSavedEmailDoc(
+  user: User,
+  savedEmail: SavedEmailRecord
+): Promise<void> {
+  const path = `savedEmails/${savedEmail.docId}`;
+  try {
+    await deleteDoc(doc(db, 'savedEmails', savedEmail.docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'mail',
+    mst: clampStr(savedEmail.mst, 40),
+    ten_cty: savedEmail.companyName || savedEmail.mailboxAddress,
+    summary: `Xóa thư đã lưu "${savedEmail.subject.slice(0, 120)}" (giải phóng ${formatBytes(savedEmail.sizeBytes)})`,
+  });
+}
+
+export async function deleteSavedEmailsBatch(
+  user: User,
+  emails: SavedEmailRecord[],
+  reasonLabel: string
+): Promise<{ deletedCount: number; freedBytes: number }> {
+  if (emails.length === 0) return { deletedCount: 0, freedBytes: 0 };
+  const CHUNK_SIZE = 400;
+  const freedBytes = emails.reduce((sum, item) => sum + (item.sizeBytes || 0), 0);
+
+  try {
+    for (let i = 0; i < emails.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      emails.slice(i, i + CHUNK_SIZE).forEach((item) => {
+        batch.delete(doc(db, 'savedEmails', item.docId));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'savedEmails');
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'mail',
+    mst: '',
+    ten_cty: 'Kho thư đã lưu',
+    summary: `${reasonLabel}: đã xóa ${emails.length} thư (giải phóng ${formatBytes(freedBytes)})`,
+  });
+
+  return { deletedCount: emails.length, freedBytes };
 }
 
 export { collection };

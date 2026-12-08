@@ -21,6 +21,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
 const MODULE_LABELS: Record<AuditModule, string> = {
   jobs: 'Công việc & KH',
   suspensions: 'Cty Tạm ngưng',
+  mail: 'Mail ảo',
   members: 'Thành viên',
 };
 
@@ -110,6 +111,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
               <option value="all">Tất cả phân hệ</option>
               <option value="jobs">Công việc & KH</option>
               <option value="suspensions">Cty Tạm ngưng</option>
+              <option value="mail">Mail ảo</option>
               <option value="members">Thành viên</option>
             </select>
 

@@ -21,9 +21,13 @@ import {
   JobProgress,
   JobRecord,
   MemberRole,
+  SavedEmailRecord,
+  SmtpDevSettings,
+  SmtpMessageSummary,
   SuspensionRecord,
   ToastItem,
   ViewKey,
+  VirtualMailbox,
 } from './types';
 import {
   auth,
@@ -39,20 +43,31 @@ import {
   createJobDoc,
   createSuspensionDoc,
   deleteJobDoc,
+  deleteSavedEmailDoc,
+  deleteSavedEmailsBatch,
   deleteSuspensionDoc,
+  deleteVirtualMailboxDoc,
   importJobsToFirestore,
   importSuspensionsToFirestore,
   removeAllowedMemberDoc,
+  saveEmailArchiveDoc,
+  saveSmtpDevSettingsDoc,
+  syncVirtualMailboxesBatch,
+  toggleVirtualMailboxPinDoc,
   updateAllowedMemberDoc,
   updateJobDoc,
   updateJobProgressDoc,
+  updateSavedEmailNoteDoc,
   updateSuspensionDoc,
+  upsertVirtualMailboxDoc,
 } from './utils/firestoreService';
 import { getDeadlineInfo } from './utils/formatters';
+import { formatBytes } from './utils/smtpDevApi';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { DeadlineFilterValue, JobsView } from './components/JobsView';
 import { SuspensionsView } from './components/SuspensionsView';
+import { VirtualMailView } from './components/VirtualMailView';
 import { AuditLogsView } from './components/AuditLogsView';
 import { MembersView } from './components/MembersView';
 import { JobModal } from './components/JobModal';
@@ -88,6 +103,10 @@ export default function App() {
   const [suspensions, setSuspensions] = useState<SuspensionRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
   const [members, setMembers] = useState<AllowedMember[]>([]);
+  const [smtpSettings, setSmtpSettings] = useState<SmtpDevSettings | null>(null);
+  const [smtpSettingsLoaded, setSmtpSettingsLoaded] = useState(false);
+  const [virtualMailboxes, setVirtualMailboxes] = useState<VirtualMailbox[]>([]);
+  const [savedEmails, setSavedEmails] = useState<SavedEmailRecord[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(true);
 
   const [pendingJobDeadlineFilter, setPendingJobDeadlineFilter] =
@@ -142,6 +161,10 @@ export default function App() {
         setSuspensions([]);
         setAuditLogs([]);
         setMembers([]);
+        setSmtpSettings(null);
+        setSmtpSettingsLoaded(false);
+        setVirtualMailboxes([]);
+        setSavedEmails([]);
         setIsLoadingData(false);
       } else {
         setAccessStatus('checking');
@@ -183,6 +206,10 @@ export default function App() {
           setSuspensions([]);
           setAuditLogs([]);
           setMembers([]);
+          setSmtpSettings(null);
+          setSmtpSettingsLoaded(false);
+          setVirtualMailboxes([]);
+          setSavedEmails([]);
         }
       },
       async () => {
@@ -324,10 +351,110 @@ export default function App() {
       }
     );
 
+    const smtpSettingsRef = doc(db, 'appSettings', 'smtpDev');
+    const unsubSmtpSettings = onSnapshot(
+      smtpSettingsRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setSmtpSettings({
+            apiKey: data.apiKey || '',
+            defaultDomain: data.defaultDomain || 'dulieu.io.vn',
+            defaultPassword: data.defaultPassword || 'Misa1601*',
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            updatedAtMs: tsToMs(data.updatedAt),
+          });
+        } else {
+          setSmtpSettings(null);
+        }
+        setSmtpSettingsLoaded(true);
+      },
+      (error) => {
+        setSmtpSettingsLoaded(true);
+        handleFirestoreError(error, OperationType.GET, 'appSettings/smtpDev');
+      }
+    );
+
+    const mailboxesQuery = query(
+      collection(db, 'virtualMailboxes'),
+      orderBy('updatedAt', 'desc'),
+      limit(200)
+    );
+    const unsubMailboxes = onSnapshot(
+      mailboxesQuery,
+      (snapshot) => {
+        const list: VirtualMailbox[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            docId: d.id,
+            address: data.address || '',
+            prefix: data.prefix || '',
+            domain: data.domain || 'dulieu.io.vn',
+            accountId: data.accountId || '',
+            inboxId: data.inboxId || '',
+            companyName: data.companyName || '',
+            note: data.note || '',
+            pinned: Boolean(data.pinned),
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setVirtualMailboxes(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'virtualMailboxes');
+      }
+    );
+
+    const savedEmailsQuery = query(
+      collection(db, 'savedEmails'),
+      orderBy('savedAt', 'desc'),
+      limit(300)
+    );
+    const unsubSavedEmails = onSnapshot(
+      savedEmailsQuery,
+      (snapshot) => {
+        const list: SavedEmailRecord[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            docId: d.id,
+            smtpMessageId: data.smtpMessageId || '',
+            mailboxAddress: data.mailboxAddress || '',
+            mst: data.mst || '',
+            companyName: data.companyName || '',
+            fromName: data.fromName || '',
+            fromAddress: data.fromAddress || '',
+            subject: data.subject || '(Không có tiêu đề)',
+            receivedAtIso: data.receivedAtIso || '',
+            textContent: data.textContent || '',
+            htmlContent: data.htmlContent || '',
+            otpCodes: Array.isArray(data.otpCodes) ? data.otpCodes : [],
+            attachmentNames: Array.isArray(data.attachmentNames) ? data.attachmentNames : [],
+            note: data.note || '',
+            sizeBytes: typeof data.sizeBytes === 'number' ? data.sizeBytes : 0,
+            savedByUid: data.savedByUid || '',
+            savedByEmail: data.savedByEmail || '',
+            savedByName: data.savedByName || '',
+            savedAtMs: tsToMs(data.savedAt),
+          };
+        });
+        setSavedEmails(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'savedEmails');
+      }
+    );
+
     return () => {
       unsubJobs();
       unsubSusp();
       unsubLogs();
+      unsubSmtpSettings();
+      unsubMailboxes();
+      unsubSavedEmails();
     };
   }, [authReady, uid, accessStatus]);
 
@@ -806,6 +933,140 @@ export default function App() {
     });
   };
 
+  // Virtual Mail Handlers
+  const handleSaveSmtpSettings = async (settings: {
+    apiKey: string;
+    defaultDomain: string;
+    defaultPassword: string;
+  }) => {
+    if (!user) return;
+    await saveSmtpDevSettingsDoc(user, settings);
+    pushToast(
+      'Đã lưu cấu hình SMTP.dev lên đám mây',
+      'success',
+      `Tên miền mặc định: ${settings.defaultDomain}`
+    );
+  };
+
+  const handleUpsertVirtualMailbox = async (
+    input: {
+      address: string;
+      accountId: string;
+      inboxId: string;
+      companyName?: string;
+      note?: string;
+      pinned?: boolean;
+    },
+    existing?: VirtualMailbox | null
+  ) => {
+    if (!user) return '';
+    return upsertVirtualMailboxDoc(user, input, existing);
+  };
+
+  const handleTogglePinMailbox = async (
+    mailbox: VirtualMailbox,
+    nextPinned: boolean
+  ) => {
+    if (!user) return;
+    try {
+      await toggleVirtualMailboxPinDoc(user, mailbox, nextPinned);
+    } catch {
+      pushToast('Không thể cập nhật trạng thái ghim', 'error');
+    }
+  };
+
+  const handleDeleteVirtualMailbox = (mailbox: VirtualMailbox) => {
+    if (!user) return;
+    setDialog({
+      isOpen: true,
+      title: 'Xóa hòm thư khỏi danh bạ dùng chung',
+      message: `Bạn có chắc muốn gỡ hòm thư "${mailbox.address}" khỏi danh bạ văn phòng?\nCác thư đã lưu vĩnh viễn và tài khoản gốc trên SMTP.dev sẽ không bị xóa.`,
+      tone: 'warning',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: 'Gỡ khỏi danh bạ',
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              await deleteVirtualMailboxDoc(user, mailbox);
+              pushToast('Đã gỡ hòm thư khỏi danh bạ', 'info', mailbox.address);
+            } catch {
+              pushToast('Không thể xóa hòm thư', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  const handleSyncMailboxesBatch = async (
+    items: Array<{
+      address: string;
+      accountId: string;
+      inboxId: string;
+      companyName: string;
+    }>
+  ) => {
+    if (!user) return 0;
+    return syncVirtualMailboxesBatch(user, items);
+  };
+
+  const handleSaveEmailArchive = async (input: {
+    mailbox: VirtualMailbox;
+    message: SmtpMessageSummary;
+    otpCodes: string[];
+    note?: string;
+  }) => {
+    if (!user) return { docId: '', sizeBytes: 0 };
+    return saveEmailArchiveDoc(user, input);
+  };
+
+  const handleUpdateSavedEmailNote = async (
+    savedEmail: SavedEmailRecord,
+    nextNote: string
+  ) => {
+    if (!user) return;
+    await updateSavedEmailNoteDoc(user, savedEmail, nextNote);
+  };
+
+  const handleDeleteSavedEmail = (savedEmail: SavedEmailRecord) => {
+    if (!user) return;
+    setDialog({
+      isOpen: true,
+      title: 'Xóa thư khỏi kho lưu Firebase',
+      message: `Bạn có chắc muốn xóa thư "${savedEmail.subject}" (${formatBytes(savedEmail.sizeBytes)}) khỏi kho lưu vĩnh viễn?\nBộ nhớ sẽ được giải phóng ngay và thao tác này không thể hoàn tác.`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: 'Xóa & Giải phóng',
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              await deleteSavedEmailDoc(user, savedEmail);
+              pushToast(
+                'Đã xóa thư khỏi kho lưu',
+                'success',
+                `Giải phóng ${formatBytes(savedEmail.sizeBytes)} bộ nhớ.`
+              );
+            } catch {
+              pushToast('Không thể xóa thư đã lưu', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  const handleBatchDeleteSavedEmails = async (
+    emails: SavedEmailRecord[],
+    reasonLabel: string
+  ) => {
+    if (!user) return { deletedCount: 0, freedBytes: 0 };
+    return deleteSavedEmailsBatch(user, emails, reasonLabel);
+  };
+
   // Auth Gate Renders
   if (!authReady || (user && accessStatus === 'checking')) {
     return (
@@ -875,6 +1136,9 @@ export default function App() {
         setSuspensionModalOpen(true);
       },
     },
+    mail: {
+      title: 'Mail ảo',
+    },
     audit: {
       title: 'Lịch sử thao tác',
     },
@@ -892,6 +1156,7 @@ export default function App() {
         onSelectView={setActiveView}
         jobsCount={jobs.length}
         suspensionsCount={suspensions.length}
+        mailboxesCount={virtualMailboxes.length}
         urgentDeadlinesCount={urgentDeadlinesCount}
         auditLogsCount={auditLogs.length}
         membersCount={members.filter(
@@ -1018,6 +1283,27 @@ export default function App() {
               onDelete={handleDeleteSuspension}
               onImportFile={handleImportSuspensionsFile}
               onExportNotify={(label) => pushToast(label, 'success')}
+            />
+          )}
+
+          {activeView === 'mail' && (
+            <VirtualMailView
+              smtpSettings={smtpSettings}
+              smtpSettingsLoaded={smtpSettingsLoaded}
+              mailboxes={virtualMailboxes}
+              savedEmails={savedEmails}
+              companyDirectory={companyDirectory}
+              userRole={userRole}
+              onSaveSmtpSettings={handleSaveSmtpSettings}
+              onUpsertMailbox={handleUpsertVirtualMailbox}
+              onTogglePinMailbox={handleTogglePinMailbox}
+              onDeleteMailbox={handleDeleteVirtualMailbox}
+              onSyncMailboxesBatch={handleSyncMailboxesBatch}
+              onSaveEmailArchive={handleSaveEmailArchive}
+              onUpdateSavedEmailNote={handleUpdateSavedEmailNote}
+              onDeleteSavedEmail={handleDeleteSavedEmail}
+              onBatchDeleteSavedEmails={handleBatchDeleteSavedEmails}
+              onNotify={pushToast}
             />
           )}
 
