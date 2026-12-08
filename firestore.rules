@@ -1,0 +1,312 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default deny all unspecified paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0 &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function emailKey(email) {
+      return email.lower().replace('[^a-z0-9]', '_');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email.lower() == 'thongbao.khaithue@gmail.com';
+    }
+
+    function memberDocExists() {
+      return exists(/databases/$(database)/documents/allowedMembers/$(emailKey(request.auth.token.email)));
+    }
+
+    function memberDocRole() {
+      return get(/databases/$(database)/documents/allowedMembers/$(emailKey(request.auth.token.email))).data.role;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        memberDocExists() &&
+        memberDocRole() == 'admin'
+      );
+    }
+
+    function isOfficeMember() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        memberDocExists()
+      );
+    }
+
+    // --- Validation Blueprints ---
+    function isValidMemberData(data) {
+      return data.keys().hasAll([
+          'email', 'displayName', 'role', 'addedByUid', 'addedByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'email', 'displayName', 'role', 'addedByUid', 'addedByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.role in ['admin', 'staff'] &&
+        data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
+        data.addedByEmail is string && data.addedByEmail.size() >= 3 && data.addedByEmail.size() <= 200 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidJobData(data) {
+      return data.keys().hasAll([
+          'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
+          'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'ghi_chu', 'tien_do',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
+          'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'ghi_chu', 'tien_do',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.mst is string && data.mst.size() >= 1 && data.mst.size() <= 40 &&
+        data.ten_cty is string && data.ten_cty.size() >= 1 && data.ten_cty.size() <= 300 &&
+        data.ten_khach is string && data.ten_khach.size() <= 160 &&
+        data.fone is string && data.fone.size() <= 50 &&
+        data.nhan_vien is string && data.nhan_vien.size() <= 120 &&
+        data.loai_hs is string && data.loai_hs.size() <= 160 &&
+        data.phi is number && data.phi >= 0 && data.phi <= 1000000000000 &&
+        data.ngay_nhan is string && data.ngay_nhan.size() <= 32 &&
+        data.ngay_kt is string && data.ngay_kt.size() <= 32 &&
+        data.noi_dung is string && data.noi_dung.size() <= 2000 &&
+        data.link_hs is string && data.link_hs.size() <= 1000 &&
+        data.ghi_chu is string && data.ghi_chu.size() <= 1000 &&
+        data.tien_do in ['Chưa bắt đầu', 'Đang xử lý', 'Hoàn thành', 'Đã trả KQ'] &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidSuspensionData(data) {
+      return data.keys().hasAll([
+          'id', 'box', 'mst', 'ten_cty', 'khach', 'sdt', 'ngay', 'phi',
+          'ghichu', 'trangthai',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'box', 'mst', 'ten_cty', 'khach', 'sdt', 'ngay', 'phi',
+          'ghichu', 'trangthai',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id.size() <= 60 &&
+        data.box is string && data.box.size() <= 60 &&
+        data.mst is string && data.mst.size() >= 1 && data.mst.size() <= 40 &&
+        data.ten_cty is string && data.ten_cty.size() >= 1 && data.ten_cty.size() <= 300 &&
+        data.khach is string && data.khach.size() <= 160 &&
+        data.sdt is string && data.sdt.size() <= 50 &&
+        data.ngay is string && data.ngay.size() <= 32 &&
+        data.phi is number && data.phi >= 0 && data.phi <= 1000000000000 &&
+        data.ghichu is string && data.ghichu.size() <= 1000 &&
+        data.trangthai is string && data.trangthai.size() <= 160 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLogData(data) {
+      return data.keys().hasAll([
+          'action', 'module', 'mst', 'ten_cty', 'summary',
+          'actorUid', 'actorEmail', 'actorName', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'action', 'module', 'mst', 'ten_cty', 'summary',
+          'actorUid', 'actorEmail', 'actorName', 'createdAt'
+        ]) &&
+        data.action in ['create', 'update', 'progress', 'delete', 'import', 'member_add', 'member_remove'] &&
+        data.module in ['jobs', 'suspensions', 'members'] &&
+        data.mst is string && data.mst.size() <= 40 &&
+        data.ten_cty is string && data.ten_cty.size() <= 300 &&
+        data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500 &&
+        data.actorUid is string && data.actorUid == request.auth.uid &&
+        data.actorEmail is string && data.actorEmail.lower() == request.auth.token.email.lower() &&
+        data.actorName is string && data.actorName.size() <= 120 &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // --- Collection 1: Allowed Office Members (PII Isolated) ---
+    match /allowedMembers/{memberId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(memberId) &&
+        (memberId == emailKey(request.auth.token.email) || isAdmin());
+
+      allow list: if isVerifiedUser() &&
+        isAdmin();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(memberId) &&
+        isValidMemberData(incoming()) &&
+        memberId == emailKey(incoming().email) &&
+        incoming().addedByUid == request.auth.uid &&
+        incoming().addedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(memberId) &&
+        isValidMemberData(incoming()) &&
+        isAdmin() &&
+        incoming().email == existing().email &&
+        incoming().addedByUid == existing().addedByUid &&
+        incoming().addedByEmail == existing().addedByEmail &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']);
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(memberId) &&
+        isAdmin() &&
+        existing().email.lower() != 'thongbao.khaithue@gmail.com';
+    }
+
+    // --- Collection 2: Jobs & Clients ---
+    match /jobs/{jobId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        isValidJobData(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        isValidJobData(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() && (
+          isAdmin() ||
+          // Action 1: Inline progress update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'tien_do', 'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ]) ||
+          // Action 2: Full job details edit by verified office member
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
+            'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'ghi_chu', 'tien_do',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(jobId) &&
+        isOfficeMember();
+    }
+
+    // --- Collection 3: Suspended Companies ---
+    match /suspensions/{suspensionId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(suspensionId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(suspensionId) &&
+        isValidSuspensionData(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(suspensionId) &&
+        isValidSuspensionData(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() && (
+          isAdmin() ||
+          // Action: Edit suspension record
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'id', 'box', 'mst', 'ten_cty', 'khach', 'sdt', 'ngay', 'phi',
+            'ghichu', 'trangthai',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(suspensionId) &&
+        isOfficeMember();
+    }
+
+    // --- Collection 4: Immutable Audit Logs (Append-Only) ---
+    match /auditLogs/{logId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(logId) &&
+        isValidAuditLogData(incoming()) &&
+        isOfficeMember();
+
+      allow update, delete: if false;
+    }
+  }
+}

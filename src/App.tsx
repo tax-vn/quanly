@@ -1,59 +1,95 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Menu, Plus, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
 import {
+  collection,
+  doc,
+  getDoc,
+  limit,
+  onSnapshot,
+  orderBy,
+  query,
+  Timestamp,
+} from 'firebase/firestore';
+import { Menu, Plus, ShieldCheck } from 'lucide-react';
+import {
+  AllowedMember,
+  AuditAction,
+  AuditLogRecord,
+  AuditModule,
   CompanyDirectoryEntry,
   DialogState,
-  GitHubConfig,
   JobProgress,
   JobRecord,
+  MemberRole,
   SuspensionRecord,
-  SyncStatusInfo,
   ToastItem,
   ViewKey,
 } from './types';
 import {
-  clearGitHubConfig,
-  DEFAULT_GITHUB_CONFIG,
-  fetchGitHubJsonFile,
-  isConfigValid,
-  loadLocalJobs,
-  loadLocalSuspensions,
-  loadSavedGitHubConfig,
-  pushGitHubJsonFile,
-  saveGitHubConfig,
-  saveLocalJobs,
-  saveLocalSuspensions,
-} from './utils/githubSync';
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  emailToMemberId,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
+import {
+  addAllowedMemberDoc,
+  createJobDoc,
+  createSuspensionDoc,
+  deleteJobDoc,
+  deleteSuspensionDoc,
+  importJobsToFirestore,
+  importSuspensionsToFirestore,
+  removeAllowedMemberDoc,
+  updateAllowedMemberDoc,
+  updateJobDoc,
+  updateJobProgressDoc,
+  updateSuspensionDoc,
+} from './utils/firestoreService';
 import { getDeadlineInfo } from './utils/formatters';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { DeadlineFilterValue, JobsView } from './components/JobsView';
 import { SuspensionsView } from './components/SuspensionsView';
+import { AuditLogsView } from './components/AuditLogsView';
+import { MembersView } from './components/MembersView';
 import { JobModal } from './components/JobModal';
 import { SuspensionModal } from './components/SuspensionModal';
-import { GitHubConfigModal } from './components/GitHubConfigModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ToastContainer } from './components/ToastContainer';
+import { LoginScreen } from './components/LoginScreen';
+
+function tsToMs(val: unknown): number {
+  if (val instanceof Timestamp) return val.toMillis();
+  if (val && typeof val === 'object' && 'toMillis' in val && typeof (val as { toMillis: unknown }).toMillis === 'function') {
+    return (val as { toMillis: () => number }).toMillis();
+  }
+  return Date.now();
+}
 
 export default function App() {
+  // Auth & Access Control State
+  const [authReady, setAuthReady] = useState(false);
+  const [user, setUser] = useState<User | null>(null);
+  const [accessStatus, setAccessStatus] = useState<'checking' | 'authorized' | 'unauthorized'>('checking');
+  const [userRole, setUserRole] = useState<MemberRole>('staff');
+  const [isSigningIn, setIsSigningIn] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [recheckNonce, setRecheckNonce] = useState(0);
+
+  // Navigation & UI State
   const [activeView, setActiveView] = useState<ViewKey>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
-  const [config, setConfig] = useState<GitHubConfig>(() => loadSavedGitHubConfig());
-  const [jobs, setJobs] = useState<JobRecord[]>(() => loadLocalJobs());
-  const [suspensions, setSuspensions] = useState<SuspensionRecord[]>(() =>
-    loadLocalSuspensions()
-  );
+  // Cloud Data State
+  const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const [suspensions, setSuspensions] = useState<SuspensionRecord[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogRecord[]>([]);
+  const [members, setMembers] = useState<AllowedMember[]>([]);
+  const [isLoadingData, setIsLoadingData] = useState(true);
 
-  const jobsShaRef = useRef<string | null>(null);
-  const suspensionsShaRef = useRef<string | null>(null);
-
-  const [syncStatus, setSyncStatus] = useState<SyncStatusInfo>(() => ({
-    state: isConfigValid(loadSavedGitHubConfig()) ? 'idle' : 'missing',
-  }));
-  const [isLoadingData, setIsLoadingData] = useState(false);
-
-  // Navigation preset filter when clicking "Cảnh báo hạn trả KQ" on Dashboard
   const [pendingJobDeadlineFilter, setPendingJobDeadlineFilter] =
     useState<DeadlineFilterValue>('all');
 
@@ -66,8 +102,6 @@ export default function App() {
     null
   );
 
-  const [configModalOpen, setConfigModalOpen] = useState(false);
-
   const [dialog, setDialog] = useState<DialogState>({
     isOpen: false,
     title: '',
@@ -77,8 +111,6 @@ export default function App() {
   });
 
   const [toasts, setToasts] = useState<ToastItem[]>([]);
-
-  const isConfigured = isConfigValid(config);
 
   const pushToast = useCallback(
     (title: string, tone: ToastItem['tone'] = 'info', description?: string) => {
@@ -99,226 +131,277 @@ export default function App() {
     setDialog((prev) => ({ ...prev, isOpen: false }));
   }, []);
 
-  const nowTimeLabel = () =>
-    new Date().toLocaleTimeString('vi-VN', {
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-
-  // Push single dataset to GitHub
-  const syncJobsToCloud = useCallback(
-    async (
-      nextJobs: JobRecord[],
-      commitMessage: string,
-      activeConfig: GitHubConfig = config,
-      onReloadRequested?: () => void
-    ) => {
-      saveLocalJobs(nextJobs);
-      if (!isConfigValid(activeConfig)) return;
-
-      setSyncStatus((prev) => ({ ...prev, state: 'syncing' }));
-      const res = await pushGitHubJsonFile(
-        activeConfig,
-        activeConfig.jobsPath,
-        nextJobs,
-        jobsShaRef.current,
-        commitMessage
-      );
-
-      if (res.status === 'ok') {
-        jobsShaRef.current = res.sha;
-        setSyncStatus({ state: 'synced', lastSyncedAt: nowTimeLabel() });
-        pushToast('Đã lưu lên GitHub Cloud', 'success', commitMessage);
-      } else if (res.status === 'conflict') {
-        setSyncStatus({ state: 'error', message: res.message });
-        setDialog({
-          isOpen: true,
-          title: 'Xung đột phiên bản dữ liệu',
-          message: res.message,
-          tone: 'warning',
-          buttons: [
-            { label: 'Đóng', variant: 'secondary' },
-            {
-              label: 'Tải lại bản mới nhất từ Cloud',
-              variant: 'primary',
-              onClick: () => onReloadRequested?.(),
-            },
-          ],
-        });
-      } else {
-        setSyncStatus({ state: 'error', message: res.message });
-        pushToast('Lỗi lưu file Công việc lên Cloud', 'error', res.message);
-      }
-    },
-    [config, pushToast]
-  );
-
-  const syncSuspensionsToCloud = useCallback(
-    async (
-      nextSuspensions: SuspensionRecord[],
-      commitMessage: string,
-      activeConfig: GitHubConfig = config,
-      onReloadRequested?: () => void
-    ) => {
-      saveLocalSuspensions(nextSuspensions);
-      if (!isConfigValid(activeConfig)) return;
-
-      setSyncStatus((prev) => ({ ...prev, state: 'syncing' }));
-      const res = await pushGitHubJsonFile(
-        activeConfig,
-        activeConfig.suspensionsPath,
-        nextSuspensions,
-        suspensionsShaRef.current,
-        commitMessage
-      );
-
-      if (res.status === 'ok') {
-        suspensionsShaRef.current = res.sha;
-        setSyncStatus({ state: 'synced', lastSyncedAt: nowTimeLabel() });
-        pushToast('Đã lưu lên GitHub Cloud', 'success', commitMessage);
-      } else if (res.status === 'conflict') {
-        setSyncStatus({ state: 'error', message: res.message });
-        setDialog({
-          isOpen: true,
-          title: 'Xung đột phiên bản dữ liệu',
-          message: res.message,
-          tone: 'warning',
-          buttons: [
-            { label: 'Đóng', variant: 'secondary' },
-            {
-              label: 'Tải lại bản mới nhất từ Cloud',
-              variant: 'primary',
-              onClick: () => onReloadRequested?.(),
-            },
-          ],
-        });
-      } else {
-        setSyncStatus({ state: 'error', message: res.message });
-        pushToast('Lỗi lưu file Tạm ngưng lên Cloud', 'error', res.message);
-      }
-    },
-    [config, pushToast]
-  );
-
-  // Fetch both JSON files in parallel from shared GitHub Repo
-  const fetchAllFromGitHub = useCallback(
-    async (targetConfig: GitHubConfig, notifySuccess = false) => {
-      if (!isConfigValid(targetConfig)) {
-        setSyncStatus({ state: 'missing' });
-        return;
-      }
-
-      setIsLoadingData(true);
-      setSyncStatus((prev) => ({ ...prev, state: 'syncing' }));
-
-      const [jobsRes, suspRes] = await Promise.all([
-        fetchGitHubJsonFile<JobRecord>(targetConfig, targetConfig.jobsPath),
-        fetchGitHubJsonFile<SuspensionRecord>(
-          targetConfig,
-          targetConfig.suspensionsPath
-        ),
-      ]);
-
-      setIsLoadingData(false);
-
-      const missingFiles: Array<'jobs' | 'suspensions'> = [];
-      const errors: string[] = [];
-
-      if (jobsRes.status === 'ok') {
-        jobsShaRef.current = jobsRes.sha;
-        setJobs(jobsRes.data);
-        saveLocalJobs(jobsRes.data);
-      } else if (jobsRes.status === 'not_found') {
-        jobsShaRef.current = null;
-        missingFiles.push('jobs');
-      } else {
-        errors.push(jobsRes.message);
-      }
-
-      if (suspRes.status === 'ok') {
-        suspensionsShaRef.current = suspRes.sha;
-        setSuspensions(suspRes.data);
-        saveLocalSuspensions(suspRes.data);
-      } else if (suspRes.status === 'not_found') {
-        suspensionsShaRef.current = null;
-        missingFiles.push('suspensions');
-      } else {
-        errors.push(suspRes.message);
-      }
-
-      if (errors.length > 0) {
-        setSyncStatus({ state: 'error', message: errors[0] });
-        pushToast('Không thể tải dữ liệu từ GitHub', 'error', errors.join(' '));
-        return;
-      }
-
-      if (missingFiles.length > 0) {
-        const missingNames = missingFiles
-          .map((f) =>
-            f === 'jobs' ? targetConfig.jobsPath : targetConfig.suspensionsPath
-          )
-          .join(', ');
-
-        setSyncStatus({
-          state: 'synced',
-          lastSyncedAt: nowTimeLabel(),
-        });
-
-        setDialog({
-          isOpen: true,
-          title: 'Khởi tạo tệp dữ liệu trên GitHub',
-          message: `Không tìm thấy tệp ${missingNames} trong kho ${targetConfig.owner}/${targetConfig.repo}.\nBạn có muốn hệ thống tự động tạo tệp trống mới trên GitHub không?`,
-          tone: 'info',
-          buttons: [
-            { label: 'Để sau', variant: 'secondary' },
-            {
-              label: 'Khởi tạo tệp mới',
-              variant: 'primary',
-              onClick: async () => {
-                if (missingFiles.includes('jobs')) {
-                  await syncJobsToCloud(
-                    jobs,
-                    `Khởi tạo ${targetConfig.jobsPath}`,
-                    targetConfig
-                  );
-                }
-                if (missingFiles.includes('suspensions')) {
-                  await syncSuspensionsToCloud(
-                    suspensions,
-                    `Khởi tạo ${targetConfig.suspensionsPath}`,
-                    targetConfig
-                  );
-                }
-              },
-            },
-          ],
-        });
-        return;
-      }
-
-      setSyncStatus({ state: 'synced', lastSyncedAt: nowTimeLabel() });
-      if (notifySuccess) {
-        pushToast(
-          'Đồng bộ hoàn tất',
-          'success',
-          `Đã tải ${jobsRes.status === 'ok' ? jobsRes.data.length : 0} hồ sơ công việc và ${
-            suspRes.status === 'ok' ? suspRes.data.length : 0
-          } công ty tạm ngưng.`
-        );
-      }
-    },
-    [jobs, suspensions, pushToast, syncJobsToCloud, syncSuspensionsToCloud]
-  );
-
-  // Initial load on mount if GitHub is already configured
-  const didInitRef = useRef(false);
+  // 1. Subscribe to Firebase Auth state
   useEffect(() => {
-    if (didInitRef.current) return;
-    didInitRef.current = true;
-    if (isConfigValid(config)) {
-      fetchAllFromGitHub(config, false);
+    const unsubscribe = onAuthStateChanged(auth, (firebaseUser) => {
+      setUser(firebaseUser);
+      setAuthReady(true);
+      if (!firebaseUser) {
+        setAccessStatus('unauthorized');
+        setJobs([]);
+        setSuspensions([]);
+        setAuditLogs([]);
+        setMembers([]);
+        setIsLoadingData(false);
+      } else {
+        setAccessStatus('checking');
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  // 2. Verify office allowlist membership in real time
+  useEffect(() => {
+    if (!authReady || !user) return;
+    const email = (user.email || '').trim().toLowerCase();
+
+    if (!email || !user.emailVerified) {
+      setAccessStatus('unauthorized');
+      return;
     }
-  }, [config, fetchAllFromGitHub]);
+
+    if (email === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+      setUserRole('admin');
+      setAccessStatus('authorized');
+      return;
+    }
+
+    const memberId = emailToMemberId(email);
+    const memberRef = doc(db, 'allowedMembers', memberId);
+
+    // Live check so admin grant or revocation takes effect immediately
+    const unsubscribe = onSnapshot(
+      memberRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setUserRole(data.role === 'admin' ? 'admin' : 'staff');
+          setAccessStatus('authorized');
+        } else {
+          setAccessStatus('unauthorized');
+          setJobs([]);
+          setSuspensions([]);
+          setAuditLogs([]);
+          setMembers([]);
+        }
+      },
+      async () => {
+        // Fallback single read check
+        try {
+          const snap = await getDoc(memberRef);
+          if (snap.exists()) {
+            const data = snap.data();
+            setUserRole(data.role === 'admin' ? 'admin' : 'staff');
+            setAccessStatus('authorized');
+          } else {
+            setAccessStatus('unauthorized');
+          }
+        } catch {
+          setAccessStatus('unauthorized');
+        }
+      }
+    );
+
+    return unsubscribe;
+  }, [authReady, user, recheckNonce]);
+
+  // 3. Real-time Firestore listeners (strictly gated on auth + approved membership)
+  const uid = user?.uid;
+  useEffect(() => {
+    if (!authReady || !uid || accessStatus !== 'authorized') return;
+
+    setIsLoadingData(true);
+    let jobsReady = false;
+    let suspReady = false;
+    const markDone = () => {
+      if (jobsReady && suspReady) setIsLoadingData(false);
+    };
+
+    const jobsQuery = query(
+      collection(db, 'jobs'),
+      orderBy('updatedAt', 'desc'),
+      limit(500)
+    );
+    const unsubJobs = onSnapshot(
+      jobsQuery,
+      (snapshot) => {
+        const list: JobRecord[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            docId: d.id,
+            mst: data.mst || '',
+            ten_cty: data.ten_cty || '',
+            ten_khach: data.ten_khach || '',
+            fone: data.fone || '',
+            nhan_vien: data.nhan_vien || '',
+            loai_hs: data.loai_hs || '',
+            phi: typeof data.phi === 'number' ? data.phi : 0,
+            ngay_nhan: data.ngay_nhan || '',
+            ngay_kt: data.ngay_kt || '',
+            noi_dung: data.noi_dung || '',
+            link_hs: data.link_hs || '',
+            ghi_chu: data.ghi_chu || '',
+            tien_do: data.tien_do || 'Đang xử lý',
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setJobs(list);
+        jobsReady = true;
+        markDone();
+      },
+      (error) => {
+        setIsLoadingData(false);
+        handleFirestoreError(error, OperationType.LIST, 'jobs');
+      }
+    );
+
+    const suspQuery = query(
+      collection(db, 'suspensions'),
+      orderBy('updatedAt', 'desc'),
+      limit(500)
+    );
+    const unsubSusp = onSnapshot(
+      suspQuery,
+      (snapshot) => {
+        const list: SuspensionRecord[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            docId: d.id,
+            id: data.id || '',
+            box: data.box || '',
+            mst: data.mst || '',
+            ten_cty: data.ten_cty || '',
+            khach: data.khach || '',
+            sdt: data.sdt || '',
+            ngay: data.ngay || '',
+            phi: typeof data.phi === 'number' ? data.phi : 0,
+            ghichu: data.ghichu || '',
+            trangthai: data.trangthai || '',
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setSuspensions(list);
+        suspReady = true;
+        markDone();
+      },
+      (error) => {
+        setIsLoadingData(false);
+        handleFirestoreError(error, OperationType.LIST, 'suspensions');
+      }
+    );
+
+    const logsQuery = query(
+      collection(db, 'auditLogs'),
+      orderBy('createdAt', 'desc'),
+      limit(200)
+    );
+    const unsubLogs = onSnapshot(
+      logsQuery,
+      (snapshot) => {
+        const list: AuditLogRecord[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            docId: d.id,
+            action: (data.action || 'update') as AuditAction,
+            module: (data.module || 'jobs') as AuditModule,
+            mst: data.mst || '',
+            ten_cty: data.ten_cty || '',
+            summary: data.summary || '',
+            actorUid: data.actorUid || '',
+            actorEmail: data.actorEmail || '',
+            actorName: data.actorName || '',
+            createdAtMs: tsToMs(data.createdAt),
+          };
+        });
+        setAuditLogs(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'auditLogs');
+      }
+    );
+
+    return () => {
+      unsubJobs();
+      unsubSusp();
+      unsubLogs();
+    };
+  }, [authReady, uid, accessStatus]);
+
+  // 4. Admin-only real-time listener for allowedMembers
+  useEffect(() => {
+    if (!authReady || !uid || accessStatus !== 'authorized' || userRole !== 'admin') {
+      setMembers([]);
+      return;
+    }
+
+    const membersQuery = query(
+      collection(db, 'allowedMembers'),
+      orderBy('createdAt', 'desc'),
+      limit(100)
+    );
+    const unsub = onSnapshot(
+      membersQuery,
+      (snapshot) => {
+        const list: AllowedMember[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            docId: d.id,
+            email: data.email || '',
+            displayName: data.displayName || '',
+            role: data.role === 'admin' ? 'admin' : 'staff',
+            addedByUid: data.addedByUid || '',
+            addedByEmail: data.addedByEmail || '',
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setMembers(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'allowedMembers');
+      }
+    );
+
+    return unsub;
+  }, [authReady, uid, accessStatus, userRole]);
+
+  // Redirect non-admin away from members view if role changes
+  useEffect(() => {
+    if (activeView === 'members' && userRole !== 'admin') {
+      setActiveView('dashboard');
+    }
+  }, [activeView, userRole]);
+
+  // Auth Actions
+  const handleGoogleSignIn = async () => {
+    setIsSigningIn(true);
+    setAuthError(null);
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user') {
+        setAuthError('Bạn đã đóng cửa sổ đăng nhập Google trước khi hoàn tất.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          `Tên miền "${window.location.hostname}" chưa được thêm vào danh sách tên miền cho phép (Authorized domains) trong Firebase Authentication.`
+        );
+      } else {
+        setAuthError('Không thể đăng nhập bằng Google lúc này. Vui lòng thử lại.');
+      }
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    await signOut(auth);
+    setActiveView('dashboard');
+  };
 
   // Derived Cross-Module Company Directory for MST / Name auto-suggest
   const companyDirectory = useMemo<CompanyDirectoryEntry[]>(() => {
@@ -407,26 +490,23 @@ export default function App() {
     [jobs]
   );
 
-  // Handlers: Jobs CRUD
+  // CRUD Handlers — Jobs
   const handleSaveJob = async (entry: JobRecord) => {
-    const next = [...jobs];
-    let msg = '';
-    if (editingJobIndex === null) {
-      next.push(entry);
-      msg = `Thêm mới công việc MST: ${entry.mst}`;
-    } else {
-      next[editingJobIndex] = entry;
-      msg = `Cập nhật công việc MST: ${entry.mst}`;
-    }
-    setJobs(next);
+    if (!user) return;
     setJobModalOpen(false);
+    const target = editingJobIndex !== null ? jobs[editingJobIndex] : null;
     setEditingJobIndex(null);
 
-    if (isConfigured) {
-      await syncJobsToCloud(next, msg, config, () => fetchAllFromGitHub(config, true));
-    } else {
-      saveLocalJobs(next);
-      pushToast('Đã lưu cục bộ', 'success', msg);
+    try {
+      if (target?.docId) {
+        await updateJobDoc(user, target.docId, entry);
+        pushToast('Đã cập nhật hồ sơ', 'success', `MST ${entry.mst} · ${entry.ten_cty}`);
+      } else {
+        await createJobDoc(user, entry);
+        pushToast('Đã thêm hồ sơ mới', 'success', `MST ${entry.mst} · ${entry.ten_cty}`);
+      }
+    } catch {
+      pushToast('Không thể lưu hồ sơ', 'error', 'Vui lòng kiểm tra kết nối hoặc quyền truy cập.');
     }
   };
 
@@ -434,46 +514,37 @@ export default function App() {
     originalIndex: number,
     nextProgress: JobProgress
   ) => {
+    if (!user) return;
     const target = jobs[originalIndex];
-    if (!target) return;
-    const next = [...jobs];
-    next[originalIndex] = { ...target, tien_do: nextProgress };
-    setJobs(next);
-    const msg = `Cập nhật tiến độ (${nextProgress}) MST: ${target.mst}`;
-    if (isConfigured) {
-      await syncJobsToCloud(next, msg, config, () => fetchAllFromGitHub(config, true));
-    } else {
-      saveLocalJobs(next);
+    if (!target?.docId) return;
+    try {
+      await updateJobProgressDoc(user, target, nextProgress);
       pushToast('Đã cập nhật tiến độ', 'success', `${target.ten_cty} → ${nextProgress}`);
+    } catch {
+      pushToast('Không thể cập nhật tiến độ', 'error');
     }
   };
 
   const handleDeleteJob = (originalIndex: number) => {
+    if (!user) return;
     const target = jobs[originalIndex];
-    if (!target) return;
+    if (!target?.docId) return;
     setDialog({
       isOpen: true,
       title: 'Xác nhận xóa hồ sơ công việc',
-      message: `Bạn có chắc chắn muốn xóa hồ sơ của "${target.ten_cty}" (MST: ${target.mst})?${
-        isConfigured ? '\nHành động này sẽ đồng bộ xóa trên GitHub Cloud.' : ''
-      }`,
+      message: `Bạn có chắc chắn muốn xóa hồ sơ của "${target.ten_cty}" (MST: ${target.mst})?\nThao tác xóa sẽ được tự động ghi lại trong Lịch sử thao tác.`,
       tone: 'danger',
       buttons: [
         { label: 'Hủy', variant: 'secondary' },
         {
-          label: 'Xóa vĩnh viễn',
+          label: 'Xóa hồ sơ',
           variant: 'danger',
           onClick: async () => {
-            const next = jobs.filter((_, i) => i !== originalIndex);
-            setJobs(next);
-            const msg = `Xóa công việc MST: ${target.mst}`;
-            if (isConfigured) {
-              await syncJobsToCloud(next, msg, config, () =>
-                fetchAllFromGitHub(config, true)
-              );
-            } else {
-              saveLocalJobs(next);
-              pushToast('Đã xóa hồ sơ', 'info', msg);
+            try {
+              await deleteJobDoc(user, target);
+              pushToast('Đã xóa hồ sơ công việc', 'info', `MST ${target.mst}`);
+            } catch {
+              pushToast('Không thể xóa hồ sơ', 'error');
             }
           },
         },
@@ -481,57 +552,47 @@ export default function App() {
     });
   };
 
-  // Handlers: Suspensions CRUD
+  // CRUD Handlers — Suspensions
   const handleSaveSuspension = async (entry: SuspensionRecord) => {
-    const next = [...suspensions];
-    let msg = '';
-    if (editingSuspensionIndex === null) {
-      next.push(entry);
-      msg = `Thêm mới tạm ngưng MST: ${entry.mst}`;
-    } else {
-      next[editingSuspensionIndex] = entry;
-      msg = `Cập nhật tạm ngưng MST: ${entry.mst}`;
-    }
-    setSuspensions(next);
+    if (!user) return;
     setSuspensionModalOpen(false);
+    const target =
+      editingSuspensionIndex !== null ? suspensions[editingSuspensionIndex] : null;
     setEditingSuspensionIndex(null);
 
-    if (isConfigured) {
-      await syncSuspensionsToCloud(next, msg, config, () =>
-        fetchAllFromGitHub(config, true)
-      );
-    } else {
-      saveLocalSuspensions(next);
-      pushToast('Đã lưu cục bộ', 'success', msg);
+    try {
+      if (target?.docId) {
+        await updateSuspensionDoc(user, target.docId, entry);
+        pushToast('Đã cập nhật công ty tạm ngưng', 'success', `MST ${entry.mst}`);
+      } else {
+        await createSuspensionDoc(user, entry);
+        pushToast('Đã thêm công ty tạm ngưng', 'success', `MST ${entry.mst}`);
+      }
+    } catch {
+      pushToast('Không thể lưu dữ liệu tạm ngưng', 'error');
     }
   };
 
   const handleDeleteSuspension = (originalIndex: number) => {
+    if (!user) return;
     const target = suspensions[originalIndex];
-    if (!target) return;
+    if (!target?.docId) return;
     setDialog({
       isOpen: true,
       title: 'Xác nhận xóa công ty tạm ngưng',
-      message: `Bạn có chắc chắn muốn xóa "${target.ten_cty}" (MST: ${target.mst}) khỏi danh sách tạm ngưng?${
-        isConfigured ? '\nHành động này sẽ đồng bộ xóa trên GitHub Cloud.' : ''
-      }`,
+      message: `Bạn có chắc chắn muốn xóa "${target.ten_cty}" (MST: ${target.mst})?\nThao tác xóa sẽ được ghi lại trong Lịch sử thao tác.`,
       tone: 'danger',
       buttons: [
         { label: 'Hủy', variant: 'secondary' },
         {
-          label: 'Xóa vĩnh viễn',
+          label: 'Xóa bản ghi',
           variant: 'danger',
           onClick: async () => {
-            const next = suspensions.filter((_, i) => i !== originalIndex);
-            setSuspensions(next);
-            const msg = `Xóa tạm ngưng MST: ${target.mst}`;
-            if (isConfigured) {
-              await syncSuspensionsToCloud(next, msg, config, () =>
-                fetchAllFromGitHub(config, true)
-              );
-            } else {
-              saveLocalSuspensions(next);
-              pushToast('Đã xóa bản ghi', 'info', msg);
+            try {
+              await deleteSuspensionDoc(user, target);
+              pushToast('Đã xóa công ty tạm ngưng', 'info', `MST ${target.mst}`);
+            } catch {
+              pushToast('Không thể xóa bản ghi', 'error');
             }
           },
         },
@@ -539,8 +600,9 @@ export default function App() {
     });
   };
 
-  // Handlers: JSON Import
+  // Import JSON Handlers (Seamless migration from old database.json / data.json)
   const handleImportJobsFile = (file: File) => {
+    if (!user) return;
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
@@ -551,7 +613,7 @@ export default function App() {
         const imported = parsed as JobRecord[];
         setDialog({
           isOpen: true,
-          title: 'Tùy chọn Import Công Việc',
+          title: 'Import Hồ Sơ Công Việc lên Đám Mây',
           message: `Tìm thấy ${imported.length} bản ghi trong tệp "${file.name}".\nBạn muốn CỘNG DỒN thêm vào danh sách hiện tại hay GHI ĐÈ toàn bộ?`,
           tone: 'info',
           buttons: [
@@ -560,22 +622,15 @@ export default function App() {
               label: 'Cộng dồn',
               variant: 'success',
               onClick: async () => {
-                const next = [...jobs, ...imported];
-                setJobs(next);
-                if (isConfigured) {
-                  await syncJobsToCloud(
-                    next,
-                    `Import cộng dồn từ ${file.name}`,
-                    config,
-                    () => fetchAllFromGitHub(config, true)
-                  );
-                } else {
-                  saveLocalJobs(next);
+                try {
+                  await importJobsToFirestore(user, imported, 'append', jobs, file.name);
                   pushToast(
                     'Import thành công',
                     'success',
-                    `Đã cộng dồn ${imported.length} hồ sơ công việc.`
+                    `Đã cộng dồn ${imported.length} hồ sơ công việc lên đám mây.`
                   );
+                } catch {
+                  pushToast('Lỗi khi import dữ liệu', 'error');
                 }
               },
             },
@@ -583,21 +638,21 @@ export default function App() {
               label: 'Ghi đè toàn bộ',
               variant: 'danger',
               onClick: async () => {
-                setJobs(imported);
-                if (isConfigured) {
-                  await syncJobsToCloud(
+                try {
+                  await importJobsToFirestore(
+                    user,
                     imported,
-                    `Import ghi đè từ ${file.name}`,
-                    config,
-                    () => fetchAllFromGitHub(config, true)
+                    'overwrite',
+                    jobs,
+                    file.name
                   );
-                } else {
-                  saveLocalJobs(imported);
                   pushToast(
                     'Import thành công',
                     'success',
-                    `Đã ghi đè ${imported.length} hồ sơ công việc.`
+                    `Đã ghi đè ${imported.length} hồ sơ công việc lên đám mây.`
                   );
+                } catch {
+                  pushToast('Lỗi khi import dữ liệu', 'error');
                 }
               },
             },
@@ -615,6 +670,7 @@ export default function App() {
   };
 
   const handleImportSuspensionsFile = (file: File) => {
+    if (!user) return;
     const reader = new FileReader();
     reader.onload = (e) => {
       try {
@@ -625,7 +681,7 @@ export default function App() {
         const imported = parsed as SuspensionRecord[];
         setDialog({
           isOpen: true,
-          title: 'Tùy chọn Import Công Ty Tạm Ngưng',
+          title: 'Import Công Ty Tạm Ngưng lên Đám Mây',
           message: `Tìm thấy ${imported.length} bản ghi trong tệp "${file.name}".\nBạn muốn CỘNG DỒN thêm vào danh sách hiện tại hay GHI ĐÈ toàn bộ?`,
           tone: 'info',
           buttons: [
@@ -634,22 +690,21 @@ export default function App() {
               label: 'Cộng dồn',
               variant: 'success',
               onClick: async () => {
-                const next = [...suspensions, ...imported];
-                setSuspensions(next);
-                if (isConfigured) {
-                  await syncSuspensionsToCloud(
-                    next,
-                    `Import cộng dồn từ ${file.name}`,
-                    config,
-                    () => fetchAllFromGitHub(config, true)
+                try {
+                  await importSuspensionsToFirestore(
+                    user,
+                    imported,
+                    'append',
+                    suspensions,
+                    file.name
                   );
-                } else {
-                  saveLocalSuspensions(next);
                   pushToast(
                     'Import thành công',
                     'success',
-                    `Đã cộng dồn ${imported.length} công ty tạm ngưng.`
+                    `Đã cộng dồn ${imported.length} công ty tạm ngưng lên đám mây.`
                   );
+                } catch {
+                  pushToast('Lỗi khi import dữ liệu', 'error');
                 }
               },
             },
@@ -657,21 +712,21 @@ export default function App() {
               label: 'Ghi đè toàn bộ',
               variant: 'danger',
               onClick: async () => {
-                setSuspensions(imported);
-                if (isConfigured) {
-                  await syncSuspensionsToCloud(
+                try {
+                  await importSuspensionsToFirestore(
+                    user,
                     imported,
-                    `Import ghi đè từ ${file.name}`,
-                    config,
-                    () => fetchAllFromGitHub(config, true)
+                    'overwrite',
+                    suspensions,
+                    file.name
                   );
-                } else {
-                  saveLocalSuspensions(imported);
                   pushToast(
                     'Import thành công',
                     'success',
-                    `Đã ghi đè ${imported.length} công ty tạm ngưng.`
+                    `Đã ghi đè ${imported.length} công ty tạm ngưng lên đám mây.`
                   );
+                } catch {
+                  pushToast('Lỗi khi import dữ liệu', 'error');
                 }
               },
             },
@@ -688,25 +743,114 @@ export default function App() {
     reader.readAsText(file);
   };
 
-  // Handlers: GitHub Config
-  const handleSaveConfig = async (nextConfig: GitHubConfig) => {
-    setConfig(nextConfig);
-    saveGitHubConfig(nextConfig);
-    setConfigModalOpen(false);
-    await fetchAllFromGitHub(nextConfig, true);
+  // Admin Handlers — Members
+  const handleAddMember = async (
+    email: string,
+    displayName: string,
+    role: MemberRole
+  ) => {
+    if (!user) return;
+    try {
+      await addAllowedMemberDoc(user, email, displayName, role);
+      pushToast('Đã cấp quyền thành công', 'success', `${email} có thể đăng nhập ngay.`);
+    } catch {
+      pushToast('Không thể thêm thành viên', 'error');
+    }
   };
 
-  const handleClearConfig = () => {
-    clearGitHubConfig();
-    setConfig({ ...DEFAULT_GITHUB_CONFIG });
-    jobsShaRef.current = null;
-    suspensionsShaRef.current = null;
-    setSyncStatus({ state: 'missing' });
-    setConfigModalOpen(false);
-    pushToast('Đã ngắt kết nối GitHub', 'info', 'Dữ liệu hiện tại vẫn được giữ cục bộ.');
+  const handleChangeMemberRole = async (
+    member: AllowedMember,
+    nextRole: MemberRole
+  ) => {
+    if (!user) return;
+    try {
+      await updateAllowedMemberDoc(
+        user,
+        member.docId,
+        member.email,
+        member.displayName,
+        nextRole
+      );
+      pushToast(
+        'Đã cập nhật vai trò',
+        'success',
+        `${member.email} → ${nextRole === 'admin' ? 'Quản trị viên' : 'Nhân viên'}`
+      );
+    } catch {
+      pushToast('Không thể cập nhật vai trò', 'error');
+    }
   };
 
-  const pageMeta: Record<ViewKey, { title: string; primaryLabel: string; onPrimary: () => void }> = {
+  const handleRemoveMember = (member: AllowedMember) => {
+    if (!user) return;
+    setDialog({
+      isOpen: true,
+      title: 'Thu hồi quyền truy cập',
+      message: `Bạn có chắc muốn thu hồi quyền của "${member.displayName || member.email}" (${member.email})?\nTài khoản này sẽ bị chặn truy cập ngay lập tức trên mọi thiết bị.`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: 'Thu hồi ngay',
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              await removeAllowedMemberDoc(user, member.docId, member.email);
+              pushToast('Đã thu hồi quyền truy cập', 'info', member.email);
+            } catch {
+              pushToast('Không thể thu hồi quyền', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  // Auth Gate Renders
+  if (!authReady || (user && accessStatus === 'checking')) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="text-center space-y-3">
+          <div className="w-8 h-8 border-2 border-[#1D4ED8] border-t-transparent rounded-full animate-spin mx-auto" />
+          <p className="text-xs font-medium text-[#475569]">
+            Đang kiểm tra phiên đăng nhập và quyền truy cập...
+          </p>
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <LoginScreen
+        mode="unauthenticated"
+        authError={authError}
+        isSigningIn={isSigningIn}
+        onGoogleSignIn={handleGoogleSignIn}
+        onSignOut={handleSignOut}
+        onRecheckAccess={() => setRecheckNonce((n) => n + 1)}
+      />
+    );
+  }
+
+  if (accessStatus === 'unauthorized') {
+    return (
+      <LoginScreen
+        mode="unauthorized"
+        userEmail={user.email}
+        userName={user.displayName}
+        isSigningIn={false}
+        onGoogleSignIn={handleGoogleSignIn}
+        onSignOut={handleSignOut}
+        onRecheckAccess={() => setRecheckNonce((n) => n + 1)}
+      />
+    );
+  }
+
+  const pageMeta: Record<
+    ViewKey,
+    { title: string; primaryLabel?: string; onPrimary?: () => void }
+  > = {
     dashboard: {
       title: 'Tổng quan',
       primaryLabel: 'Thêm công việc',
@@ -731,6 +875,12 @@ export default function App() {
         setSuspensionModalOpen(true);
       },
     },
+    audit: {
+      title: 'Lịch sử thao tác',
+    },
+    members: {
+      title: 'Quản lý thành viên',
+    },
   };
 
   const currentMeta = pageMeta[activeView];
@@ -743,18 +893,22 @@ export default function App() {
         jobsCount={jobs.length}
         suspensionsCount={suspensions.length}
         urgentDeadlinesCount={urgentDeadlinesCount}
-        config={config}
-        isConfigured={isConfigured}
-        syncStatus={syncStatus}
-        onOpenConfig={() => setConfigModalOpen(true)}
-        onSyncAll={() => fetchAllFromGitHub(config, true)}
+        auditLogsCount={auditLogs.length}
+        membersCount={members.filter(
+          (m) => m.email.toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+        ).length}
+        userName={user.displayName || user.email?.split('@')[0] || 'Thành viên'}
+        userEmail={user.email || ''}
+        userPhotoUrl={user.photoURL}
+        userRole={userRole}
+        onSignOut={handleSignOut}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
       />
 
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar Contract: Breadcrumb left + max 2 actions right */}
+        {/* Top Bar Contract */}
         <header className="h-16 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -781,35 +935,22 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
-            <button
-              type="button"
-              onClick={() =>
-                isConfigured
-                  ? fetchAllFromGitHub(config, true)
-                  : setConfigModalOpen(true)
-              }
-              disabled={syncStatus.state === 'syncing'}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] hover:bg-[#F8FAFC] rounded-lg transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 shrink-0 ${
-                  syncStatus.state === 'syncing' ? 'animate-spin text-[#1D4ED8]' : ''
-                }`}
-              />
-              <span className="hidden sm:inline">
-                {isConfigured ? 'Đồng bộ Cloud' : 'Kết nối GitHub'}
-              </span>
-            </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden md:inline-flex items-center gap-1.5 text-xs text-[#16A34A] font-medium whitespace-nowrap">
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+              <span>Đồng bộ trực tiếp</span>
+            </span>
 
-            <button
-              type="button"
-              onClick={currentMeta.onPrimary}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-3.5 h-3.5 shrink-0" />
-              <span>{currentMeta.primaryLabel}</span>
-            </button>
+            {currentMeta.primaryLabel && currentMeta.onPrimary && (
+              <button
+                type="button"
+                onClick={currentMeta.onPrimary}
+                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-3.5 h-3.5 shrink-0" />
+                <span>{currentMeta.primaryLabel}</span>
+              </button>
+            )}
           </div>
         </header>
 
@@ -819,7 +960,6 @@ export default function App() {
             <DashboardView
               jobs={jobs}
               suspensions={suspensions}
-              isConfigured={isConfigured}
               isLoading={isLoadingData}
               onNavigate={setActiveView}
               onNavigateUrgentJobs={() => {
@@ -839,7 +979,6 @@ export default function App() {
                 setEditingSuspensionIndex(null);
                 setSuspensionModalOpen(true);
               }}
-              onOpenConfig={() => setConfigModalOpen(true)}
             />
           )}
 
@@ -881,6 +1020,21 @@ export default function App() {
               onExportNotify={(label) => pushToast(label, 'success')}
             />
           )}
+
+          {activeView === 'audit' && (
+            <AuditLogsView logs={auditLogs} isLoading={isLoadingData} />
+          )}
+
+          {activeView === 'members' && userRole === 'admin' && (
+            <MembersView
+              members={members}
+              currentUserEmail={user.email || ''}
+              isLoading={isLoadingData}
+              onAddMember={handleAddMember}
+              onChangeRole={handleChangeMemberRole}
+              onRemoveMember={handleRemoveMember}
+            />
+          )}
         </main>
       </div>
 
@@ -912,15 +1066,6 @@ export default function App() {
           setEditingSuspensionIndex(null);
         }}
         onSave={handleSaveSuspension}
-      />
-
-      <GitHubConfigModal
-        isOpen={configModalOpen}
-        config={config}
-        isConfigured={isConfigured}
-        onClose={() => setConfigModalOpen(false)}
-        onSave={handleSaveConfig}
-        onClear={handleClearConfig}
       />
 
       <ConfirmDialog dialog={dialog} onClose={closeDialog} />

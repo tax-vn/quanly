@@ -28,7 +28,6 @@ import {
 interface DashboardViewProps {
   jobs: JobRecord[];
   suspensions: SuspensionRecord[];
-  isConfigured: boolean;
   isLoading: boolean;
   onNavigate: (view: ViewKey) => void;
   onNavigateUrgentJobs: () => void;
@@ -36,13 +35,11 @@ interface DashboardViewProps {
   onMarkJobDone: (index: number) => void;
   onOpenNewJob: () => void;
   onOpenNewSuspension: () => void;
-  onOpenConfig: () => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   jobs,
   suspensions,
-  isConfigured,
   isLoading,
   onNavigate,
   onNavigateUrgentJobs,
@@ -50,7 +47,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onMarkJobDone,
   onOpenNewJob,
   onOpenNewSuspension,
-  onOpenConfig,
 }) => {
   const [chartMetric, setChartMetric] = useState<'revenue' | 'count'>('revenue');
   const [breakdownTab, setBreakdownTab] = useState<'profileType' | 'suspensionStatus'>(
@@ -193,26 +189,30 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
   return (
     <div className="space-y-6">
-      {/* Gentle setup notice when GitHub is not yet configured */}
-      {!isConfigured && (
+      {/* First-time migration helper when cloud database is empty */}
+      {!isLoading && jobs.length === 0 && suspensions.length === 0 && (
         <div className="bg-white border border-[#E2E8F0] rounded-xl px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-sm font-semibold text-[#0F172A]">
-              Chưa kết nối kho dữ liệu GitHub Cloud
+              Kho dữ liệu đám mây bảo mật đã sẵn sàng
             </h2>
             <p className="text-xs text-[#475569] leading-relaxed">
-              Kết nối kho GitHub dùng chung cho <span className="font-mono text-[#0F172A]">database.json</span> và{' '}
-              <span className="font-mono text-[#0F172A]">data.json</span> để tự động tải dữ liệu cũ và đồng bộ đa thiết bị. Bạn vẫn có thể nhập liệu cục bộ ngay bây giờ.
+              Để chuyển dữ liệu cũ vào hệ thống mới, bạn chỉ cần mở mục{' '}
+              <strong className="text-[#0F172A]">Công việc & Khách hàng</strong> hoặc{' '}
+              <strong className="text-[#0F172A]">Công ty Tạm ngưng</strong> rồi bấm{' '}
+              <strong className="text-[#0F172A]">Import JSON</strong> chọn lại file{' '}
+              <span className="font-mono text-[#0F172A]">database.json</span> /{' '}
+              <span className="font-mono text-[#0F172A]">data.json</span> cũ.
             </p>
           </div>
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <button
               type="button"
-              onClick={onOpenConfig}
-              className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
+              onClick={() => onNavigate('jobs')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
             >
               <Cloud className="w-3.5 h-3.5" />
-              Kết nối GitHub
+              Đi tới Công việc
             </button>
           </div>
         </div>

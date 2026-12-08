@@ -1,0 +1,324 @@
+{
+  "entities": {
+    "AllowedMember": {
+      "title": "AllowedMember",
+      "description": "Approved office team member authorized to access the workspace via Google Sign-In.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200,
+          "description": "Lowercase Gmail address of the authorized team member."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Display name of the team member."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "staff"],
+          "description": "Access role inside the office workspace."
+        },
+        "addedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "UID of the admin who granted access."
+        },
+        "addedByEmail": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Email of the admin who granted access."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when membership was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when membership was last updated."
+        }
+      },
+      "required": [
+        "email",
+        "displayName",
+        "role",
+        "addedByUid",
+        "addedByEmail",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "JobRecord": {
+      "title": "JobRecord",
+      "description": "Client tax/accounting job record compatible with legacy database.json schema.",
+      "type": "object",
+      "properties": {
+        "mst": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "ten_cty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "ten_khach": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "fone": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "nhan_vien": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "loai_hs": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "phi": {
+          "type": "number"
+        },
+        "ngay_nhan": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "ngay_kt": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "noi_dung": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "link_hs": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "ghi_chu": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "tien_do": {
+          "type": "string",
+          "enum": ["Chưa bắt đầu", "Đang xử lý", "Hoàn thành", "Đã trả KQ"]
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "mst",
+        "ten_cty",
+        "ten_khach",
+        "fone",
+        "nhan_vien",
+        "loai_hs",
+        "phi",
+        "ngay_nhan",
+        "ngay_kt",
+        "noi_dung",
+        "link_hs",
+        "ghi_chu",
+        "tien_do",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SuspensionRecord": {
+      "title": "SuspensionRecord",
+      "description": "Suspended company record compatible with legacy data.json schema.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "box": {
+          "type": "string",
+          "maxLength": 60
+        },
+        "mst": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "ten_cty": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "khach": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "sdt": {
+          "type": "string",
+          "maxLength": 50
+        },
+        "ngay": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "phi": {
+          "type": "number"
+        },
+        "ghichu": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "trangthai": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "box",
+        "mst",
+        "ten_cty",
+        "khach",
+        "sdt",
+        "ngay",
+        "phi",
+        "ghichu",
+        "trangthai",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable append-only history log recording create, update, delete, import, and member actions.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["create", "update", "progress", "delete", "import", "member_add", "member_remove"]
+        },
+        "module": {
+          "type": "string",
+          "enum": ["jobs", "suspensions", "members"]
+        },
+        "mst": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "ten_cty": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "actorUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "actorEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "actorName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "action",
+        "module",
+        "mst",
+        "ten_cty",
+        "summary",
+        "actorUid",
+        "actorEmail",
+        "actorName",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/allowedMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/AllowedMember" },
+      "description": "Office access allowlist keyed by normalized email ID. Admins manage membership; each signed-in user may read only their own document."
+    },
+    "/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/JobRecord" },
+      "description": "Client job & tax filing records accessible strictly to verified office members."
+    },
+    "/suspensions/{suspensionId}": {
+      "schema": { "$ref": "#/entities/SuspensionRecord" },
+      "description": "Suspended companies registry accessible strictly to verified office members."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Append-only immutable audit trail of all office data modifications."
+    }
+  }
+}

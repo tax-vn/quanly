@@ -498,7 +498,7 @@ export const JobModal: React.FC<JobModalProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors"
             >
               <Save className="w-3.5 h-3.5" />
-              Lưu & Đồng bộ Cloud
+              Lưu hồ sơ
             </button>
           </div>
         </form>

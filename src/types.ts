@@ -1,4 +1,4 @@
-export type ViewKey = 'dashboard' | 'jobs' | 'suspensions';
+export type ViewKey = 'dashboard' | 'jobs' | 'suspensions' | 'audit' | 'members';
 
 export type JobProgress =
   | 'Chưa bắt đầu'
@@ -14,6 +14,7 @@ export const JOB_PROGRESS_OPTIONS: JobProgress[] = [
 ];
 
 export interface JobRecord {
+  docId?: string;
   mst: string;
   ten_cty: string;
   ten_khach?: string;
@@ -27,9 +28,13 @@ export interface JobRecord {
   link_hs?: string;
   ghi_chu?: string;
   tien_do?: JobProgress;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
 }
 
 export interface SuspensionRecord {
+  docId?: string;
   id?: string;
   box?: string;
   mst: string;
@@ -40,22 +45,46 @@ export interface SuspensionRecord {
   phi?: number | string;
   ghichu?: string;
   trangthai?: string;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
 }
 
-export interface GitHubConfig {
-  owner: string;
-  repo: string;
-  token: string;
-  jobsPath: string;
-  suspensionsPath: string;
+export type MemberRole = 'admin' | 'staff';
+
+export interface AllowedMember {
+  docId: string;
+  email: string;
+  displayName: string;
+  role: MemberRole;
+  addedByUid: string;
+  addedByEmail: string;
+  createdAtMs?: number;
+  updatedAtMs?: number;
 }
 
-export type SyncState = 'idle' | 'missing' | 'syncing' | 'synced' | 'error';
+export type AuditAction =
+  | 'create'
+  | 'update'
+  | 'progress'
+  | 'delete'
+  | 'import'
+  | 'member_add'
+  | 'member_remove';
 
-export interface SyncStatusInfo {
-  state: SyncState;
-  lastSyncedAt?: string;
-  message?: string;
+export type AuditModule = 'jobs' | 'suspensions' | 'members';
+
+export interface AuditLogRecord {
+  docId: string;
+  action: AuditAction;
+  module: AuditModule;
+  mst: string;
+  ten_cty: string;
+  summary: string;
+  actorUid: string;
+  actorEmail: string;
+  actorName: string;
+  createdAtMs: number;
 }
 
 export interface CompanyDirectoryEntry {
