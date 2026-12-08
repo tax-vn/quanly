@@ -42,6 +42,7 @@ jobs:
           echo "Found project in: $APP_DIR"
           cd "$APP_DIR"
           npm install --legacy-peer-deps
+          npm install react-is --no-save --legacy-peer-deps
           npm run build
           echo "DIST_DIR=$APP_DIR/dist" >> "$GITHUB_ENV"
 
