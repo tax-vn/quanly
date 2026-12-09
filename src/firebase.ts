@@ -1,7 +1,10 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp } from 'firebase/app';
 import {
+  browserPopupRedirectResolver,
   getAuth,
   GoogleAuthProvider,
+  initializeAuth,
+  inMemoryPersistence,
   onAuthStateChanged,
   signInWithPopup,
   User,
@@ -27,7 +30,25 @@ export const SCOPES = [
   'https://www.googleapis.com/auth/drive.scripts',
 ] as const;
 
-const app = initializeApp(firebaseConfig);
+const app = getApps().find((a) => a.name === '[DEFAULT]') || initializeApp(firebaseConfig);
+
+// Isolated secondary Firebase Auth instance (strictly in-memory) so users can
+// connect/switch/sign out of a different Google Drive account without affecting
+// their main app Firebase Auth & Firestore session.
+const driveOAuthApp =
+  getApps().find((a) => a.name === 'drive-oauth') ||
+  initializeApp(firebaseConfig, 'drive-oauth');
+
+const driveAuth = (() => {
+  try {
+    return initializeAuth(driveOAuthApp, {
+      persistence: inMemoryPersistence,
+      popupRedirectResolver: browserPopupRedirectResolver,
+    });
+  } catch {
+    return getAuth(driveOAuthApp);
+  }
+})();
 
 const FIRESTORE_DATABASE_ID =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
@@ -39,18 +60,38 @@ export const googleProvider = new GoogleAuthProvider();
 SCOPES.forEach((scope) => googleProvider.addScope(scope));
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+export interface DriveAccountInfo {
+  email: string;
+  displayName: string;
+  photoURL: string | null;
+}
+
+export interface DriveSessionState {
+  accessToken: string | null;
+  account: DriveAccountInfo | null;
+}
+
 // In-memory cache only (never persisted to localStorage or sessionStorage)
 let cachedDriveAccessToken: string | null = null;
+let cachedDriveAccount: DriveAccountInfo | null = null;
 let driveTokenListeners: Array<(token: string | null) => void> = [];
+let driveSessionListeners: Array<(session: DriveSessionState) => void> = [];
 
 function notifyDriveTokenListeners() {
+  const snapshot: DriveSessionState = {
+    accessToken: cachedDriveAccessToken,
+    account: cachedDriveAccount,
+  };
   driveTokenListeners.forEach((fn) => fn(cachedDriveAccessToken));
+  driveSessionListeners.forEach((fn) => fn(snapshot));
 }
 
 onAuthStateChanged(auth, (firebaseUser: User | null) => {
-  if (!firebaseUser && cachedDriveAccessToken !== null) {
+  if (!firebaseUser && (cachedDriveAccessToken !== null || cachedDriveAccount !== null)) {
     cachedDriveAccessToken = null;
+    cachedDriveAccount = null;
     notifyDriveTokenListeners();
+    void driveAuth.signOut().catch(() => {});
   }
 });
 
@@ -64,18 +105,49 @@ export function subscribeDriveAccessToken(
   };
 }
 
+export function subscribeDriveSession(
+  listener: (session: DriveSessionState) => void
+): () => void {
+  driveSessionListeners.push(listener);
+  listener({
+    accessToken: cachedDriveAccessToken,
+    account: cachedDriveAccount,
+  });
+  return () => {
+    driveSessionListeners = driveSessionListeners.filter((fn) => fn !== listener);
+  };
+}
+
 export function getDriveAccessToken(): string | null {
   return cachedDriveAccessToken;
 }
 
-export function setDriveAccessToken(token: string | null): void {
+export function setDriveAccessToken(
+  token: string | null,
+  account?: DriveAccountInfo | null
+): void {
   cachedDriveAccessToken = token;
+  if (account !== undefined) {
+    cachedDriveAccount = account;
+  } else if (!token) {
+    cachedDriveAccount = null;
+  }
   notifyDriveTokenListeners();
 }
 
 export function clearDriveAccessToken(): void {
   cachedDriveAccessToken = null;
+  cachedDriveAccount = null;
   notifyDriveTokenListeners();
+}
+
+export async function disconnectGoogleDrive(): Promise<void> {
+  clearDriveAccessToken();
+  try {
+    await driveAuth.signOut();
+  } catch {
+    // Secondary auth is in-memory only; local state is already cleared
+  }
 }
 
 export async function signInWithGoogleBasic(): Promise<{ user: User }> {
@@ -87,25 +159,34 @@ export async function signInWithGoogleBasic(): Promise<{ user: User }> {
 
 export async function signInWithGoogleAndDrive(options?: {
   loginHint?: string;
-}): Promise<{ user: User; accessToken: string | null }> {
+}): Promise<{ user: User; accessToken: string | null; account: DriveAccountInfo }> {
   const provider = new GoogleAuthProvider();
   SCOPES.forEach((scope) => provider.addScope(scope));
+
   if (options?.loginHint) {
     provider.setCustomParameters({
       login_hint: options.loginHint,
-      prompt: 'consent',
+      prompt: 'select_account consent',
     });
   } else {
+    // Always open Google account chooser so the user can pick any Google Drive account
+    // without changing their main app login session.
     provider.setCustomParameters({ prompt: 'select_account' });
   }
 
-  const result = await signInWithPopup(auth, provider);
+  const result = await signInWithPopup(driveAuth, provider);
   const credential = GoogleAuthProvider.credentialFromResult(result);
   const accessToken = credential?.accessToken ?? null;
+  const account: DriveAccountInfo = {
+    email: result.user.email || '',
+    displayName: result.user.displayName || '',
+    photoURL: result.user.photoURL || null,
+  };
+
   if (accessToken) {
-    setDriveAccessToken(accessToken);
+    setDriveAccessToken(accessToken, account);
   }
-  return { user: result.user, accessToken };
+  return { user: result.user, accessToken, account };
 }
 
 export function emailToMemberId(email: string): string {

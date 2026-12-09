@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
+  ArrowLeftRight,
   Check,
   ChevronRight,
   Cloud,
@@ -8,6 +9,7 @@ import {
   FileText,
   Folder,
   Globe,
+  LogOut,
   Search,
   X,
 } from 'lucide-react';
@@ -23,9 +25,11 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 interface DrivePickerModalProps {
   isOpen: boolean;
   accessToken: string | null;
+  driveAccountEmail?: string | null;
   isConnecting: boolean;
   initialQuery?: string;
   onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => Promise<void>;
   onTokenExpired: () => void;
   onSelectLink: (url: string, name: string) => void;
   onClose: () => void;
@@ -34,9 +38,11 @@ interface DrivePickerModalProps {
 export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
   isOpen,
   accessToken,
+  driveAccountEmail,
   isConnecting,
   initialQuery = '',
   onConnectDrive,
+  onDisconnectDrive,
   onTokenExpired,
   onSelectLink,
   onClose,
@@ -61,7 +67,7 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
     setErrorMsg(null);
     setPendingSharePick(null);
     setSharingPick(false);
-  }, [isOpen, initialQuery]);
+  }, [isOpen, initialQuery, accessToken]);
 
   const currentFolder = breadcrumbs[breadcrumbs.length - 1];
 
@@ -157,16 +163,45 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
         {!accessToken ? (
           <div className="p-7 text-center space-y-4">
             <p className="text-xs text-[#475569] leading-relaxed max-w-sm mx-auto">
-              Kết nối tài khoản Google để chọn trực tiếp thư mục hoặc tệp hồ sơ từ Google Drive và tự động điền đường dẫn.
+              Chọn bất kỳ tài khoản Google Drive nào (cùng hoặc khác tài khoản ứng dụng) để chọn trực tiếp thư mục/tệp hồ sơ và tự động điền đường dẫn.
             </p>
             <GoogleSignInButton
-              label="Sign in with Google · Kết nối Drive"
+              label="Sign in with Google · Chọn tài khoản Drive"
               loading={isConnecting}
               onClick={onConnectDrive}
             />
           </div>
         ) : (
           <>
+            <div className="px-4 py-2 border-b border-[#E2E8F0] bg-white flex flex-wrap items-center justify-between gap-2 text-[11.5px] shrink-0">
+              <span className="text-[#475569] truncate">
+                Drive:{' '}
+                <strong className="font-mono text-[#0F172A]">
+                  {driveAccountEmail || 'Đã kết nối'}
+                </strong>
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={isConnecting}
+                  onClick={() => void onConnectDrive()}
+                  className="inline-flex items-center gap-1 text-[#1D4ED8] hover:text-[#1E40AF] font-medium disabled:opacity-50"
+                >
+                  <ArrowLeftRight className="w-3 h-3" />
+                  <span>Đổi tài khoản</span>
+                </button>
+                <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                <button
+                  type="button"
+                  onClick={() => void onDisconnectDrive()}
+                  className="inline-flex items-center gap-1 text-[#BE123C] hover:text-[#9F1239] font-medium"
+                >
+                  <LogOut className="w-3 h-3" />
+                  <span>Đăng xuất Drive</span>
+                </button>
+              </div>
+            </div>
+
             <div className="p-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC] space-y-2.5 shrink-0">
               <form
                 onSubmit={(e) => {

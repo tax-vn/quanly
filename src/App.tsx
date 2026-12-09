@@ -34,12 +34,13 @@ import {
   BOOTSTRAP_ADMIN_EMAIL,
   clearDriveAccessToken,
   db,
+  disconnectGoogleDrive,
   emailToMemberId,
   handleFirestoreError,
   OperationType,
   signInWithGoogleAndDrive,
   signInWithGoogleBasic,
-  subscribeDriveAccessToken,
+  subscribeDriveSession,
 } from './firebase';
 import {
   addAllowedMemberDoc,
@@ -102,6 +103,7 @@ export default function App() {
   const [authError, setAuthError] = useState<string | null>(null);
   const [recheckNonce, setRecheckNonce] = useState(0);
   const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
+  const [driveAccountEmail, setDriveAccountEmail] = useState<string | null>(null);
   const [isConnectingDrive, setIsConnectingDrive] = useState(false);
 
   // Navigation & UI State
@@ -522,7 +524,10 @@ export default function App() {
   }, [activeView, userRole]);
 
   useEffect(() => {
-    return subscribeDriveAccessToken(setDriveAccessToken);
+    return subscribeDriveSession((session) => {
+      setDriveAccessToken(session.accessToken);
+      setDriveAccountEmail(session.account?.email || null);
+    });
   }, []);
 
   // Auth Actions
@@ -550,11 +555,15 @@ export default function App() {
   const handleConnectGoogleDrive = useCallback(async () => {
     setIsConnectingDrive(true);
     try {
-      const { accessToken } = await signInWithGoogleAndDrive({
-        loginHint: user?.email || undefined,
-      });
+      // Do not pass loginHint so Google always lets the user pick any Google Drive account
+      // independently from the main app login account.
+      const { accessToken, account } = await signInWithGoogleAndDrive();
       if (accessToken) {
-        pushToast('Đã kết nối Google Drive thành công', 'success');
+        pushToast(
+          'Đã kết nối Google Drive thành công',
+          'success',
+          account.email ? `Tài khoản Drive: ${account.email}` : undefined
+        );
       } else {
         pushToast(
           'Chưa nhận được quyền truy cập Google Drive',
@@ -576,10 +585,22 @@ export default function App() {
     } finally {
       setIsConnectingDrive(false);
     }
-  }, [user?.email, pushToast]);
+  }, [pushToast]);
+
+  const handleDisconnectGoogleDrive = useCallback(async () => {
+    const prevEmail = driveAccountEmail;
+    await disconnectGoogleDrive();
+    pushToast(
+      'Đã đăng xuất khỏi Google Drive',
+      'info',
+      prevEmail
+        ? `Đã ngắt kết nối ${prevEmail}. Phiên đăng nhập hệ thống vẫn được giữ nguyên.`
+        : 'Phiên đăng nhập hệ thống vẫn được giữ nguyên.'
+    );
+  }, [driveAccountEmail, pushToast]);
 
   const handleSignOut = async () => {
-    clearDriveAccessToken();
+    await disconnectGoogleDrive();
     await signOut(auth);
     setActiveView('dashboard');
   };
@@ -1455,6 +1476,7 @@ export default function App() {
             <GoogleDriveView
               accessToken={driveAccessToken}
               userEmail={user.email || ''}
+              driveAccountEmail={driveAccountEmail}
               isConnecting={isConnectingDrive}
               companyDirectory={companyDirectory}
               jobs={jobs}
@@ -1462,6 +1484,7 @@ export default function App() {
               mailboxes={virtualMailboxes}
               savedEmails={savedEmails}
               onConnectDrive={handleConnectGoogleDrive}
+              onDisconnectDrive={handleDisconnectGoogleDrive}
               onTokenExpired={clearDriveAccessToken}
               onNotify={pushToast}
             />
@@ -1492,8 +1515,10 @@ export default function App() {
         staffSuggestions={staffSuggestions}
         profileTypeSuggestions={profileTypeSuggestions}
         driveAccessToken={driveAccessToken}
+        driveAccountEmail={driveAccountEmail}
         isConnectingDrive={isConnectingDrive}
         onConnectDrive={handleConnectGoogleDrive}
+        onDisconnectDrive={handleDisconnectGoogleDrive}
         onDriveTokenExpired={clearDriveAccessToken}
         onClose={() => {
           setJobModalOpen(false);

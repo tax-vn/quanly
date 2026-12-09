@@ -23,8 +23,10 @@ interface JobModalProps {
   staffSuggestions: string[];
   profileTypeSuggestions: string[];
   driveAccessToken: string | null;
+  driveAccountEmail?: string | null;
   isConnectingDrive: boolean;
   onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => Promise<void>;
   onDriveTokenExpired: () => void;
   onClose: () => void;
   onSave: (entry: JobRecord) => void;
@@ -37,8 +39,10 @@ export const JobModal: React.FC<JobModalProps> = ({
   staffSuggestions,
   profileTypeSuggestions,
   driveAccessToken,
+  driveAccountEmail,
   isConnectingDrive,
   onConnectDrive,
+  onDisconnectDrive,
   onDriveTokenExpired,
   onClose,
   onSave,
@@ -599,9 +603,11 @@ export const JobModal: React.FC<JobModalProps> = ({
       <DrivePickerModal
         isOpen={drivePickerOpen}
         accessToken={driveAccessToken}
+        driveAccountEmail={driveAccountEmail}
         isConnecting={isConnectingDrive}
         initialQuery={mst.trim()}
         onConnectDrive={onConnectDrive}
+        onDisconnectDrive={onDisconnectDrive}
         onTokenExpired={onDriveTokenExpired}
         onSelectLink={(url) => setLinkHs(url)}
         onClose={() => setDrivePickerOpen(false)}

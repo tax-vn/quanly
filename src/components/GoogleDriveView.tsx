@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowLeftRight,
   Building2,
   Check,
   CheckSquare,
@@ -20,6 +21,7 @@ import {
   Globe,
   HardDrive,
   Link2,
+  LogOut,
   Pencil,
   RefreshCw,
   Search,
@@ -60,6 +62,7 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 interface GoogleDriveViewProps {
   accessToken: string | null;
   userEmail: string;
+  driveAccountEmail?: string | null;
   isConnecting: boolean;
   companyDirectory: CompanyDirectoryEntry[];
   jobs: JobRecord[];
@@ -67,6 +70,7 @@ interface GoogleDriveViewProps {
   mailboxes: VirtualMailbox[];
   savedEmails: SavedEmailRecord[];
   onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => Promise<void>;
   onTokenExpired: () => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
@@ -129,6 +133,7 @@ function renderMimeIcon(mimeType: string) {
 export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   accessToken,
   userEmail,
+  driveAccountEmail,
   isConnecting,
   companyDirectory,
   jobs,
@@ -136,6 +141,7 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   mailboxes,
   savedEmails,
   onConnectDrive,
+  onDisconnectDrive,
   onTokenExpired,
   onNotify,
 }) => {
@@ -252,6 +258,14 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   );
 
   useEffect(() => {
+    // Reset folder navigation & filters whenever switching Drive accounts or signing out
+    setBreadcrumbs([{ id: 'root', name: 'Drive của tôi' }]);
+    setSearchInput('');
+    setAppliedSearch('');
+    setSelectedCompanyMst('');
+    setSelectedIds(new Set());
+    setLoadError(null);
+
     if (!accessToken) {
       setFiles([]);
       setQuota(null);
@@ -547,10 +561,10 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
           </div>
           <div className="space-y-1.5">
             <h2 className="text-base font-semibold text-[#0F172A]">
-              Kết nối Google Drive của bạn
+              Kết nối tài khoản Google Drive
             </h2>
             <p className="text-[13px] text-[#475569] leading-relaxed">
-              Kết nối tài khoản Google để xem, tìm kiếm, tải lên tệp hồ sơ doanh nghiệp và sao lưu dữ liệu trực tiếp vào kho Google Drive cá nhân hoặc văn phòng.
+              Bạn có thể chọn <strong className="text-[#0F172A]">bất kỳ tài khoản Google nào</strong> (cùng tài khoản đang đăng nhập hoặc một tài khoản Google Drive riêng của văn phòng) để xem, tải lên và chia sẻ hồ sơ mà không làm thay đổi phiên đăng nhập hệ thống.
             </p>
           </div>
         </div>
@@ -578,19 +592,25 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
 
         <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-t border-[#E2E8F0]">
           <GoogleSignInButton
-            label="Sign in with Google · Kết nối Google Drive"
-            loadingLabel="Đang mở cửa sổ xác nhận Google..."
+            label="Sign in with Google · Chọn tài khoản Drive"
+            loadingLabel="Đang mở cửa sổ chọn tài khoản Google..."
             loading={isConnecting}
             onClick={onConnectDrive}
           />
           <span className="inline-flex items-center gap-1.5 text-[11.5px] text-[#64748B]">
             <ShieldCheck className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
-            <span>Chỉ truy cập khi bạn cho phép · Khóa lưu tạm trong bộ nhớ</span>
+            <span>Tách biệt với tài khoản ứng dụng · Có thể đổi hoặc đăng xuất bất kỳ lúc nào</span>
           </span>
         </div>
       </div>
     );
   }
+
+  const activeDriveEmail = quota?.userEmail || driveAccountEmail || '';
+  const isDifferentDriveAccount =
+    Boolean(activeDriveEmail) &&
+    Boolean(userEmail) &&
+    activeDriveEmail.toLowerCase() !== userEmail.toLowerCase();
 
   return (
     <div className="space-y-4">
@@ -611,10 +631,17 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
               <HardDrive className="w-4 h-4 text-[#1D4ED8]" />
               <span>Google Drive</span>
             </span>
-            {quota?.userEmail && (
+            {activeDriveEmail && (
               <>
                 <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
-                <span className="font-mono text-[#475569] truncate">{quota.userEmail}</span>
+                <span className="font-mono text-[#0F172A] font-medium truncate">
+                  {activeDriveEmail}
+                </span>
+                {isDifferentDriveAccount && (
+                  <span className="px-1.5 py-0.5 text-[10.5px] font-semibold text-[#1D4ED8] bg-[#EFF6FF] border border-[#BFDBFE] rounded">
+                    Tài khoản Drive riêng
+                  </span>
+                )}
               </>
             )}
             {quota && (
@@ -697,6 +724,27 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
           >
             <RefreshCw className={`w-3.5 h-3.5 ${loadingFiles ? 'animate-spin' : ''}`} />
             <span>Làm mới</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={isConnecting}
+            onClick={() => void onConnectDrive()}
+            title="Đăng nhập tài khoản Google Drive khác"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#1D4ED8] bg-white hover:bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap disabled:opacity-60"
+          >
+            <ArrowLeftRight className="w-3.5 h-3.5" />
+            <span>{isConnecting ? 'Đang chuyển...' : 'Đổi tài khoản'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void onDisconnectDrive()}
+            title="Đăng xuất tài khoản Google Drive hiện tại (không đăng xuất khỏi ứng dụng)"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#BE123C] bg-[#FFF1F2] hover:bg-[#FFE4E6] border border-[#FECDD3] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <LogOut className="w-3.5 h-3.5" />
+            <span>Đăng xuất Drive</span>
           </button>
         </div>
       </div>
