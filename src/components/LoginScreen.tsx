@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { Briefcase, Copy, Check, LogOut, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { Copy, Check, LogOut, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { BOOTSTRAP_ADMIN_EMAIL } from '../firebase';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { BrandLogo } from './BrandLogo';
 
 interface LoginScreenProps {
   mode: 'unauthenticated' | 'unauthorized';
@@ -39,9 +40,7 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
       <div className="w-full max-w-md bg-white border border-[#E2E8F0] rounded-xl p-7 sm:p-8 space-y-6">
         {/* Brand Header */}
         <div className="flex items-center gap-3">
-          <div className="w-10 h-10 rounded-lg bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
-            <Briefcase className="w-5 h-5" />
-          </div>
+          <BrandLogo className="w-10 h-10" />
           <div>
             <h1 className="text-base font-bold text-[#0F172A] tracking-tight">
               Hồ Sơ Doanh Nghiệp

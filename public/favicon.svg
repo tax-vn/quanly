@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="6" y1="4" x2="58" y2="60" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="100%" stop-color="#1E3A8A" />
+    </linearGradient>
+    <linearGradient id="badge" x1="38" y1="36" x2="58" y2="56" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#22C55E" />
+      <stop offset="100%" stop-color="#15803D" />
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded corporate squircle -->
+  <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#bg)" />
+  <rect x="3" y="3" width="58" height="58" rx="14" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.5" />
+
+  <!-- Briefcase handle -->
+  <path
+    d="M24 21V17.5C24 15.567 25.567 14 27.5 14H36.5C38.433 14 40 15.567 40 17.5V21"
+    stroke="#FFFFFF"
+    stroke-width="3.6"
+    stroke-linecap="round"
+  />
+
+  <!-- Main corporate dossier / briefcase body -->
+  <rect x="13" y="21" width="38" height="27" rx="6" fill="#FFFFFF" />
+
+  <!-- Crisp blue clasp / dossier lines -->
+  <path d="M13 31.5H51" stroke="#DBEAFE" stroke-width="2.5" />
+  <rect x="27.5" y="28.5" width="9" height="6" rx="2" fill="#1D4ED8" />
+
+  <!-- Verified emerald check badge -->
+  <circle cx="47.5" cy="46.5" r="11" fill="url(#badge)" stroke="#1E3A8A" stroke-width="2.5" />
+  <path
+    d="M42.8 46.7L46 49.9L52.6 43.2"
+    stroke="#FFFFFF"
+    stroke-width="3"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

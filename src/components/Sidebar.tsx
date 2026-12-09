@@ -13,6 +13,7 @@ import {
   X,
 } from 'lucide-react';
 import { MemberRole, ViewKey } from '../types';
+import { BrandLogo } from './BrandLogo';
 
 interface SidebarProps {
   activeView: ViewKey;
@@ -182,9 +183,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       {/* Brand Header */}
       <div className="h-16 px-5 flex items-center justify-between border-b border-[#E2E8F0] shrink-0">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="w-8 h-8 rounded-lg bg-[#1D4ED8] text-white flex items-center justify-center shrink-0">
-            <Briefcase className="w-4 h-4" />
-          </div>
+          <BrandLogo className="w-8 h-8" />
           <span className="text-[15px] font-bold tracking-tight text-[#0F172A] truncate whitespace-nowrap">
             Hồ Sơ Doanh Nghiệp
           </span>
