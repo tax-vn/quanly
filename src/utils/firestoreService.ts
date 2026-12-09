@@ -511,6 +511,7 @@ export async function saveSmtpDevSettingsDoc(
   settings: {
     apiKey: string;
     brevoApiKey?: string;
+    brevoProxyUrl?: string;
     defaultDomain: string;
     defaultPassword: string;
   }
@@ -519,6 +520,7 @@ export async function saveSmtpDevSettingsDoc(
   const path = 'appSettings/smtpDev';
   const cleanApiKey = clampStr(settings.apiKey, 256);
   const cleanBrevoKey = clampStr(settings.brevoApiKey || '', 256);
+  const cleanBrevoProxyUrl = clampStr(settings.brevoProxyUrl || '', 300).replace(/\/+$/, '');
   const cleanDomain = clampStr(settings.defaultDomain, 120).toLowerCase() || 'dulieu.io.vn';
   const cleanPassword = clampStr(settings.defaultPassword, 120) || 'Misa1601*';
 
@@ -526,6 +528,7 @@ export async function saveSmtpDevSettingsDoc(
     await setDoc(doc(db, 'appSettings', 'smtpDev'), {
       apiKey: cleanApiKey,
       brevoApiKey: cleanBrevoKey,
+      brevoProxyUrl: cleanBrevoProxyUrl,
       defaultDomain: cleanDomain,
       defaultPassword: cleanPassword,
       updatedByUid: actor.uid,

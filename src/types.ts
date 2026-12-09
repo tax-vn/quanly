@@ -90,6 +90,7 @@ export interface AuditLogRecord {
 export interface SmtpDevSettings {
   apiKey: string;
   brevoApiKey?: string;
+  brevoProxyUrl?: string;
   defaultDomain: string;
   defaultPassword: string;
   updatedByEmail?: string;

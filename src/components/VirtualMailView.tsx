@@ -76,6 +76,7 @@ interface VirtualMailViewProps {
   onSaveSmtpSettings: (settings: {
     apiKey: string;
     brevoApiKey?: string;
+    brevoProxyUrl?: string;
     defaultDomain: string;
     defaultPassword: string;
   }) => Promise<void>;
@@ -253,6 +254,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
 
   const apiKey = smtpSettings?.apiKey || '';
   const brevoApiKey = smtpSettings?.brevoApiKey?.trim() || '';
+  const brevoProxyUrl = smtpSettings?.brevoProxyUrl?.trim() || '';
   const defaultDomain = smtpSettings?.defaultDomain || 'dulieu.io.vn';
   const defaultPassword = smtpSettings?.defaultPassword || 'Misa1601*';
 
@@ -938,16 +940,20 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
     let sentMessageId = `sent_${Date.now()}`;
 
     if (brevoApiKey) {
-      const res = await sendBrevoEmail(brevoApiKey, {
-        fromAddress: input.mailbox.address,
-        fromName: input.fromName || undefined,
-        to: input.to.map((address) => ({ address })),
-        cc: input.cc.map((address) => ({ address })),
-        bcc: input.bcc.map((address) => ({ address })),
-        subject: input.subject,
-        text: input.text,
-        attachments: input.attachments,
-      });
+      const res = await sendBrevoEmail(
+        brevoApiKey,
+        {
+          fromAddress: input.mailbox.address,
+          fromName: input.fromName || undefined,
+          to: input.to.map((address) => ({ address })),
+          cc: input.cc.map((address) => ({ address })),
+          bcc: input.bcc.map((address) => ({ address })),
+          subject: input.subject,
+          text: input.text,
+          attachments: input.attachments,
+        },
+        brevoProxyUrl
+      );
       sentMessageId = res.messageId || sentMessageId;
     } else {
       await sendSmtpMessage(apiKey, {

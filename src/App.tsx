@@ -367,6 +367,7 @@ export default function App() {
           setSmtpSettings({
             apiKey: data.apiKey || '',
             brevoApiKey: data.brevoApiKey || '',
+            brevoProxyUrl: data.brevoProxyUrl || '',
             defaultDomain: data.defaultDomain || 'dulieu.io.vn',
             defaultPassword: data.defaultPassword || 'Misa1601*',
             updatedByEmail: data.updatedByEmail || '',
@@ -995,6 +996,7 @@ export default function App() {
   const handleSaveSmtpSettings = async (settings: {
     apiKey: string;
     brevoApiKey?: string;
+    brevoProxyUrl?: string;
     defaultDomain: string;
     defaultPassword: string;
   }) => {

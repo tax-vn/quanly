@@ -1,9 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  ExternalLink,
   Eye,
   EyeOff,
+  Globe,
   HardDrive,
   KeyRound,
   Link2,
@@ -26,7 +32,8 @@ import {
   formatBytes,
   SendSmtpAttachmentInput,
 } from '../utils/smtpDevApi';
-import { verifyBrevoApiKey } from '../utils/brevoApi';
+import { normalizeBrevoProxyUrl, verifyBrevoApiKey } from '../utils/brevoApi';
+import { buildCloudflareBrevoWorkerCode } from '../utils/cloudflareBrevoWorkerTemplate';
 import { FirebaseStorageSummary } from '../utils/storageStats';
 
 // --- 1. Admin SMTP.dev & Brevo Connection Settings Modal ---
@@ -37,6 +44,7 @@ interface SmtpSettingsModalProps {
   onSave: (settings: {
     apiKey: string;
     brevoApiKey?: string;
+    brevoProxyUrl?: string;
     defaultDomain: string;
     defaultPassword: string;
   }) => Promise<void>;
@@ -50,10 +58,13 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
 }) => {
   const [apiKey, setApiKey] = useState('');
   const [brevoApiKey, setBrevoApiKey] = useState('');
+  const [brevoProxyUrl, setBrevoProxyUrl] = useState('');
   const [defaultDomain, setDefaultDomain] = useState('dulieu.io.vn');
   const [defaultPassword, setDefaultPassword] = useState('Misa1601*');
   const [showKey, setShowKey] = useState(false);
   const [showBrevoKey, setShowBrevoKey] = useState(false);
+  const [showWorkerGuide, setShowWorkerGuide] = useState(false);
+  const [copiedWorkerCode, setCopiedWorkerCode] = useState(false);
   const [testing, setTesting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [verifiedDomains, setVerifiedDomains] = useState<string[]>([]);
@@ -63,16 +74,27 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
     if (!isOpen) return;
     setApiKey(initialSettings?.apiKey || '');
     setBrevoApiKey(initialSettings?.brevoApiKey || '');
+    setBrevoProxyUrl(initialSettings?.brevoProxyUrl || '');
     setDefaultDomain(initialSettings?.defaultDomain || 'dulieu.io.vn');
     setDefaultPassword(initialSettings?.defaultPassword || 'Misa1601*');
     setShowKey(false);
     setShowBrevoKey(false);
+    setShowWorkerGuide(false);
+    setCopiedWorkerCode(false);
     setErrorMsg(null);
     setVerifiedDomains([]);
     setVerifiedBrevoEmail(null);
   }, [isOpen, initialSettings]);
 
   if (!isOpen) return null;
+
+  const handleCopyWorkerCode = () => {
+    const code = buildCloudflareBrevoWorkerCode();
+    navigator.clipboard?.writeText(code).then(() => {
+      setCopiedWorkerCode(true);
+      window.setTimeout(() => setCopiedWorkerCode(false), 2500);
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -83,6 +105,14 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
       return;
     }
 
+    let cleanBrevoProxyUrl = '';
+    try {
+      cleanBrevoProxyUrl = normalizeBrevoProxyUrl(brevoProxyUrl);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Đường dẫn cầu nối Brevo không hợp lệ.');
+      return;
+    }
+
     setTesting(true);
     setErrorMsg(null);
     try {
@@ -90,7 +120,7 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
       setVerifiedDomains(domains);
 
       if (cleanBrevoKey) {
-        const brevoInfo = await verifyBrevoApiKey(cleanBrevoKey);
+        const brevoInfo = await verifyBrevoApiKey(cleanBrevoKey, cleanBrevoProxyUrl);
         setVerifiedBrevoEmail(brevoInfo.email || 'Đã xác thực');
       } else {
         setVerifiedBrevoEmail(null);
@@ -101,6 +131,7 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
       await onSave({
         apiKey: cleanKey,
         brevoApiKey: cleanBrevoKey,
+        brevoProxyUrl: cleanBrevoProxyUrl,
         defaultDomain: chosenDomain,
         defaultPassword: defaultPassword.trim() || 'Misa1601*',
       });
@@ -123,7 +154,7 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
       aria-modal="true"
       aria-labelledby="smtp-settings-title"
     >
-      <div className="bg-white border border-[#E2E8F0] rounded-xl shadow-xl w-full max-w-lg overflow-hidden">
+      <div className="bg-white border border-[#E2E8F0] rounded-xl shadow-xl w-full max-w-lg max-h-[90vh] flex flex-col overflow-hidden">
         <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] flex items-center justify-center shrink-0">
@@ -148,7 +179,7 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+        <form onSubmit={handleSubmit} className="p-5 space-y-4 overflow-y-auto flex-1">
           <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#475569] flex items-start gap-2 leading-relaxed">
             <ShieldCheck className="w-4 h-4 text-[#16A34A] shrink-0 mt-0.5" />
             <span>
@@ -204,6 +235,95 @@ export const SmtpSettingsModal: React.FC<SmtpSettingsModalProps> = ({
             <p className="text-[11px] text-[#64748B] leading-relaxed">
               Dán khóa API v3 lấy từ Brevo (Miễn phí 300 thư/ngày) sau khi đã xác thực tên miền <span className="font-mono">{defaultDomain || 'dulieu.io.vn'}</span>.
             </p>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <label className="block text-xs font-medium text-[#334155]">
+                Đường dẫn cầu nối Brevo (dành cho GitHub Pages)
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowWorkerGuide((prev) => !prev)}
+                className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:text-[#1E40AF]"
+              >
+                <span>Hướng dẫn tạo miễn phí (3 bước)</span>
+                {showWorkerGuide ? (
+                  <ChevronUp className="w-3.5 h-3.5" />
+                ) : (
+                  <ChevronDown className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+            <div className="relative">
+              <Globe className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="url"
+                value={brevoProxyUrl}
+                onChange={(e) => setBrevoProxyUrl(e.target.value)}
+                placeholder="https://brevo-proxy.xxx.workers.dev"
+                className="w-full pl-9 pr-3 py-2 text-[13px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+              />
+            </div>
+            <p className="text-[11px] text-[#64748B] leading-relaxed">
+              Dùng miễn phí qua Cloudflare Worker để gửi mail Brevo ngay trên trang GitHub Pages (để trống nếu chỉ chạy trên AI Studio / Cloud Run).
+            </p>
+
+            {showWorkerGuide && (
+              <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#CBD5E1] space-y-2.5 text-xs text-[#334155]">
+                <div className="font-semibold text-[#0F172A]">
+                  Cài đặt cầu nối Cloudflare Worker miễn phí (chỉ làm 1 lần):
+                </div>
+                <ol className="list-decimal pl-4 space-y-1.5 text-[11.5px] leading-relaxed text-[#475569]">
+                  <li>
+                    Mở{' '}
+                    <a
+                      href="https://dash.cloudflare.com"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[#1D4ED8] font-medium hover:underline inline-flex items-center gap-0.5"
+                    >
+                      dash.cloudflare.com
+                      <ExternalLink className="w-3 h-3" />
+                    </a>{' '}
+                    (đăng nhập miễn phí) → ở menu trái chọn{' '}
+                    <strong>Compute (Workers) → Workers &amp; Pages → Create → Create Worker</strong> → đặt tên (VD:{' '}
+                    <span className="font-mono">brevo-proxy</span>) → bấm <strong>Deploy</strong>.
+                  </li>
+                  <li>
+                    Bấm <strong>Edit code</strong>, xóa hết đoạn mẫu có sẵn, bấm nút bên dưới để chép mã cầu nối, dán vào ô code rồi bấm <strong>Deploy</strong>.
+                  </li>
+                  <li>
+                    Sao chép đường link dạng{' '}
+                    <span className="font-mono text-[#0F172A]">https://brevo-proxy.xxx.workers.dev</span>{' '}
+                    dán vào ô <strong>Đường dẫn cầu nối Brevo</strong> ở trên rồi bấm <strong>Kiểm tra kết nối &amp; Lưu</strong>.
+                  </li>
+                </ol>
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCopyWorkerCode}
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+                      copiedWorkerCode
+                        ? 'bg-[#F0FDF4] text-[#15803D] border-[#86EFAC]'
+                        : 'bg-white text-[#1D4ED8] hover:bg-[#EFF6FF] border-[#BFDBFE]'
+                    }`}
+                  >
+                    {copiedWorkerCode ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        <span>Đã sao chép mã Cloudflare Worker!</span>
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        <span>Sao chép mã Cloudflare Worker</span>
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

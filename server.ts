@@ -135,6 +135,37 @@ async function startServer(): Promise<void> {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '20mb' }));
 
+  // Allow cross-origin calls from GitHub Pages, custom domain, and Cloud Run
+  app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+    const origin = String(req.headers.origin || '');
+    if (origin) {
+      try {
+        const u = new URL(origin);
+        const allowed =
+          (u.protocol === 'https:' &&
+            (u.hostname.endsWith('.github.io') ||
+              u.hostname === 'dulieu.io.vn' ||
+              u.hostname.endsWith('.dulieu.io.vn') ||
+              u.hostname.endsWith('.run.app'))) ||
+          (u.protocol === 'http:' &&
+            (u.hostname === 'localhost' || u.hostname === '127.0.0.1'));
+        if (allowed) {
+          res.setHeader('Access-Control-Allow-Origin', origin);
+          res.setHeader('Vary', 'Origin');
+          res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+          res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept');
+        }
+      } catch {
+        // ignore invalid origin
+      }
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // Health check
   app.get('/api/health', (_req: Request, res: Response) => {
     res.json({ ok: true });

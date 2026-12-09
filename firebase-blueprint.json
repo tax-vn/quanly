@@ -317,6 +317,11 @@
           "maxLength": 256,
           "description": "Optional Brevo API v3 key for sending real outbound emails from authenticated custom domains."
         },
+        "brevoProxyUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional HTTPS proxy URL (Cloudflare Worker or Cloud Run) used by static GitHub Pages deployments to reach Brevo."
+        },
         "defaultDomain": {
           "type": "string",
           "minLength": 1,
