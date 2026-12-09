@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
+  Banknote,
   CheckCircle2,
   Clock,
   Cloud,
@@ -17,12 +18,14 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { JobRecord, SuspensionRecord, ViewKey } from '../types';
+import { JobDebtInfo, JobRecord, SuspensionRecord, ViewKey } from '../types';
 import {
   formatDateDisplay,
   formatFee,
   getDeadlineInfo,
   getEffectiveProgress,
+  getJobDebtInfo,
+  parseDateToLocal,
   parseFee,
 } from '../utils/formatters';
 import { formatBytes } from '../utils/smtpDevApi';
@@ -35,8 +38,10 @@ interface DashboardViewProps {
   isLoading: boolean;
   onNavigate: (view: ViewKey) => void;
   onNavigateUrgentJobs: () => void;
+  onNavigateDebtJobs: () => void;
   onEditJob: (index: number) => void;
   onMarkJobDone: (index: number) => void;
+  onOpenDebtPayment: (index: number) => void;
   onOpenNewJob: () => void;
   onOpenNewSuspension: () => void;
 }
@@ -48,8 +53,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   isLoading,
   onNavigate,
   onNavigateUrgentJobs,
+  onNavigateDebtJobs,
   onEditJob,
   onMarkJobDone,
+  onOpenDebtPayment,
   onOpenNewJob,
   onOpenNewSuspension,
 }) => {
@@ -67,6 +74,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     let inProgressJobs = 0;
     let overdueCount = 0;
     let soonCount = 0;
+    let totalOutstandingDebt = 0;
+    let totalDebtCollected = 0;
+
+    const debtJobs: Array<{
+      index: number;
+      job: JobRecord;
+      debt: JobDebtInfo;
+    }> = [];
 
     const urgentJobs: Array<{
       index: number;
@@ -81,8 +96,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
 
     jobs.forEach((job, index) => {
       const progress = getEffectiveProgress(job);
+      const debt = getJobDebtInfo(job);
+
       if (progress === 'Hoàn thành' || progress === 'Đã trả KQ') {
         completedJobs++;
+      } else if (progress === 'Ghi công nợ') {
+        totalOutstandingDebt += debt.remainingDebt;
+        totalDebtCollected += debt.paidAmount;
+        debtJobs.push({ index, job, debt });
       } else {
         inProgressJobs++;
       }
@@ -138,6 +159,16 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     });
 
     urgentJobs.sort((a, b) => a.daysDiff - b.daysDiff);
+    debtJobs.sort((a, b) => {
+      if (b.debt.remainingDebt !== a.debt.remainingDebt) {
+        return b.debt.remainingDebt - a.debt.remainingDebt;
+      }
+      const da =
+        parseDateToLocal(a.job.ngay_kt || a.job.ngay_nhan)?.getTime() ?? 0;
+      const db =
+        parseDateToLocal(b.job.ngay_kt || b.job.ngay_nhan)?.getTime() ?? 0;
+      return da - db;
+    });
 
     const staffChartData = Array.from(staffMap.values())
       .sort((a, b) => b.revenue - a.revenue)
@@ -154,11 +185,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       jobsRevenue,
       suspensionsRevenue,
       totalRevenue,
+      actualCollectedRevenue: Math.max(0, totalRevenue - totalOutstandingDebt),
       completedJobs,
       inProgressJobs,
       overdueCount,
       soonCount,
       urgentJobs,
+      debtJobs,
+      totalOutstandingDebt,
+      totalDebtCollected,
       staffChartData,
       profileTypes,
       suspensionStatuses,
@@ -223,8 +258,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         </div>
       )}
 
-      {/* 4 KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      {/* 5 KPI Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-4">
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-5 flex flex-col justify-between">
           <div className="text-xs font-medium text-[#64748B]">
             Tổng doanh thu kết hợp
@@ -236,11 +271,66 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <span className="text-xs font-medium text-[#64748B]">VNĐ</span>
           </div>
           <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B] truncate">
-            <span className="tabular-nums">Công việc: {formatFee(stats.jobsRevenue)}</span>
+            <span className="tabular-nums">
+              Thực thu:{' '}
+              <strong className="text-[#16A34A] font-medium">
+                {formatFee(stats.actualCollectedRevenue)}
+              </strong>
+            </span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">Tạm ngưng: {formatFee(stats.suspensionsRevenue)}</span>
           </div>
         </div>
+
+        <button
+          type="button"
+          onClick={onNavigateDebtJobs}
+          className={`text-left rounded-xl p-5 flex flex-col justify-between transition-colors border ${
+            stats.debtJobs.length > 0
+              ? 'bg-[#FFF1F2]/60 border-[#FECDD3] hover:border-[#FDA4AF]'
+              : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-[#64748B]">
+            <span className={stats.debtJobs.length > 0 ? 'text-[#BE123C] font-semibold' : ''}>
+              Công nợ tồn đọng
+            </span>
+            <ArrowRight
+              className={`w-3.5 h-3.5 ${
+                stats.debtJobs.length > 0 ? 'text-[#BE123C]' : 'text-[#94A3B8]'
+              }`}
+            />
+          </div>
+          <div className="mt-2 flex items-baseline gap-1.5">
+            <span
+              className={`text-2xl font-bold tracking-tight font-mono tabular-nums ${
+                stats.totalOutstandingDebt > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
+              }`}
+            >
+              {formatFee(stats.totalOutstandingDebt)}
+            </span>
+            <span className="text-xs font-medium text-[#64748B]">VNĐ</span>
+          </div>
+          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B] truncate">
+            <span
+              className={`tabular-nums font-medium ${
+                stats.debtJobs.length > 0 ? 'text-[#BE123C]' : 'text-[#16A34A]'
+              }`}
+            >
+              {stats.debtJobs.length > 0
+                ? `${stats.debtJobs.length} món nợ chưa thu đủ`
+                : 'Không có nợ tồn đọng'}
+            </span>
+            {stats.totalDebtCollected > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums text-[#16A34A]">
+                  Đã thu: {formatFee(stats.totalDebtCollected)}
+                </span>
+              </>
+            )}
+          </div>
+        </button>
 
         <button
           type="button"
@@ -257,12 +347,20 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
             <span className="text-xs text-[#64748B]">hồ sơ</span>
           </div>
-          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B]">
+          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B] truncate">
             <span className="tabular-nums">Đang xử lý: {stats.inProgressJobs}</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums text-[#16A34A] font-medium">
-              Hoàn thành: {stats.completedJobs}
+              Xong: {stats.completedJobs}
             </span>
+            {stats.debtJobs.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="tabular-nums text-[#BE123C] font-medium">
+                  Nợ: {stats.debtJobs.length}
+                </span>
+              </>
+            )}
           </div>
         </button>
 
@@ -281,12 +379,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </span>
             <span className="text-xs text-[#64748B]">doanh nghiệp</span>
           </div>
-          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B]">
+          <div className="mt-3 pt-3 border-t border-[#F1F5F9] flex items-center gap-2 text-xs text-[#64748B] truncate">
             <span className="tabular-nums">
               Phí: {formatFee(stats.suspensionsRevenue)} VNĐ
             </span>
-            <span aria-hidden="true">·</span>
-            <span className="tabular-nums">{stats.suspensionStatuses.length} nhóm trạng thái</span>
           </div>
         </button>
 
@@ -329,10 +425,191 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 stats.soonCount > 0 ? 'text-[#D97706]' : 'text-[#64748B]'
               }`}
             >
-              Sắp đến hạn: {stats.soonCount}
+              Sắp hạn: {stats.soonCount}
             </span>
           </div>
         </button>
+      </div>
+
+      {/* Actionable Outstanding Debt Tracking Panel */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div
+              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                stats.debtJobs.length > 0
+                  ? 'bg-[#FFF1F2] text-[#BE123C]'
+                  : 'bg-[#F0FDF4] text-[#16A34A]'
+              }`}
+            >
+              <Banknote className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-[#0F172A]">
+                  Theo dõi công nợ tồn đọng
+                </h2>
+                {stats.debtJobs.length > 0 && (
+                  <span className="px-2 py-0.5 text-[11px] font-semibold font-mono tabular-nums text-[#BE123C] bg-[#FFF1F2] border border-[#FECDD3] rounded-md">
+                    {stats.debtJobs.length} món · Còn nợ{' '}
+                    {formatFee(stats.totalOutstandingDebt)} VNĐ
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                Danh sách các hồ sơ đang ở tiến độ &ldquo;Ghi công nợ&rdquo; cho đến khi thu đủ tiền
+              </p>
+            </div>
+          </div>
+
+          {stats.debtJobs.length > 0 && (
+            <button
+              type="button"
+              onClick={onNavigateDebtJobs}
+              className="text-xs font-semibold text-[#BE123C] hover:text-[#9F1239] inline-flex items-center gap-1 whitespace-nowrap"
+            >
+              Xem trong Công việc & Khách hàng
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        {stats.debtJobs.length === 0 ? (
+          <div className="px-6 py-7 flex flex-col sm:flex-row items-center justify-center gap-3 text-center sm:text-left">
+            <CheckCircle2 className="w-7 h-7 text-[#16A34A] shrink-0" />
+            <div>
+              <p className="text-sm font-medium text-[#0F172A]">
+                Hiện không có công nợ tồn đọng nào
+              </p>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                Khi bạn chuyển tiến độ một hồ sơ sang &ldquo;Ghi công nợ&rdquo;, món nợ sẽ tự động hiển thị tại đây để theo dõi và thu tiền.
+              </p>
+            </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse">
+              <thead>
+                <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[12px] font-semibold text-[#475569]">
+                  <th className="py-3 px-4 whitespace-nowrap">MST</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Tên Công Ty / Loại HS</th>
+                  <th className="py-3 px-4 whitespace-nowrap">Khách Hàng / SĐT</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Tổng Phí</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Đã Thu</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Còn Nợ</th>
+                  <th className="py-3 px-4 min-w-[180px]">Ghi Chú Nợ / Hẹn Trả</th>
+                  <th className="py-3 px-4 text-right whitespace-nowrap">Thao Tác</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E2E8F0] text-[13px]">
+                {stats.debtJobs.map(({ index, job, debt }) => (
+                  <tr
+                    key={`${job.docId || job.mst}-${index}`}
+                    className="hover:bg-[#FFF1F2]/40 transition-colors"
+                  >
+                    <td className="py-3 px-4 font-mono tabular-nums font-medium text-[#1D4ED8] whitespace-nowrap">
+                      {job.mst}
+                    </td>
+                    <td className="py-3 px-4 max-w-[260px]">
+                      <div
+                        className="font-medium text-[#0F172A] truncate"
+                        title={job.ten_cty}
+                      >
+                        {job.ten_cty}
+                      </div>
+                      <div className="text-[11px] text-[#64748B] truncate">
+                        {[
+                          job.loai_hs,
+                          job.nhan_vien ? `NV: ${job.nhan_vien}` : '',
+                          job.ngay_kt ? `Trả KQ: ${formatDateDisplay(job.ngay_kt)}` : '',
+                        ]
+                          .filter(Boolean)
+                          .join(' · ') || '—'}
+                      </div>
+                    </td>
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="text-[#0F172A]">{job.ten_khach || '—'}</div>
+                      {job.fone && (
+                        <div className="text-[11px] font-mono tabular-nums text-[#64748B]">
+                          {job.fone}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums text-[#334155] whitespace-nowrap">
+                      {formatFee(debt.totalFee)}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="font-mono tabular-nums font-medium text-[#16A34A]">
+                        {formatFee(debt.paidAmount)}
+                      </div>
+                      {debt.paidAmount > 0 && debt.totalFee > 0 && (
+                        <div className="mt-1 w-20 ml-auto h-1.5 bg-[#E2E8F0] rounded-full overflow-hidden">
+                          <div
+                            className="h-full bg-[#16A34A] rounded-full"
+                            style={{ width: `${debt.paidPct}%` }}
+                          />
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right font-mono tabular-nums font-bold text-[#DC2626] whitespace-nowrap">
+                      {formatFee(debt.remainingDebt)}
+                    </td>
+                    <td className="py-3 px-4 text-xs text-[#475569] max-w-[240px]">
+                      <div className="line-clamp-2" title={job.ghi_chu_no || job.ghi_chu}>
+                        {job.ghi_chu_no || job.ghi_chu || '—'}
+                      </div>
+                      {job.ngay_thu && (
+                        <div className="text-[11px] text-[#64748B] mt-0.5 font-mono tabular-nums">
+                          Thu gần nhất: {formatDateDisplay(job.ngay_thu)}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-3 px-4 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenDebtPayment(index)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-md transition-colors"
+                        >
+                          <Banknote className="w-3.5 h-3.5 shrink-0" />
+                          <span>Thu tiền</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onEditJob(index)}
+                          className="px-2.5 py-1.5 text-xs font-medium text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md transition-colors"
+                        >
+                          Chi tiết
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+              <tfoot className="bg-[#FFF1F2]/60 border-t border-[#FECDD3]">
+                <tr className="text-xs font-semibold text-[#0F172A]">
+                  <td colSpan={3} className="py-3 px-4 text-right">
+                    TỔNG CÔNG NỢ TỒN ĐỌNG ({stats.debtJobs.length} hồ sơ):
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-[#334155]">
+                    {formatFee(
+                      stats.debtJobs.reduce((sum, item) => sum + item.debt.totalFee, 0)
+                    )}
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-[#16A34A]">
+                    {formatFee(stats.totalDebtCollected)}
+                  </td>
+                  <td className="py-3 px-4 text-right font-mono tabular-nums text-sm font-bold text-[#DC2626]">
+                    {formatFee(stats.totalOutstandingDebt)}
+                  </td>
+                  <td colSpan={2} className="py-3 px-4 text-[#64748B]">
+                    VNĐ
+                  </td>
+                </tr>
+              </tfoot>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* Charts & Breakdown Row */}

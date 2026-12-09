@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Building2, Cloud, Link as LinkIcon, Save, X } from 'lucide-react';
+import { Banknote, Building2, Cloud, Link as LinkIcon, Save, X } from 'lucide-react';
 import {
   CompanyDirectoryEntry,
   JOB_PROGRESS_OPTIONS,
@@ -53,6 +53,9 @@ export const JobModal: React.FC<JobModalProps> = ({
   const [ngayNhan, setNgayNhan] = useState('');
   const [ngayKt, setNgayKt] = useState('');
   const [tienDo, setTienDo] = useState<JobProgress>('Đang xử lý');
+  const [daThuStr, setDaThuStr] = useState('');
+  const [ngayThu, setNgayThu] = useState('');
+  const [ghiChuNo, setGhiChuNo] = useState('');
   const [noiDung, setNoiDung] = useState('');
   const [linkHs, setLinkHs] = useState('');
   const [ghiChu, setGhiChu] = useState('');
@@ -75,6 +78,9 @@ export const JobModal: React.FC<JobModalProps> = ({
       setNgayNhan(toIsoDateString(editingJob.ngay_nhan) || editingJob.ngay_nhan || '');
       setNgayKt(toIsoDateString(editingJob.ngay_kt) || editingJob.ngay_kt || '');
       setTienDo(getEffectiveProgress(editingJob));
+      setDaThuStr(parseFee(editingJob.da_thu) > 0 ? formatFee(editingJob.da_thu) : '');
+      setNgayThu(toIsoDateString(editingJob.ngay_thu) || editingJob.ngay_thu || '');
+      setGhiChuNo(editingJob.ghi_chu_no || '');
       setNoiDung(editingJob.noi_dung || '');
       setLinkHs(editingJob.link_hs || '');
       setGhiChu(editingJob.ghi_chu || '');
@@ -94,6 +100,9 @@ export const JobModal: React.FC<JobModalProps> = ({
       setNgayNhan(isoToday);
       setNgayKt('');
       setTienDo('Đang xử lý');
+      setDaThuStr('');
+      setNgayThu('');
+      setGhiChuNo('');
       setNoiDung('');
       setLinkHs('');
       setGhiChu('');
@@ -175,6 +184,9 @@ export const JobModal: React.FC<JobModalProps> = ({
       link_hs: cleanLink,
       ghi_chu: ghiChu.trim(),
       tien_do: tienDo,
+      da_thu: parseFee(daThuStr),
+      ngay_thu: ngayThu,
+      ghi_chu_no: ghiChuNo.trim(),
     });
   };
 
@@ -440,6 +452,66 @@ export const JobModal: React.FC<JobModalProps> = ({
                   className="w-full px-3 py-2 text-[13px] font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
                 />
               </div>
+
+              {(tienDo === 'Ghi công nợ' || parseFee(daThuStr) > 0 || ghiChuNo.trim()) && (
+                <div className="md:col-span-12 p-4 bg-[#FFF1F2]/70 border border-[#FECDD3] rounded-lg space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#BE123C]">
+                      <Banknote className="w-4 h-4 shrink-0" />
+                      <span>Thông tin theo dõi công nợ & thu tiền</span>
+                    </div>
+                    <div className="text-xs font-medium text-[#475569]">
+                      Còn nợ:{' '}
+                      <strong className="font-mono tabular-nums text-[#DC2626]">
+                        {formatFee(Math.max(0, parseFee(phiStr) - parseFee(daThuStr)))} VNĐ
+                      </strong>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+                    <div className="md:col-span-4">
+                      <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                        Số tiền đã thu trước (VNĐ)
+                      </label>
+                      <div className="relative">
+                        <input
+                          type="text"
+                          value={daThuStr}
+                          onChange={(e) => setDaThuStr(formatFeeInput(e.target.value))}
+                          placeholder="0"
+                          className="w-full pl-3 pr-11 py-1.5 text-xs text-right font-mono tabular-nums bg-white border border-[#FECDD3] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#BE123C] focus:ring-2 focus:ring-[#BE123C]/15"
+                        />
+                        <span className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[11px] text-[#64748B] pointer-events-none">
+                          VNĐ
+                        </span>
+                      </div>
+                    </div>
+                    <div className="md:col-span-3">
+                      <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                        Ngày thu gần nhất
+                      </label>
+                      <input
+                        type="date"
+                        value={ngayThu}
+                        onChange={(e) => setNgayThu(e.target.value)}
+                        className="w-full px-2.5 py-1.5 text-xs font-mono bg-white border border-[#FECDD3] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#BE123C] focus:ring-2 focus:ring-[#BE123C]/15"
+                      />
+                    </div>
+                    <div className="md:col-span-5">
+                      <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                        Ghi chú công nợ / Lịch hẹn trả
+                      </label>
+                      <input
+                        type="text"
+                        value={ghiChuNo}
+                        onChange={(e) => setGhiChuNo(e.target.value)}
+                        placeholder="VD: Hẹn cuối tháng chuyển khoản..."
+                        maxLength={500}
+                        className="w-full px-3 py-1.5 text-xs bg-white border border-[#FECDD3] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#BE123C] focus:ring-2 focus:ring-[#BE123C]/15"
+                      />
+                    </div>
+                  </div>
+                </div>
+              )}
 
               <div className="md:col-span-12">
                 <label className="block text-xs font-medium text-[#334155] mb-1.5">

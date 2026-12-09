@@ -4,6 +4,7 @@ import {
   formatDateDisplay,
   getDeadlineInfo,
   getEffectiveProgress,
+  getJobDebtInfo,
   getTodayStamp,
   parseFee,
 } from './formatters';
@@ -35,24 +36,35 @@ export function exportJsonBackup<T>(data: T[], prefix: string): void {
 
 export function exportJobsToExcel(jobs: JobRecord[]): void {
   const totalFee = jobs.reduce((sum, item) => sum + parseFee(item.phi), 0);
+  const totalRemainingDebt = jobs.reduce(
+    (sum, item) => sum + getJobDebtInfo(item).remainingDebt,
+    0
+  );
 
-  const rows: Array<Record<string, string | number>> = jobs.map((row, idx) => ({
-    STT: idx + 1,
-    'Mã Số Thuế': row.mst || '',
-    'Tên Công Ty': row.ten_cty || '',
-    'Khách Hàng': row.ten_khach || '',
-    'Số Điện Thoại': row.fone || '',
-    'Nhân Viên': row.nhan_vien || '',
-    'Loại Hồ Sơ': row.loai_hs || '',
-    'Tiến Độ': getEffectiveProgress(row),
-    'Cảnh Báo Hạn': getDeadlineInfo(row).label,
-    'Ngày Nhận': formatDateDisplay(row.ngay_nhan),
-    'Ngày Trả KQ': formatDateDisplay(row.ngay_kt),
-    'Nội Dung Công Việc': row.noi_dung || '',
-    'Số Tiền Phí (VNĐ)': parseFee(row.phi),
-    'Ghi Chú': row.ghi_chu || '',
-    'Link Hồ Sơ': row.link_hs || '',
-  }));
+  const rows: Array<Record<string, string | number>> = jobs.map((row, idx) => {
+    const debt = getJobDebtInfo(row);
+    return {
+      STT: idx + 1,
+      'Mã Số Thuế': row.mst || '',
+      'Tên Công Ty': row.ten_cty || '',
+      'Khách Hàng': row.ten_khach || '',
+      'Số Điện Thoại': row.fone || '',
+      'Nhân Viên': row.nhan_vien || '',
+      'Loại Hồ Sơ': row.loai_hs || '',
+      'Tiến Độ': getEffectiveProgress(row),
+      'Cảnh Báo Hạn': getDeadlineInfo(row).label,
+      'Ngày Nhận': formatDateDisplay(row.ngay_nhan),
+      'Ngày Trả KQ': formatDateDisplay(row.ngay_kt),
+      'Nội Dung Công Việc': row.noi_dung || '',
+      'Số Tiền Phí (VNĐ)': parseFee(row.phi),
+      'Đã Thu (VNĐ)': debt.paidAmount,
+      'Còn Nợ (VNĐ)': debt.remainingDebt,
+      'Ngày Thu': formatDateDisplay(row.ngay_thu),
+      'Ghi Chú Công Nợ': row.ghi_chu_no || '',
+      'Ghi Chú': row.ghi_chu || '',
+      'Link Hồ Sơ': row.link_hs || '',
+    };
+  });
 
   rows.push({
     STT: '',
@@ -68,6 +80,10 @@ export function exportJobsToExcel(jobs: JobRecord[]): void {
     'Ngày Trả KQ': '',
     'Nội Dung Công Việc': '',
     'Số Tiền Phí (VNĐ)': totalFee,
+    'Đã Thu (VNĐ)': '',
+    'Còn Nợ (VNĐ)': totalRemainingDebt,
+    'Ngày Thu': '',
+    'Ghi Chú Công Nợ': '',
     'Ghi Chú': '',
     'Link Hồ Sơ': '',
   });
@@ -87,6 +103,10 @@ export function exportJobsToExcel(jobs: JobRecord[]): void {
     { wch: 13 },
     { wch: 36 },
     { wch: 18 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 13 },
+    { wch: 24 },
     { wch: 24 },
     { wch: 28 },
   ];
@@ -111,12 +131,17 @@ export function exportJobsToCsv(jobs: JobRecord[]): void {
     'Ngày Trả KQ',
     'Nội Dung Công Việc',
     'Số Tiền Phí (VNĐ)',
+    'Đã Thu (VNĐ)',
+    'Còn Nợ (VNĐ)',
+    'Ngày Thu',
+    'Ghi Chú Công Nợ',
     'Ghi Chú',
     'Link Hồ Sơ',
   ];
 
   const lines = [headers.map(escapeCsvCell).join(',')];
   jobs.forEach((row, idx) => {
+    const debt = getJobDebtInfo(row);
     lines.push(
       [
         idx + 1,
@@ -132,6 +157,10 @@ export function exportJobsToCsv(jobs: JobRecord[]): void {
         formatDateDisplay(row.ngay_kt),
         row.noi_dung || '',
         parseFee(row.phi),
+        debt.paidAmount,
+        debt.remainingDebt,
+        formatDateDisplay(row.ngay_thu),
+        row.ghi_chu_no || '',
         row.ghi_chu || '',
         row.link_hs || '',
       ]

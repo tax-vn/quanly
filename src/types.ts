@@ -4,14 +4,24 @@ export type JobProgress =
   | 'Chưa bắt đầu'
   | 'Đang xử lý'
   | 'Hoàn thành'
-  | 'Đã trả KQ';
+  | 'Đã trả KQ'
+  | 'Ghi công nợ';
 
 export const JOB_PROGRESS_OPTIONS: JobProgress[] = [
   'Chưa bắt đầu',
   'Đang xử lý',
   'Hoàn thành',
   'Đã trả KQ',
+  'Ghi công nợ',
 ];
+
+export interface JobDebtInfo {
+  isDebt: boolean;
+  totalFee: number;
+  paidAmount: number;
+  remainingDebt: number;
+  paidPct: number;
+}
 
 export interface JobRecord {
   docId?: string;
@@ -28,6 +38,9 @@ export interface JobRecord {
   link_hs?: string;
   ghi_chu?: string;
   tien_do?: JobProgress;
+  da_thu?: number;
+  ngay_thu?: string;
+  ghi_chu_no?: string;
   updatedByEmail?: string;
   updatedByName?: string;
   updatedAtMs?: number;

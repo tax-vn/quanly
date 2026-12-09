@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  Banknote,
   Clock,
   Download,
   ExternalLink,
@@ -23,6 +24,7 @@ import {
   formatFee,
   getDeadlineInfo,
   getEffectiveProgress,
+  getJobDebtInfo,
   isSafeHttpUrl,
   parseDateToLocal,
   parseFee,
@@ -42,11 +44,13 @@ interface JobsViewProps {
   jobs: JobRecord[];
   isLoading: boolean;
   initialDeadlineFilter?: DeadlineFilterValue;
+  initialProgressFilter?: string;
   onConsumeInitialFilter?: () => void;
   onAdd: () => void;
   onEdit: (originalIndex: number) => void;
   onDelete: (originalIndex: number) => void;
   onInlineProgressChange: (originalIndex: number, nextProgress: JobProgress) => void;
+  onOpenDebtPayment: (originalIndex: number) => void;
   onImportFile: (file: File) => void;
   onExportNotify: (label: string) => void;
 }
@@ -55,11 +59,13 @@ export const JobsView: React.FC<JobsViewProps> = ({
   jobs,
   isLoading,
   initialDeadlineFilter,
+  initialProgressFilter,
   onConsumeInitialFilter,
   onAdd,
   onEdit,
   onDelete,
   onInlineProgressChange,
+  onOpenDebtPayment,
   onImportFile,
   onExportNotify,
 }) => {
@@ -81,12 +87,21 @@ export const JobsView: React.FC<JobsViewProps> = ({
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
+    let consumed = false;
     if (initialDeadlineFilter && initialDeadlineFilter !== 'all') {
       setDeadlineFilter(initialDeadlineFilter);
       setShowFilters(true);
+      consumed = true;
+    }
+    if (initialProgressFilter && initialProgressFilter !== 'all') {
+      setProgressFilter(initialProgressFilter);
+      setShowFilters(true);
+      consumed = true;
+    }
+    if (consumed) {
       onConsumeInitialFilter?.();
     }
-  }, [initialDeadlineFilter, onConsumeInitialFilter]);
+  }, [initialDeadlineFilter, initialProgressFilter, onConsumeInitialFilter]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -147,6 +162,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
         originalIndex,
         progress: getEffectiveProgress(row),
         deadline: getDeadlineInfo(row),
+        debt: getJobDebtInfo(row),
       }))
       .filter(({ row, progress, deadline }) => {
         if (staffFilter !== 'all' && (row.nhan_vien?.trim() || '') !== staffFilter) {
@@ -193,6 +209,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
             row.noi_dung,
             formatFee(row.phi),
             row.ghi_chu,
+            row.ghi_chu_no,
             row.link_hs,
           ].join(' ');
           if (!removeVietnameseTones(combined.toLowerCase()).includes(query)) {
@@ -241,6 +258,24 @@ export const JobsView: React.FC<JobsViewProps> = ({
     [filteredItems]
   );
 
+  const filteredRemainingDebt = useMemo(
+    () => filteredItems.reduce((sum, item) => sum + item.debt.remainingDebt, 0),
+    [filteredItems]
+  );
+
+  const allDebtSummary = useMemo(() => {
+    let count = 0;
+    let remaining = 0;
+    jobs.forEach((j) => {
+      const d = getJobDebtInfo(j);
+      if (d.isDebt) {
+        count += 1;
+        remaining += d.remainingDebt;
+      }
+    });
+    return { count, remaining };
+  }, [jobs]);
+
   const toggleSort = (field: SortField) => {
     if (sortField === field) {
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
@@ -266,6 +301,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
       case 'Hoàn thành':
       case 'Đã trả KQ':
         return 'text-[#16A34A] border-[#BBF7D0] bg-[#F0FDF4]';
+      case 'Ghi công nợ':
+        return 'text-[#BE123C] border-[#FECDD3] bg-[#FFF1F2]';
       case 'Đang xử lý':
         return 'text-[#1D4ED8] border-[#BFDBFE] bg-[#EFF6FF]';
       default:
@@ -309,6 +346,30 @@ export const JobsView: React.FC<JobsViewProps> = ({
 
         {/* Action buttons */}
         <div className="flex flex-wrap items-center gap-2">
+          {allDebtSummary.count > 0 && (
+            <button
+              type="button"
+              onClick={() =>
+                setProgressFilter((cur) =>
+                  cur === 'Ghi công nợ' ? 'all' : 'Ghi công nợ'
+                )
+              }
+              className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
+                progressFilter === 'Ghi công nợ'
+                  ? 'bg-[#BE123C] text-white border-[#BE123C]'
+                  : 'bg-[#FFF1F2] text-[#BE123C] border-[#FECDD3] hover:bg-[#FFE4E6]'
+              }`}
+            >
+              <Banknote className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                Công nợ: {allDebtSummary.count} ·{' '}
+                <span className="font-mono tabular-nums">
+                  {formatFee(allDebtSummary.remaining)} đ
+                </span>
+              </span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setShowFilters((v) => !v)}
@@ -657,10 +718,14 @@ export const JobsView: React.FC<JobsViewProps> = ({
                 </td>
               </tr>
             ) : (
-              filteredItems.map(({ row, originalIndex, progress, deadline }, idx) => (
+              filteredItems.map(({ row, originalIndex, progress, deadline, debt }, idx) => (
                 <tr
                   key={`${row.mst}-${originalIndex}`}
-                  className="hover:bg-[#F8FAFC] transition-colors align-middle"
+                  className={`transition-colors align-middle ${
+                    debt.isDebt
+                      ? 'bg-[#FFF1F2]/35 hover:bg-[#FFF1F2]/70'
+                      : 'hover:bg-[#F8FAFC]'
+                  }`}
                 >
                   <td className="py-3 px-3 text-center font-mono tabular-nums text-xs text-[#64748B]">
                     {idx + 1}
@@ -733,11 +798,30 @@ export const JobsView: React.FC<JobsViewProps> = ({
                   <td className="py-3 px-3 text-[#334155] min-w-[220px] max-w-[320px] leading-snug">
                     {row.noi_dung || '—'}
                   </td>
-                  <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A] whitespace-nowrap">
-                    {formatFee(row.phi)}
+                  <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
+                    <div className="font-semibold text-[#0F172A]">
+                      {formatFee(row.phi)}
+                    </div>
+                    {debt.isDebt && (
+                      <div className="mt-0.5 space-y-0.5 text-[11px]">
+                        <div className="font-semibold text-[#DC2626]">
+                          Nợ: {formatFee(debt.remainingDebt)}
+                        </div>
+                        {debt.paidAmount > 0 && (
+                          <div className="text-[#16A34A]">
+                            Đã thu: {formatFee(debt.paidAmount)}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-3 text-xs text-[#64748B] min-w-[160px] max-w-[240px] leading-snug">
-                    {row.ghi_chu || '—'}
+                    <div>{row.ghi_chu || (row.ghi_chu_no ? '' : '—')}</div>
+                    {row.ghi_chu_no && (
+                      <div className="mt-0.5 text-[11px] font-medium text-[#BE123C]">
+                        Nợ: {row.ghi_chu_no}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 px-3 whitespace-nowrap">
                     {isSafeHttpUrl(row.link_hs) ? (
@@ -757,6 +841,18 @@ export const JobsView: React.FC<JobsViewProps> = ({
                   </td>
                   <td className="py-3 px-3 text-center whitespace-nowrap">
                     <div className="inline-flex items-center gap-1">
+                      {debt.isDebt && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenDebtPayment(originalIndex)}
+                          title="Thu tiền / Cập nhật công nợ"
+                          aria-label={`Thu tiền công nợ ${row.ten_cty}`}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] hover:bg-[#DCFCE7] rounded-md transition-colors"
+                        >
+                          <Banknote className="w-3.5 h-3.5 shrink-0" />
+                          <span>Thu tiền</span>
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onEdit(originalIndex)}
@@ -795,6 +891,14 @@ export const JobsView: React.FC<JobsViewProps> = ({
                   hồ sơ đang hiển thị
                   {filteredItems.length !== jobs.length && (
                     <span> (trên tổng {jobs.length} hồ sơ)</span>
+                  )}
+                  {filteredRemainingDebt > 0 && (
+                    <span className="ml-3 text-[#BE123C] font-semibold">
+                      · Còn nợ tồn đọng:{' '}
+                      <span className="font-mono tabular-nums">
+                        {formatFee(filteredRemainingDebt)} VNĐ
+                      </span>
+                    </span>
                   )}
                 </td>
                 <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[15px] font-bold text-[#1D4ED8] whitespace-nowrap">

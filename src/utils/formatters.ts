@@ -1,4 +1,4 @@
-import { DeadlineInfo, JobProgress, JobRecord } from '../types';
+import { DeadlineInfo, JobDebtInfo, JobProgress, JobRecord } from '../types';
 
 export function removeVietnameseTones(str: unknown): string {
   if (str === null || str === undefined) return '';
@@ -84,16 +84,39 @@ export function getEffectiveProgress(job: JobRecord): JobProgress {
     job.tien_do === 'Chưa bắt đầu' ||
     job.tien_do === 'Đang xử lý' ||
     job.tien_do === 'Hoàn thành' ||
-    job.tien_do === 'Đã trả KQ'
+    job.tien_do === 'Đã trả KQ' ||
+    job.tien_do === 'Ghi công nợ'
   ) {
     return job.tien_do;
   }
   return 'Đang xử lý';
 }
 
+export function getJobDebtInfo(job: JobRecord): JobDebtInfo {
+  const isDebt = getEffectiveProgress(job) === 'Ghi công nợ';
+  const totalFee = Math.max(0, parseFee(job.phi));
+  const rawPaid = Math.max(0, parseFee(job.da_thu));
+  const paidAmount = totalFee > 0 ? Math.min(totalFee, rawPaid) : rawPaid;
+  const remainingDebt = isDebt ? Math.max(0, totalFee - paidAmount) : 0;
+  const paidPct =
+    totalFee > 0 ? Math.min(100, Math.round((paidAmount / totalFee) * 100)) : 0;
+
+  return {
+    isDebt,
+    totalFee,
+    paidAmount,
+    remainingDebt,
+    paidPct,
+  };
+}
+
 export function getDeadlineInfo(job: JobRecord): DeadlineInfo {
   const progress = getEffectiveProgress(job);
-  if (progress === 'Hoàn thành' || progress === 'Đã trả KQ') {
+  if (
+    progress === 'Hoàn thành' ||
+    progress === 'Đã trả KQ' ||
+    progress === 'Ghi công nợ'
+  ) {
     return {
       level: 'done',
       label: progress,
@@ -156,6 +179,13 @@ export function isSafeHttpUrl(url?: string): boolean {
 export function getTodayStamp(): string {
   const d = new Date();
   return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(
+    d.getDate()
+  ).padStart(2, '0')}`;
+}
+
+export function getTodayIsoDate(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
     d.getDate()
   ).padStart(2, '0')}`;
 }

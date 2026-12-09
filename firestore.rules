@@ -93,6 +93,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
           'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'ghi_chu', 'tien_do',
+          'da_thu', 'ngay_thu', 'ghi_chu_no',
           'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
           'createdAt', 'updatedAt'
         ]) &&
@@ -108,7 +109,10 @@ service cloud.firestore {
         data.noi_dung is string && data.noi_dung.size() <= 2000 &&
         data.link_hs is string && data.link_hs.size() <= 1000 &&
         data.ghi_chu is string && data.ghi_chu.size() <= 1000 &&
-        data.tien_do in ['Chưa bắt đầu', 'Đang xử lý', 'Hoàn thành', 'Đã trả KQ'] &&
+        data.tien_do in ['Chưa bắt đầu', 'Đang xử lý', 'Hoàn thành', 'Đã trả KQ', 'Ghi công nợ'] &&
+        (!('da_thu' in data) || (data.da_thu is number && data.da_thu >= 0 && data.da_thu <= 1000000000000)) &&
+        (!('ngay_thu' in data) || (data.ngay_thu is string && data.ngay_thu.size() <= 32)) &&
+        (!('ghi_chu_no' in data) || (data.ghi_chu_no is string && data.ghi_chu_no.size() <= 500)) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
@@ -325,10 +329,16 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'tien_do', 'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ]) ||
-          // Action 2: Full job details edit by verified office member
+          // Action 2: Debt payment collection / settlement update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'da_thu', 'ngay_thu', 'ghi_chu_no', 'tien_do',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ]) ||
+          // Action 3: Full job details edit by verified office member
           incoming().diff(existing()).affectedKeys().hasOnly([
             'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
             'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'ghi_chu', 'tien_do',
+            'da_thu', 'ngay_thu', 'ghi_chu_no',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ])
         );

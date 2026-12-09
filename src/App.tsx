@@ -53,6 +53,7 @@ import {
   importJobsToFirestore,
   importSuspensionsToFirestore,
   logSentEmailAudit,
+  recordJobPaymentDoc,
   removeAllowedMemberDoc,
   saveEmailArchiveDoc,
   saveSmtpDevSettingsDoc,
@@ -65,7 +66,7 @@ import {
   updateSuspensionDoc,
   upsertVirtualMailboxDoc,
 } from './utils/firestoreService';
-import { getDeadlineInfo } from './utils/formatters';
+import { formatFee, getDeadlineInfo } from './utils/formatters';
 import { formatBytes } from './utils/smtpDevApi';
 import { computeFirebaseStorageStats } from './utils/storageStats';
 import { Sidebar } from './components/Sidebar';
@@ -77,6 +78,7 @@ import { GoogleDriveView } from './components/GoogleDriveView';
 import { AuditLogsView } from './components/AuditLogsView';
 import { MembersView } from './components/MembersView';
 import { JobModal } from './components/JobModal';
+import { DebtPaymentModal } from './components/DebtPaymentModal';
 import { SuspensionModal } from './components/SuspensionModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ToastContainer } from './components/ToastContainer';
@@ -119,10 +121,13 @@ export default function App() {
 
   const [pendingJobDeadlineFilter, setPendingJobDeadlineFilter] =
     useState<DeadlineFilterValue>('all');
+  const [pendingJobProgressFilter, setPendingJobProgressFilter] =
+    useState<string>('all');
 
   // Modals
   const [jobModalOpen, setJobModalOpen] = useState(false);
   const [editingJobIndex, setEditingJobIndex] = useState<number | null>(null);
+  const [debtPaymentJobIndex, setDebtPaymentJobIndex] = useState<number | null>(null);
 
   const [suspensionModalOpen, setSuspensionModalOpen] = useState(false);
   const [editingSuspensionIndex, setEditingSuspensionIndex] = useState<number | null>(
@@ -277,6 +282,9 @@ export default function App() {
             link_hs: data.link_hs || '',
             ghi_chu: data.ghi_chu || '',
             tien_do: data.tien_do || 'Đang xử lý',
+            da_thu: typeof data.da_thu === 'number' ? data.da_thu : 0,
+            ngay_thu: data.ngay_thu || '',
+            ghi_chu_no: data.ghi_chu_no || '',
             updatedByEmail: data.updatedByEmail || '',
             updatedByName: data.updatedByName || '',
             updatedAtMs: tsToMs(data.updatedAt),
@@ -706,9 +714,49 @@ export default function App() {
     if (!target?.docId) return;
     try {
       await updateJobProgressDoc(user, target, nextProgress);
-      pushToast('Đã cập nhật tiến độ', 'success', `${target.ten_cty} → ${nextProgress}`);
+      pushToast(
+        nextProgress === 'Ghi công nợ'
+          ? 'Đã chuyển sang Ghi công nợ'
+          : 'Đã cập nhật tiến độ',
+        nextProgress === 'Ghi công nợ' ? 'warning' : 'success',
+        nextProgress === 'Ghi công nợ'
+          ? `${target.ten_cty} · Đã hiển thị trên mục Công nợ tồn đọng ở Tổng quan.`
+          : `${target.ten_cty} → ${nextProgress}`
+      );
     } catch {
       pushToast('Không thể cập nhật tiến độ', 'error');
+    }
+  };
+
+  const handleRecordDebtPayment = async (payload: {
+    da_thu: number;
+    ngay_thu: string;
+    ghi_chu_no: string;
+    nextProgress: JobProgress;
+    addedAmount: number;
+  }) => {
+    if (!user || debtPaymentJobIndex === null) return;
+    const target = jobs[debtPaymentJobIndex];
+    if (!target?.docId) return;
+    await recordJobPaymentDoc(user, target, payload);
+    if (payload.nextProgress !== 'Ghi công nợ') {
+      pushToast(
+        'Đã thu đủ & tất toán công nợ',
+        'success',
+        `${target.ten_cty} → ${payload.nextProgress}`
+      );
+    } else if (payload.addedAmount > 0) {
+      pushToast(
+        `Đã ghi nhận thu ${formatFee(payload.addedAmount)} VNĐ`,
+        'success',
+        `${target.ten_cty} · Tiếp tục theo dõi phần công nợ còn lại.`
+      );
+    } else {
+      pushToast(
+        'Đã cập nhật ghi chú công nợ',
+        'info',
+        target.ten_cty
+      );
     }
   };
 
@@ -1311,6 +1359,12 @@ export default function App() {
               onNavigate={setActiveView}
               onNavigateUrgentJobs={() => {
                 setPendingJobDeadlineFilter('urgent');
+                setPendingJobProgressFilter('all');
+                setActiveView('jobs');
+              }}
+              onNavigateDebtJobs={() => {
+                setPendingJobDeadlineFilter('all');
+                setPendingJobProgressFilter('Ghi công nợ');
                 setActiveView('jobs');
               }}
               onEditJob={(idx) => {
@@ -1318,6 +1372,7 @@ export default function App() {
                 setJobModalOpen(true);
               }}
               onMarkJobDone={(idx) => handleInlineProgressChange(idx, 'Hoàn thành')}
+              onOpenDebtPayment={(idx) => setDebtPaymentJobIndex(idx)}
               onOpenNewJob={() => {
                 setEditingJobIndex(null);
                 setJobModalOpen(true);
@@ -1334,7 +1389,11 @@ export default function App() {
               jobs={jobs}
               isLoading={isLoadingData}
               initialDeadlineFilter={pendingJobDeadlineFilter}
-              onConsumeInitialFilter={() => setPendingJobDeadlineFilter('all')}
+              initialProgressFilter={pendingJobProgressFilter}
+              onConsumeInitialFilter={() => {
+                setPendingJobDeadlineFilter('all');
+                setPendingJobProgressFilter('all');
+              }}
               onAdd={() => {
                 setEditingJobIndex(null);
                 setJobModalOpen(true);
@@ -1345,6 +1404,7 @@ export default function App() {
               }}
               onDelete={handleDeleteJob}
               onInlineProgressChange={handleInlineProgressChange}
+              onOpenDebtPayment={(idx) => setDebtPaymentJobIndex(idx)}
               onImportFile={handleImportJobsFile}
               onExportNotify={(label) => pushToast(label, 'success')}
             />
@@ -1440,6 +1500,13 @@ export default function App() {
           setEditingJobIndex(null);
         }}
         onSave={handleSaveJob}
+      />
+
+      <DebtPaymentModal
+        isOpen={debtPaymentJobIndex !== null}
+        job={debtPaymentJobIndex !== null ? jobs[debtPaymentJobIndex] ?? null : null}
+        onClose={() => setDebtPaymentJobIndex(null)}
+        onSubmitPayment={handleRecordDebtPayment}
       />
 
       <SuspensionModal

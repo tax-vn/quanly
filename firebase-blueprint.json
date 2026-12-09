@@ -108,7 +108,18 @@
         },
         "tien_do": {
           "type": "string",
-          "enum": ["Chưa bắt đầu", "Đang xử lý", "Hoàn thành", "Đã trả KQ"]
+          "enum": ["Chưa bắt đầu", "Đang xử lý", "Hoàn thành", "Đã trả KQ", "Ghi công nợ"]
+        },
+        "da_thu": {
+          "type": "number"
+        },
+        "ngay_thu": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "ghi_chu_no": {
+          "type": "string",
+          "maxLength": 500
         },
         "createdByUid": {
           "type": "string",

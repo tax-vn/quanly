@@ -25,7 +25,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
-import { getEffectiveProgress, parseFee } from './formatters';
+import { formatFee, getEffectiveProgress, parseFee } from './formatters';
 import {
   estimateBytes,
   formatBytes,
@@ -80,6 +80,9 @@ function sanitizeJobCore(entry: JobRecord) {
     link_hs: clampStr(entry.link_hs, 1000),
     ghi_chu: clampStr(entry.ghi_chu, 1000),
     tien_do: getEffectiveProgress(entry),
+    da_thu: clampFee(entry.da_thu),
+    ngay_thu: clampStr(entry.ngay_thu, 32),
+    ghi_chu_no: clampStr(entry.ghi_chu_no, 500),
   };
 }
 
@@ -212,6 +215,64 @@ export async function updateJobProgressDoc(
     mst: job.mst,
     ten_cty: job.ten_cty,
     summary: `Chuyển tiến độ sang "${nextProgress}"`,
+  });
+}
+
+export async function recordJobPaymentDoc(
+  user: User,
+  job: JobRecord,
+  input: {
+    da_thu: number;
+    ngay_thu: string;
+    ghi_chu_no: string;
+    nextProgress: JobProgress;
+    addedAmount: number;
+  }
+): Promise<void> {
+  if (!job.docId) return;
+  const actor = getActorInfo(user);
+  const path = `jobs/${job.docId}`;
+  const cleanPaid = clampFee(input.da_thu);
+  const cleanDate = clampStr(input.ngay_thu, 32);
+  const cleanNote = clampStr(input.ghi_chu_no, 500);
+  const totalFee = clampFee(job.phi);
+  const remaining = Math.max(0, totalFee - cleanPaid);
+
+  try {
+    await updateDoc(doc(db, 'jobs', job.docId), {
+      da_thu: cleanPaid,
+      ngay_thu: cleanDate,
+      ghi_chu_no: cleanNote,
+      tien_do: input.nextProgress,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  let summary = '';
+  if (input.nextProgress !== 'Ghi công nợ') {
+    summary =
+      input.addedAmount > 0
+        ? `Thu đủ công nợ +${formatFee(input.addedAmount)} đ (tổng thu ${formatFee(cleanPaid)} đ) → ${input.nextProgress}`
+        : `Tất toán công nợ (${formatFee(cleanPaid)} đ) → ${input.nextProgress}`;
+  } else if (input.addedAmount > 0) {
+    summary = `Thu một phần công nợ +${formatFee(input.addedAmount)} đ (đã thu ${formatFee(cleanPaid)} đ, còn nợ ${formatFee(remaining)} đ)`;
+  } else {
+    summary = cleanNote
+      ? `Cập nhật ghi chú công nợ: ${cleanNote}`
+      : 'Cập nhật thông tin theo dõi công nợ';
+  }
+
+  await writeAuditLog(user, {
+    action: 'progress',
+    module: 'jobs',
+    mst: job.mst,
+    ten_cty: job.ten_cty,
+    summary,
   });
 }
 
