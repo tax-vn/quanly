@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Briefcase, Copy, Check, LogOut, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { BOOTSTRAP_ADMIN_EMAIL } from '../firebase';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface LoginScreenProps {
   mode: 'unauthenticated' | 'unauthorized';
@@ -72,22 +73,14 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
               </div>
             )}
 
-            <button
-              type="button"
+            <GoogleSignInButton
+              label="Sign in with Google · Đăng nhập Google"
+              loadingLabel="Đang mở cửa sổ Google..."
+              loading={isSigningIn}
               onClick={onGoogleSignIn}
-              disabled={isSigningIn}
-              className="w-full flex items-center justify-center gap-3 px-4 py-3 text-sm font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors disabled:opacity-60"
-            >
-              <svg className="w-4 h-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.48-1.69 4.35-5.27 4.35-3.17 0-5.76-2.62-5.76-5.85s2.59-5.85 5.76-5.85c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.2 14.69 3.3 12.17 3.3 7.1 3.3 3 7.41 3 12.58s4.1 9.28 9.17 9.28c5.29 0 8.8-3.72 8.8-8.95 0-.6-.06-1.06-.14-1.81z"
-                />
-              </svg>
-              <span>
-                {isSigningIn ? 'Đang mở cửa sổ Google...' : 'Đăng nhập bằng tài khoản Google'}
-              </span>
-            </button>
+              fullWidth
+              className="py-3"
+            />
 
             <p className="text-[11px] text-[#64748B] text-center leading-relaxed">
               Không cần ghi nhớ mật khẩu riêng hay mã GitHub Token.

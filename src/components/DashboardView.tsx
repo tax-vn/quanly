@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   Cloud,
+  HardDrive,
   Plus,
 } from 'lucide-react';
 import {
@@ -24,10 +25,13 @@ import {
   getEffectiveProgress,
   parseFee,
 } from '../utils/formatters';
+import { formatBytes } from '../utils/smtpDevApi';
+import { FirebaseStorageSummary } from '../utils/storageStats';
 
 interface DashboardViewProps {
   jobs: JobRecord[];
   suspensions: SuspensionRecord[];
+  storageStats: FirebaseStorageSummary;
   isLoading: boolean;
   onNavigate: (view: ViewKey) => void;
   onNavigateUrgentJobs: () => void;
@@ -40,6 +44,7 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   jobs,
   suspensions,
+  storageStats,
   isLoading,
   onNavigate,
   onNavigateUrgentJobs,
@@ -628,6 +633,148 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             </table>
           </div>
         )}
+      </div>
+
+      {/* Firebase Cloud Storage Usage Statistics */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] flex items-center justify-center shrink-0">
+              <HardDrive className="w-4 h-4" />
+            </div>
+            <div>
+              <h2 className="text-sm font-semibold text-[#0F172A]">
+                Thống kê dung lượng kho lưu Firebase
+              </h2>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                Ước tính dung lượng đang chiếm trên hạn mức miễn phí 1 GB của Firebase Firestore
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('mail')}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <span>Quản lý & Dọn kho thư</span>
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+
+        <div className="p-5 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          {/* Left summary + multi-segment bar */}
+          <div className="lg:col-span-5 space-y-4">
+            <div className="space-y-1">
+              <div className="text-xs font-medium text-[#64748B]">
+                Tổng dung lượng đã sử dụng
+              </div>
+              <div className="flex items-baseline gap-2 flex-wrap">
+                <span className="text-2xl font-bold tracking-tight font-mono tabular-nums text-[#0F172A]">
+                  {formatBytes(storageStats.totalBytes)}
+                </span>
+                <span className="text-xs text-[#64748B] font-mono tabular-nums">
+                  / 1,00 GB ({storageStats.usedPctLabel})
+                </span>
+              </div>
+              <div className="flex items-center gap-2 text-xs text-[#64748B] pt-0.5">
+                <span className="font-mono tabular-nums">
+                  {storageStats.totalDocs} bản ghi
+                </span>
+                <span aria-hidden="true">·</span>
+                <span
+                  className={`font-medium ${
+                    storageStats.status === 'critical'
+                      ? 'text-[#DC2626]'
+                      : storageStats.status === 'warning'
+                        ? 'text-[#D97706]'
+                        : 'text-[#16A34A]'
+                  }`}
+                >
+                  {storageStats.status === 'critical'
+                    ? 'Sắp đầy bộ nhớ, nên dọn kho thư'
+                    : storageStats.status === 'warning'
+                      ? 'Nên dọn bớt thư lưu cũ'
+                      : 'Bộ nhớ còn rất rộng rãi'}
+                </span>
+              </div>
+            </div>
+
+            {/* Quota progress bar */}
+            <div className="space-y-2">
+              <div className="h-3 w-full bg-[#F1F5F9] rounded-full overflow-hidden flex">
+                {storageStats.totalBytes > 0 ? (
+                  storageStats.collections
+                    .filter((c) => c.bytes > 0)
+                    .map((col) => {
+                      const pctOfQuota = (col.bytes / storageStats.quotaBytes) * 100;
+                      // Give visible slice width proportional to share when total usage is small
+                      const displayWidth =
+                        storageStats.usedPct < 2
+                          ? Math.max(0.6, (col.sharePct / 100) * 6)
+                          : Math.max(0.5, pctOfQuota);
+                      return (
+                        <div
+                          key={col.key}
+                          title={`${col.label}: ${formatBytes(col.bytes)} (${col.sharePct}%)`}
+                          style={{
+                            width: `${Math.min(100, displayWidth)}%`,
+                            backgroundColor: col.color,
+                          }}
+                          className="h-full transition-all duration-300"
+                        />
+                      );
+                    })
+                ) : null}
+              </div>
+
+              <div className="flex items-center justify-between text-[11.5px] text-[#64748B] font-mono tabular-nums">
+                <span>Đã dùng: {formatBytes(storageStats.totalBytes)}</span>
+                <span>Còn trống: {formatBytes(storageStats.remainingBytes)}</span>
+              </div>
+            </div>
+
+            <p className="text-[11.5px] text-[#64748B] leading-relaxed pt-2 border-t border-[#F1F5F9]">
+              Dữ liệu công việc & tạm ngưng rất nhẹ (chỉ vài chục KB). Phần chiếm dung lượng nhiều nhất theo thời gian là{' '}
+              <strong className="text-[#334155]">Kho thư lưu vĩnh viễn</strong> — bạn có thể dọn bớt định kỳ ngay trong mục Mail ảo.
+            </p>
+          </div>
+
+          {/* Right breakdown table */}
+          <div className="lg:col-span-7 divide-y divide-[#F1F5F9] border-t lg:border-t-0 lg:border-l border-[#E2E8F0] pt-4 lg:pt-0 lg:pl-6">
+            {storageStats.collections.map((col) => (
+              <div
+                key={col.key}
+                className="py-2.5 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+              >
+                <div className="min-w-0 flex items-center gap-2.5">
+                  <span
+                    className="w-2.5 h-2.5 rounded-xs shrink-0"
+                    style={{ backgroundColor: col.color }}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-[#0F172A] truncate">
+                      {col.label}
+                    </div>
+                    <div className="text-[11px] text-[#64748B] truncate">
+                      {col.description}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="text-right shrink-0 font-mono tabular-nums">
+                  <div className="text-xs font-semibold text-[#0F172A]">
+                    {formatBytes(col.bytes)}
+                  </div>
+                  <div className="text-[11px] text-[#64748B]">
+                    {col.count} mục · {col.sharePct}%
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
     </div>
   );

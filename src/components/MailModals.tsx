@@ -27,6 +27,7 @@ import {
   SendSmtpAttachmentInput,
 } from '../utils/smtpDevApi';
 import { verifyBrevoApiKey } from '../utils/brevoApi';
+import { FirebaseStorageSummary } from '../utils/storageStats';
 
 // --- 1. Admin SMTP.dev & Brevo Connection Settings Modal ---
 interface SmtpSettingsModalProps {
@@ -552,13 +553,15 @@ export const ConnectMailboxModal: React.FC<ConnectMailboxModalProps> = ({
   );
 };
 
-// --- 3. Firebase Saved Emails Storage Cleanup Modal ---
+// --- 3. Firebase Storage Statistics & Saved Emails Cleanup Modal ---
 type CleanupScope = 'older_30' | 'older_90' | 'older_180' | 'current_mailbox' | 'all';
 
 interface StorageCleanupModalProps {
   isOpen: boolean;
   savedEmails: SavedEmailRecord[];
   activeMailbox: VirtualMailbox | null;
+  storageStats: FirebaseStorageSummary;
+  initialTab?: 'stats' | 'cleanup';
   onClose: () => void;
   onConfirmCleanup: (emailsToDelete: SavedEmailRecord[], reasonLabel: string) => Promise<void>;
 }
@@ -567,18 +570,24 @@ export const StorageCleanupModal: React.FC<StorageCleanupModalProps> = ({
   isOpen,
   savedEmails,
   activeMailbox,
+  storageStats,
+  initialTab = 'stats',
   onClose,
   onConfirmCleanup,
 }) => {
+  const [modalTab, setModalTab] = useState<'stats' | 'cleanup'>(initialTab);
   const [scope, setScope] = useState<CleanupScope>('older_30');
   const [cleaning, setCleaning] = useState(false);
+  const [cleaningMailboxAddr, setCleaningMailboxAddr] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
+      setModalTab(initialTab);
       setScope('older_30');
       setCleaning(false);
+      setCleaningMailboxAddr(null);
     }
-  }, [isOpen]);
+  }, [isOpen, initialTab]);
 
   const totalBytes = useMemo(
     () => savedEmails.reduce((sum, e) => sum + (e.sizeBytes || 0), 0),
@@ -646,7 +655,7 @@ export const StorageCleanupModal: React.FC<StorageCleanupModalProps> = ({
     list.push({
       key: 'all',
       label: 'Làm sạch toàn bộ kho thư đã lưu',
-      description: 'Xóa tất cả thư đang lưu trên Firebase để giải phóng 100% bộ nhớ.',
+      description: 'Xóa tất cả thư đang lưu trên Firebase để giải phóng 100% bộ nhớ kho thư.',
       items: savedEmails,
       bytes: totalBytes,
     });
@@ -669,6 +678,19 @@ export const StorageCleanupModal: React.FC<StorageCleanupModalProps> = ({
     }
   };
 
+  const handleQuickCleanMailbox = async (
+    address: string,
+    emails: SavedEmailRecord[]
+  ) => {
+    if (emails.length === 0) return;
+    setCleaningMailboxAddr(address);
+    try {
+      await onConfirmCleanup(emails, `Dọn toàn bộ thư đã lưu của ${address}`);
+    } finally {
+      setCleaningMailboxAddr(null);
+    }
+  };
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45"
@@ -676,18 +698,18 @@ export const StorageCleanupModal: React.FC<StorageCleanupModalProps> = ({
       aria-modal="true"
       aria-labelledby="storage-cleanup-title"
     >
-      <div className="bg-white border border-[#E2E8F0] rounded-xl shadow-xl w-full max-w-lg overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+      <div className="bg-white border border-[#E2E8F0] rounded-xl shadow-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-[#FEF2F2] text-[#DC2626] flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-lg bg-[#EFF6FF] text-[#1D4ED8] flex items-center justify-center shrink-0">
               <HardDrive className="w-4 h-4" />
             </div>
             <div>
               <h3 id="storage-cleanup-title" className="text-sm font-semibold text-[#0F172A]">
-                Dọn dẹp bộ nhớ kho thư Firebase
+                Thống kê & Dọn dẹp dung lượng Firebase
               </h3>
               <p className="text-xs text-[#64748B] font-mono tabular-nums">
-                Đang sử dụng: {savedEmails.length} thư · {formatBytes(totalBytes)}
+                Tổng kho Firebase: {formatBytes(storageStats.totalBytes)} / 1,00 GB ({storageStats.usedPctLabel})
               </p>
             </div>
           </div>
@@ -701,82 +723,272 @@ export const StorageCleanupModal: React.FC<StorageCleanupModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-3">
-          <p className="text-xs text-[#475569] leading-relaxed">
-            Chọn phạm vi thư đã lưu bạn muốn dọn dẹp khỏi Firebase Cloud. Thao tác này không ảnh hưởng đến dữ liệu hồ sơ công việc hay công ty tạm ngưng, và sẽ được ghi lại trong Lịch sử thao tác.
-          </p>
+        {/* Tab Switcher */}
+        <div className="px-5 pt-3.5 pb-2 bg-[#F8FAFC]/70 border-b border-[#E2E8F0] shrink-0">
+          <div className="grid grid-cols-2 gap-1 p-1 bg-[#E2E8F0]/70 rounded-lg max-w-sm">
+            <button
+              type="button"
+              onClick={() => setModalTab('stats')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                modalTab === 'stats'
+                  ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              Thống kê chi tiết
+            </button>
+            <button
+              type="button"
+              onClick={() => setModalTab('cleanup')}
+              className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors ${
+                modalTab === 'cleanup'
+                  ? 'bg-white text-[#DC2626] shadow-xs font-semibold'
+                  : 'text-[#475569] hover:text-[#0F172A]'
+              }`}
+            >
+              Dọn dẹp kho thư ({savedEmails.length})
+            </button>
+          </div>
+        </div>
 
-          <div className="space-y-2">
-            {options.map((opt) => {
-              const active = scope === opt.key;
-              return (
-                <button
-                  key={opt.key}
-                  type="button"
-                  onClick={() => setScope(opt.key)}
-                  className={`w-full text-left p-3 rounded-lg border transition-colors flex items-start justify-between gap-3 ${
-                    active
-                      ? 'border-[#DC2626] bg-[#FEF2F2]/60'
-                      : 'border-[#E2E8F0] bg-white hover:bg-[#F8FAFC]'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-[#0F172A]">
-                      {opt.label}
-                    </div>
-                    <div className="text-[11.5px] text-[#64748B] mt-0.5">
-                      {opt.description}
-                    </div>
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {modalTab === 'stats' ? (
+            <>
+              {/* Overall Quota Bar */}
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <div>
+                    <span className="text-lg font-bold font-mono tabular-nums text-[#0F172A]">
+                      {formatBytes(storageStats.totalBytes)}
+                    </span>
+                    <span className="text-xs text-[#64748B] font-mono tabular-nums ml-1.5">
+                      / 1,00 GB miễn phí ({storageStats.usedPctLabel})
+                    </span>
                   </div>
-                  <div className="text-right shrink-0 font-mono tabular-nums">
+                  <span className="text-xs font-mono tabular-nums text-[#475569]">
+                    Tổng {storageStats.totalDocs} bản ghi · Còn trống {formatBytes(storageStats.remainingBytes)}
+                  </span>
+                </div>
+
+                <div className="h-3 w-full bg-[#F1F5F9] rounded-full overflow-hidden flex">
+                  {storageStats.collections
+                    .filter((c) => c.bytes > 0)
+                    .map((col) => {
+                      const pctOfQuota = (col.bytes / storageStats.quotaBytes) * 100;
+                      const displayWidth =
+                        storageStats.usedPct < 2
+                          ? Math.max(0.8, (col.sharePct / 100) * 8)
+                          : Math.max(0.5, pctOfQuota);
+                      return (
+                        <div
+                          key={col.key}
+                          title={`${col.label}: ${formatBytes(col.bytes)} (${col.sharePct}%)`}
+                          style={{
+                            width: `${Math.min(100, displayWidth)}%`,
+                            backgroundColor: col.color,
+                          }}
+                          className="h-full"
+                        />
+                      );
+                    })}
+                </div>
+              </div>
+
+              {/* Per-Collection Breakdown */}
+              <div className="space-y-2">
+                <h4 className="text-xs font-semibold text-[#334155]">
+                  Phân bổ dung lượng theo từng kho dữ liệu Firebase
+                </h4>
+                <div className="border border-[#E2E8F0] rounded-lg divide-y divide-[#F1F5F9]">
+                  {storageStats.collections.map((col) => (
                     <div
-                      className={`text-xs font-semibold ${
-                        opt.items.length > 0 ? 'text-[#DC2626]' : 'text-[#94A3B8]'
+                      key={col.key}
+                      className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                    >
+                      <div className="min-w-0 flex items-center gap-2.5">
+                        <span
+                          className="w-2.5 h-2.5 rounded-xs shrink-0"
+                          style={{ backgroundColor: col.color }}
+                        />
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-[#0F172A] truncate">
+                            {col.label}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] truncate">
+                            {col.description}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 font-mono tabular-nums">
+                        <div className="text-xs font-semibold text-[#0F172A]">
+                          {formatBytes(col.bytes)}
+                        </div>
+                        <div className="text-[11px] text-[#64748B]">
+                          {col.count} mục · {col.sharePct}%
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Top Mailboxes inside Saved Emails */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-xs font-semibold text-[#334155]">
+                    Dung lượng kho thư đã lưu theo từng hòm thư ({savedEmails.length} thư)
+                  </h4>
+                  {savedEmails.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setModalTab('cleanup')}
+                      className="text-xs font-semibold text-[#DC2626] hover:underline"
+                    >
+                      Dọn theo thời gian →
+                    </button>
+                  )}
+                </div>
+
+                {storageStats.topSavedMailboxes.length === 0 ? (
+                  <div className="p-4 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] text-xs text-[#64748B] text-center">
+                    Kho thư lưu vĩnh viễn hiện đang trống (0 B).
+                  </div>
+                ) : (
+                  <div className="border border-[#E2E8F0] rounded-lg divide-y divide-[#F1F5F9] max-h-[210px] overflow-y-auto">
+                    {storageStats.topSavedMailboxes.map((mb) => {
+                      const isDeletingThis = cleaningMailboxAddr === mb.address;
+                      return (
+                        <div
+                          key={mb.address}
+                          className="px-3.5 py-2.5 flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <div className="text-xs font-mono font-semibold text-[#1D4ED8] truncate">
+                              {mb.address}
+                            </div>
+                            <div className="text-[11px] text-[#64748B] truncate">
+                              {mb.companyName || 'Chưa gắn tên công ty'} · {mb.count} thư ({mb.sharePct}%)
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-3 shrink-0">
+                            <span className="text-xs font-mono tabular-nums font-semibold text-[#0F172A]">
+                              {formatBytes(mb.bytes)}
+                            </span>
+                            <button
+                              type="button"
+                              disabled={Boolean(cleaningMailboxAddr)}
+                              onClick={() => handleQuickCleanMailbox(mb.address, mb.emails)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] rounded-md transition-colors disabled:opacity-50 whitespace-nowrap"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              <span>{isDeletingThis ? 'Đang xóa...' : 'Dọn'}</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            <div className="space-y-3">
+              <p className="text-xs text-[#475569] leading-relaxed">
+                Chọn phạm vi thư đã lưu bạn muốn dọn dẹp khỏi Firebase Cloud. Thao tác này không ảnh hưởng đến dữ liệu hồ sơ công việc hay công ty tạm ngưng, và sẽ được ghi lại trong Lịch sử thao tác.
+              </p>
+
+              <div className="space-y-2">
+                {options.map((opt) => {
+                  const active = scope === opt.key;
+                  return (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setScope(opt.key)}
+                      className={`w-full text-left p-3 rounded-lg border transition-colors flex items-start justify-between gap-3 ${
+                        active
+                          ? 'border-[#DC2626] bg-[#FEF2F2]/60'
+                          : 'border-[#E2E8F0] bg-white hover:bg-[#F8FAFC]'
                       }`}
                     >
-                      {opt.items.length} thư
-                    </div>
-                    <div className="text-[11px] text-[#64748B]">
-                      {formatBytes(opt.bytes)}
-                    </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="pt-3 flex items-center justify-between gap-3 border-t border-[#E2E8F0]">
-            <div className="text-xs text-[#475569] font-mono tabular-nums">
-              {selectedOption && selectedOption.items.length > 0 ? (
-                <>
-                  Sẽ giải phóng:{' '}
-                  <strong className="text-[#DC2626]">
-                    {selectedOption.items.length} thư ({formatBytes(selectedOption.bytes)})
-                  </strong>
-                </>
-              ) : (
-                <span className="text-[#94A3B8]">Không có thư nào thuộc mục này</span>
-              )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold text-[#0F172A]">
+                          {opt.label}
+                        </div>
+                        <div className="text-[11.5px] text-[#64748B] mt-0.5">
+                          {opt.description}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0 font-mono tabular-nums">
+                        <div
+                          className={`text-xs font-semibold ${
+                            opt.items.length > 0 ? 'text-[#DC2626]' : 'text-[#94A3B8]'
+                          }`}
+                        >
+                          {opt.items.length} thư
+                        </div>
+                        <div className="text-[11px] text-[#64748B]">
+                          {formatBytes(opt.bytes)}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="px-5 py-3.5 flex items-center justify-between gap-3 border-t border-[#E2E8F0] bg-[#F8FAFC]/60 shrink-0">
+          {modalTab === 'cleanup' ? (
+            <>
+              <div className="text-xs text-[#475569] font-mono tabular-nums">
+                {selectedOption && selectedOption.items.length > 0 ? (
+                  <>
+                    Sẽ giải phóng:{' '}
+                    <strong className="text-[#DC2626]">
+                      {selectedOption.items.length} thư ({formatBytes(selectedOption.bytes)})
+                    </strong>
+                  </>
+                ) : (
+                  <span className="text-[#94A3B8]">Không có thư nào thuộc mục này</span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-3.5 py-2 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-lg transition-colors"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  disabled={cleaning || !selectedOption || selectedOption.items.length === 0}
+                  onClick={handleConfirm}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>{cleaning ? 'Đang dọn dẹp...' : 'Xóa & Giải phóng'}</span>
+                </button>
+              </div>
+            </>
+          ) : (
+            <>
+              <span className="text-[11.5px] text-[#64748B]">
+                Số liệu ước tính theo chuẩn kích thước tài liệu & chỉ mục Firestore.
+              </span>
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3.5 py-2 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-lg transition-colors"
+                className="px-4 py-2 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-lg transition-colors"
               >
-                Hủy
+                Đóng
               </button>
-              <button
-                type="button"
-                disabled={cleaning || !selectedOption || selectedOption.items.length === 0}
-                onClick={handleConfirm}
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{cleaning ? 'Đang dọn dẹp...' : 'Xóa & Giải phóng'}</span>
-              </button>
-            </div>
-          </div>
+            </>
+          )}
         </div>
       </div>
     </div>

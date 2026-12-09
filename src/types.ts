@@ -1,4 +1,4 @@
-export type ViewKey = 'dashboard' | 'jobs' | 'suspensions' | 'mail' | 'audit' | 'members';
+export type ViewKey = 'dashboard' | 'jobs' | 'suspensions' | 'mail' | 'drive' | 'audit' | 'members';
 
 export type JobProgress =
   | 'Chưa bắt đầu'

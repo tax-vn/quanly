@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Building2, Link as LinkIcon, Save, X } from 'lucide-react';
+import { Building2, Cloud, Link as LinkIcon, Save, X } from 'lucide-react';
 import {
   CompanyDirectoryEntry,
   JOB_PROGRESS_OPTIONS,
@@ -14,6 +14,7 @@ import {
   removeVietnameseTones,
   toIsoDateString,
 } from '../utils/formatters';
+import { DrivePickerModal } from './DrivePickerModal';
 
 interface JobModalProps {
   isOpen: boolean;
@@ -21,6 +22,10 @@ interface JobModalProps {
   companyDirectory: CompanyDirectoryEntry[];
   staffSuggestions: string[];
   profileTypeSuggestions: string[];
+  driveAccessToken: string | null;
+  isConnectingDrive: boolean;
+  onConnectDrive: () => Promise<void>;
+  onDriveTokenExpired: () => void;
   onClose: () => void;
   onSave: (entry: JobRecord) => void;
 }
@@ -31,6 +36,10 @@ export const JobModal: React.FC<JobModalProps> = ({
   companyDirectory,
   staffSuggestions,
   profileTypeSuggestions,
+  driveAccessToken,
+  isConnectingDrive,
+  onConnectDrive,
+  onDriveTokenExpired,
   onClose,
   onSave,
 }) => {
@@ -51,6 +60,7 @@ export const JobModal: React.FC<JobModalProps> = ({
   const [activeSuggestField, setActiveSuggestField] = useState<'mst' | 'ten_cty' | null>(
     null
   );
+  const [drivePickerOpen, setDrivePickerOpen] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -454,9 +464,19 @@ export const JobModal: React.FC<JobModalProps> = ({
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               <div>
-                <label className="block text-xs font-medium text-[#334155] mb-1.5">
-                  Link Tải Hồ Sơ
-                </label>
+                <div className="flex items-center justify-between gap-2 mb-1.5">
+                  <label className="block text-xs font-medium text-[#334155]">
+                    Link Tải Hồ Sơ
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setDrivePickerOpen(true)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:text-[#1E40AF] hover:underline"
+                  >
+                    <Cloud className="w-3 h-3" />
+                    <span>Chọn từ Google Drive</span>
+                  </button>
+                </div>
                 <div className="relative">
                   <LinkIcon className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
                   <input
@@ -503,6 +523,17 @@ export const JobModal: React.FC<JobModalProps> = ({
           </div>
         </form>
       </div>
+
+      <DrivePickerModal
+        isOpen={drivePickerOpen}
+        accessToken={driveAccessToken}
+        isConnecting={isConnectingDrive}
+        initialQuery={mst.trim()}
+        onConnectDrive={onConnectDrive}
+        onTokenExpired={onDriveTokenExpired}
+        onSelectLink={(url) => setLinkHs(url)}
+        onClose={() => setDrivePickerOpen(false)}
+      />
     </div>
   );
 };

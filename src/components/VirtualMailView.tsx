@@ -4,6 +4,7 @@ import {
   Check,
   CheckSquare,
   Copy,
+  Database,
   Download,
   ExternalLink,
   FileText,
@@ -55,6 +56,7 @@ import {
   SendSmtpAttachmentInput,
 } from '../utils/smtpDevApi';
 import { sendBrevoEmail } from '../utils/brevoApi';
+import { FirebaseStorageSummary } from '../utils/storageStats';
 import {
   ComposeDraft,
   ComposeEmailModal,
@@ -68,6 +70,7 @@ interface VirtualMailViewProps {
   smtpSettingsLoaded: boolean;
   mailboxes: VirtualMailbox[];
   savedEmails: SavedEmailRecord[];
+  storageStats: FirebaseStorageSummary;
   companyDirectory: CompanyDirectoryEntry[];
   userRole: MemberRole;
   onSaveSmtpSettings: (settings: {
@@ -182,6 +185,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
   smtpSettingsLoaded,
   mailboxes,
   savedEmails,
+  storageStats,
   companyDirectory,
   userRole,
   onSaveSmtpSettings,
@@ -201,6 +205,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [editingMailbox, setEditingMailbox] = useState<VirtualMailbox | null>(null);
   const [cleanupModalOpen, setCleanupModalOpen] = useState(false);
+  const [cleanupModalTab, setCleanupModalTab] = useState<'stats' | 'cleanup'>('stats');
   const [composeOpen, setComposeOpen] = useState(false);
   const [composeDraft, setComposeDraft] = useState<ComposeDraft | null>(null);
 
@@ -1711,7 +1716,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums">
-            Kho lưu Firebase: {savedEmails.length} thư ({formatBytes(totalSavedBytes)})
+            Kho Firebase: {formatBytes(storageStats.totalBytes)} / 1 GB ({storageStats.usedPctLabel}) · {savedEmails.length} thư đã lưu ({formatBytes(totalSavedBytes)})
           </span>
         </div>
 
@@ -1748,10 +1753,25 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
             <span>{syncingAccounts ? 'Đang đồng bộ...' : 'Đồng bộ SMTP.dev'}</span>
           </button>
 
+          <button
+            type="button"
+            onClick={() => {
+              setCleanupModalTab('stats');
+              setCleanupModalOpen(true);
+            }}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#1D4ED8] bg-white hover:bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <Database className="w-3.5 h-3.5" />
+            <span>Thống kê bộ nhớ</span>
+          </button>
+
           {savedEmails.length > 0 && (
             <button
               type="button"
-              onClick={() => setCleanupModalOpen(true)}
+              onClick={() => {
+                setCleanupModalTab('cleanup');
+                setCleanupModalOpen(true);
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] rounded-lg transition-colors whitespace-nowrap"
             >
               <HardDrive className="w-3.5 h-3.5" />
@@ -2450,6 +2470,8 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
         isOpen={cleanupModalOpen}
         savedEmails={savedEmails}
         activeMailbox={activeMailbox}
+        storageStats={storageStats}
+        initialTab={cleanupModalTab}
         onClose={() => setCleanupModalOpen(false)}
         onConfirmCleanup={async (items, reason) => {
           const { deletedCount, freedBytes } = await onBatchDeleteSavedEmails(items, reason);

@@ -3,6 +3,7 @@ import {
   Briefcase,
   Building2,
   Clock,
+  Cloud,
   History,
   LayoutDashboard,
   LogOut,
@@ -96,6 +97,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Mail ảo',
       icon: <Mail className="w-[18px] h-[18px] shrink-0" />,
       count: mailboxesCount,
+    },
+    {
+      key: 'drive',
+      label: 'Google Drive',
+      icon: <Cloud className="w-[18px] h-[18px] shrink-0" />,
     },
   ];
 

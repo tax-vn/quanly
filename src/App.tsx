@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, User } from 'firebase/auth';
+import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
   doc,
@@ -32,11 +32,13 @@ import {
 import {
   auth,
   BOOTSTRAP_ADMIN_EMAIL,
+  clearDriveAccessToken,
   db,
   emailToMemberId,
-  googleProvider,
   handleFirestoreError,
   OperationType,
+  signInWithGoogleAndDrive,
+  subscribeDriveAccessToken,
 } from './firebase';
 import {
   addAllowedMemberDoc,
@@ -64,11 +66,13 @@ import {
 } from './utils/firestoreService';
 import { getDeadlineInfo } from './utils/formatters';
 import { formatBytes } from './utils/smtpDevApi';
+import { computeFirebaseStorageStats } from './utils/storageStats';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { DeadlineFilterValue, JobsView } from './components/JobsView';
 import { SuspensionsView } from './components/SuspensionsView';
 import { VirtualMailView } from './components/VirtualMailView';
+import { GoogleDriveView } from './components/GoogleDriveView';
 import { AuditLogsView } from './components/AuditLogsView';
 import { MembersView } from './components/MembersView';
 import { JobModal } from './components/JobModal';
@@ -94,6 +98,8 @@ export default function App() {
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [recheckNonce, setRecheckNonce] = useState(0);
+  const [driveAccessToken, setDriveAccessToken] = useState<string | null>(null);
+  const [isConnectingDrive, setIsConnectingDrive] = useState(false);
 
   // Navigation & UI State
   const [activeView, setActiveView] = useState<ViewKey>('dashboard');
@@ -505,12 +511,16 @@ export default function App() {
     }
   }, [activeView, userRole]);
 
+  useEffect(() => {
+    return subscribeDriveAccessToken(setDriveAccessToken);
+  }, []);
+
   // Auth Actions
   const handleGoogleSignIn = async () => {
     setIsSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleAndDrive();
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-closed-by-user') {
@@ -527,7 +537,39 @@ export default function App() {
     }
   };
 
+  const handleConnectGoogleDrive = useCallback(async () => {
+    setIsConnectingDrive(true);
+    try {
+      const { accessToken } = await signInWithGoogleAndDrive({
+        loginHint: user?.email || undefined,
+      });
+      if (accessToken) {
+        pushToast('Đã kết nối Google Drive thành công', 'success');
+      } else {
+        pushToast(
+          'Chưa nhận được quyền truy cập Google Drive',
+          'warning',
+          'Vui lòng chọn tài khoản Google và đồng ý cấp quyền Drive.'
+        );
+      }
+    } catch (err: unknown) {
+      const code = (err as { code?: string })?.code || '';
+      if (code === 'auth/popup-closed-by-user') {
+        pushToast('Đã hủy kết nối Google Drive', 'info');
+      } else {
+        pushToast(
+          'Không thể kết nối Google Drive',
+          'error',
+          err instanceof Error ? err.message : undefined
+        );
+      }
+    } finally {
+      setIsConnectingDrive(false);
+    }
+  }, [user?.email, pushToast]);
+
   const handleSignOut = async () => {
+    clearDriveAccessToken();
     await signOut(auth);
     setActiveView('dashboard');
   };
@@ -585,6 +627,20 @@ export default function App() {
       a.ten_cty.localeCompare(b.ten_cty, 'vi')
     );
   }, [jobs, suspensions]);
+
+  const firebaseStorageStats = useMemo(
+    () =>
+      computeFirebaseStorageStats({
+        jobs,
+        suspensions,
+        savedEmails,
+        virtualMailboxes,
+        auditLogs,
+        members,
+        smtpSettings,
+      }),
+    [jobs, suspensions, savedEmails, virtualMailboxes, auditLogs, members, smtpSettings]
+  );
 
   const staffSuggestions = useMemo(() => {
     const set = new Set<string>();
@@ -1158,6 +1214,9 @@ export default function App() {
     mail: {
       title: 'Mail ảo',
     },
+    drive: {
+      title: 'Google Drive',
+    },
     audit: {
       title: 'Lịch sử thao tác',
     },
@@ -1244,6 +1303,7 @@ export default function App() {
             <DashboardView
               jobs={jobs}
               suspensions={suspensions}
+              storageStats={firebaseStorageStats}
               isLoading={isLoadingData}
               onNavigate={setActiveView}
               onNavigateUrgentJobs={() => {
@@ -1311,6 +1371,7 @@ export default function App() {
               smtpSettingsLoaded={smtpSettingsLoaded}
               mailboxes={virtualMailboxes}
               savedEmails={savedEmails}
+              storageStats={firebaseStorageStats}
               companyDirectory={companyDirectory}
               userRole={userRole}
               onSaveSmtpSettings={handleSaveSmtpSettings}
@@ -1323,6 +1384,22 @@ export default function App() {
               onDeleteSavedEmail={handleDeleteSavedEmail}
               onBatchDeleteSavedEmails={handleBatchDeleteSavedEmails}
               onLogSentEmail={handleLogSentEmail}
+              onNotify={pushToast}
+            />
+          )}
+
+          {activeView === 'drive' && (
+            <GoogleDriveView
+              accessToken={driveAccessToken}
+              userEmail={user.email || ''}
+              isConnecting={isConnectingDrive}
+              companyDirectory={companyDirectory}
+              jobs={jobs}
+              suspensions={suspensions}
+              mailboxes={virtualMailboxes}
+              savedEmails={savedEmails}
+              onConnectDrive={handleConnectGoogleDrive}
+              onTokenExpired={clearDriveAccessToken}
               onNotify={pushToast}
             />
           )}
@@ -1351,6 +1428,10 @@ export default function App() {
         companyDirectory={companyDirectory}
         staffSuggestions={staffSuggestions}
         profileTypeSuggestions={profileTypeSuggestions}
+        driveAccessToken={driveAccessToken}
+        isConnectingDrive={isConnectingDrive}
+        onConnectDrive={handleConnectGoogleDrive}
+        onDriveTokenExpired={clearDriveAccessToken}
         onClose={() => {
           setJobModalOpen(false);
           setEditingJobIndex(null);
