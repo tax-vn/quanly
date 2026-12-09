@@ -20,6 +20,7 @@ export interface DriveFileItem {
   ownerEmail?: string;
   shared?: boolean;
   isFolder: boolean;
+  isAnyoneViewer: boolean;
 }
 
 export interface DriveStorageQuota {
@@ -55,6 +56,7 @@ interface RawDriveFile {
   parents?: string[];
   owners?: Array<{ displayName?: string; emailAddress?: string }>;
   shared?: boolean;
+  permissions?: Array<{ id?: string; type?: string; role?: string }>;
 }
 
 function escapeDriveQueryValue(val: string): string {
@@ -64,6 +66,9 @@ function escapeDriveQueryValue(val: string): string {
 function mapRawDriveFile(raw: RawDriveFile): DriveFileItem {
   const mimeType = raw.mimeType || 'application/octet-stream';
   const owner = raw.owners?.[0];
+  const isAnyoneViewer = Array.isArray(raw.permissions)
+    ? raw.permissions.some((p) => p.type === 'anyone')
+    : false;
   return {
     id: raw.id || '',
     name: raw.name || '(Không có tên)',
@@ -83,6 +88,7 @@ function mapRawDriveFile(raw: RawDriveFile): DriveFileItem {
     ownerEmail: owner?.emailAddress,
     shared: Boolean(raw.shared),
     isFolder: mimeType === DRIVE_FOLDER_MIME,
+    isAnyoneViewer,
   };
 }
 
@@ -198,7 +204,7 @@ export async function listDriveFiles(
   const params = new URLSearchParams({
     q: clauses.join(' and '),
     fields:
-      'nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,webViewLink,webContentLink,iconLink,parents,owners(displayName,emailAddress),shared)',
+      'nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,webViewLink,webContentLink,iconLink,parents,owners(displayName,emailAddress),shared,permissions(id,type,role))',
     orderBy: 'folder,modifiedTime desc',
     pageSize: String(options?.pageSize || 50),
     supportsAllDrives: 'true',
@@ -361,13 +367,49 @@ export async function trashDriveFile(
 ): Promise<void> {
   await driveFetch(
     accessToken,
-    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}`,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?supportsAllDrives=true`,
     {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ trashed: true }),
     }
   );
+}
+
+/**
+ * Sets Google Drive General Access to "Anyone with the link -> Viewer" (role: reader, type: anyone)
+ * and returns the canonical shareable webViewLink.
+ */
+export async function enableAnyoneViewerSharing(
+  accessToken: string,
+  fileId: string,
+  fallbackLink?: string
+): Promise<{ webViewLink: string }> {
+  await driveFetch(
+    accessToken,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      fileId
+    )}/permissions?supportsAllDrives=true`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        role: 'reader',
+        type: 'anyone',
+      }),
+    }
+  );
+
+  const infoRes = await driveFetch(
+    accessToken,
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      fileId
+    )}?fields=webViewLink&supportsAllDrives=true`
+  );
+  const info = (await infoRes.json()) as { webViewLink?: string };
+  return {
+    webViewLink: info.webViewLink || fallbackLink || `https://drive.google.com/file/d/${fileId}/view`,
+  };
 }
 
 export async function downloadDriveFile(

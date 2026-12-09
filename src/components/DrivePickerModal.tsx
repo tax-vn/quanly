@@ -7,6 +7,7 @@ import {
   FileSpreadsheet,
   FileText,
   Folder,
+  Globe,
   Search,
   X,
 } from 'lucide-react';
@@ -14,6 +15,7 @@ import {
   DRIVE_FOLDER_MIME,
   DriveAuthExpiredError,
   DriveFileItem,
+  enableAnyoneViewerSharing,
   listDriveFiles,
 } from '../utils/googleDriveApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
@@ -47,6 +49,8 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
   const [files, setFiles] = useState<DriveFileItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pendingSharePick, setPendingSharePick] = useState<DriveFileItem | null>(null);
+  const [sharingPick, setSharingPick] = useState(false);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -55,6 +59,8 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
     setSearchInput(cleanInit);
     setAppliedSearch(cleanInit);
     setErrorMsg(null);
+    setPendingSharePick(null);
+    setSharingPick(false);
   }, [isOpen, initialQuery]);
 
   const currentFolder = breadcrumbs[breadcrumbs.length - 1];
@@ -86,6 +92,42 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
   }, [fetchItems]);
 
   if (!isOpen) return null;
+
+  const handleChooseItem = (item: DriveFileItem) => {
+    if (!item.webViewLink) return;
+    if (item.isAnyoneViewer) {
+      onSelectLink(item.webViewLink, item.name);
+      onClose();
+      return;
+    }
+    setPendingSharePick(item);
+  };
+
+  const handleConfirmShareAndPick = async () => {
+    if (!accessToken || !pendingSharePick) return;
+    setSharingPick(true);
+    setErrorMsg(null);
+    try {
+      const { webViewLink } = await enableAnyoneViewerSharing(
+        accessToken,
+        pendingSharePick.id,
+        pendingSharePick.webViewLink
+      );
+      onSelectLink(webViewLink, pendingSharePick.name);
+      setPendingSharePick(null);
+      onClose();
+    } catch (err) {
+      if (err instanceof DriveAuthExpiredError) {
+        onTokenExpired();
+        return;
+      }
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Không thể mở quyền chia sẻ cho tệp này.'
+      );
+    } finally {
+      setSharingPick(false);
+    }
+  };
 
   return (
     <div
@@ -181,6 +223,50 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
               )}
             </div>
 
+            {pendingSharePick && (
+              <div className="p-3.5 bg-[#F0FDF4] border-b border-[#BBF7D0] space-y-2.5 shrink-0">
+                <div className="flex items-start gap-2 text-xs text-[#166534]">
+                  <Globe className="w-4 h-4 shrink-0 mt-0.5 text-[#15803D]" />
+                  <p className="leading-relaxed">
+                    <strong>{pendingSharePick.name}</strong> hiện đang ở chế độ riêng tư. Bạn có muốn tự động mở quyền{' '}
+                    <strong>Bất kỳ ai có đường liên kết · Người xem (Viewer)</strong> trước khi gắn vào hồ sơ không?
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={sharingPick}
+                    onClick={() => setPendingSharePick(null)}
+                    className="px-2.5 py-1 text-[11.5px] font-medium text-[#475569] bg-white border border-[#CBD5E1] rounded-md"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sharingPick}
+                    onClick={() => {
+                      if (pendingSharePick.webViewLink) {
+                        onSelectLink(pendingSharePick.webViewLink, pendingSharePick.name);
+                      }
+                      setPendingSharePick(null);
+                      onClose();
+                    }}
+                    className="px-2.5 py-1 text-[11.5px] font-medium text-[#334155] bg-white border border-[#CBD5E1] hover:bg-[#F8FAFC] rounded-md"
+                  >
+                    Giữ riêng tư &amp; Chọn
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sharingPick}
+                    onClick={() => void handleConfirmShareAndPick()}
+                    className="px-3 py-1 text-[11.5px] font-semibold text-white bg-[#15803D] hover:bg-[#166534] disabled:opacity-50 rounded-md"
+                  >
+                    {sharingPick ? 'Đang mở quyền...' : 'Mở quyền xem & Chọn'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="flex-1 overflow-y-auto divide-y divide-[#F1F5F9]">
               {errorMsg && (
                 <div className="m-3 p-3 text-xs text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded-lg">
@@ -231,15 +317,21 @@ export const DrivePickerModal: React.FC<DrivePickerModalProps> = ({
                           {item.name}
                         </span>
                       )}
+
+                      {item.isAnyoneViewer && (
+                        <span
+                          title="Đã chia sẻ: Bất kỳ ai có liên kết · Người xem"
+                          className="inline-flex items-center text-[#15803D] shrink-0"
+                        >
+                          <Globe className="w-3.5 h-3.5" />
+                        </span>
+                      )}
                     </div>
 
                     {item.webViewLink && (
                       <button
                         type="button"
-                        onClick={() => {
-                          onSelectLink(item.webViewLink!, item.name);
-                          onClose();
-                        }}
+                        onClick={() => handleChooseItem(item)}
                         className="inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-md shrink-0 transition-colors"
                       >
                         <Check className="w-3 h-3" />

@@ -78,6 +78,13 @@ export function clearDriveAccessToken(): void {
   notifyDriveTokenListeners();
 }
 
+export async function signInWithGoogleBasic(): Promise<{ user: User }> {
+  const basicProvider = new GoogleAuthProvider();
+  basicProvider.setCustomParameters({ prompt: 'select_account' });
+  const result = await signInWithPopup(auth, basicProvider);
+  return { user: result.user };
+}
+
 export async function signInWithGoogleAndDrive(options?: {
   loginHint?: string;
 }): Promise<{ user: User; accessToken: string | null }> {

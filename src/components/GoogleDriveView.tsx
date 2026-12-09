@@ -17,7 +17,9 @@ import {
   FileText,
   Folder,
   FolderPlus,
+  Globe,
   HardDrive,
+  Link2,
   Pencil,
   RefreshCw,
   Search,
@@ -43,6 +45,7 @@ import {
   DriveFileCategory,
   DriveFileItem,
   DriveStorageQuota,
+  enableAnyoneViewerSharing,
   fetchDriveAbout,
   findOrCreateDriveFolder,
   getDriveFileTypeLabel,
@@ -178,6 +181,9 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
 
+  const [shareTarget, setShareTarget] = useState<DriveFileItem | null>(null);
+  const [sharingLink, setSharingLink] = useState(false);
+
   const currentFolder = breadcrumbs[breadcrumbs.length - 1];
 
   const handleDriveError = useCallback(
@@ -290,13 +296,58 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
     setAppliedSearch(mst);
   };
 
+  const copyTextToClipboard = (fileId: string, url: string, toastTitle: string, fileName: string) => {
+    navigator.clipboard?.writeText(url).then(() => {
+      setCopiedId(fileId);
+      onNotify(toastTitle, 'success', fileName);
+      window.setTimeout(() => setCopiedId((prev) => (prev === fileId ? null : prev)), 2000);
+    });
+  };
+
   const handleCopyLink = (file: DriveFileItem) => {
     if (!file.webViewLink) return;
-    navigator.clipboard?.writeText(file.webViewLink).then(() => {
-      setCopiedId(file.id);
-      onNotify('Đã sao chép đường dẫn Google Drive', 'success', file.name);
-      window.setTimeout(() => setCopiedId((prev) => (prev === file.id ? null : prev)), 2000);
-    });
+    if (file.isAnyoneViewer) {
+      copyTextToClipboard(
+        file.id,
+        file.webViewLink,
+        'Đã sao chép link chia sẻ (Bất kỳ ai có liên kết · Người xem)',
+        file.name
+      );
+      return;
+    }
+    setShareTarget(file);
+  };
+
+  const handleConfirmShareAndCopy = async () => {
+    if (!accessToken || !shareTarget) return;
+    setSharingLink(true);
+    try {
+      const { webViewLink } = await enableAnyoneViewerSharing(
+        accessToken,
+        shareTarget.id,
+        shareTarget.webViewLink
+      );
+      setFiles((prev) =>
+        prev.map((f) =>
+          f.id === shareTarget.id
+            ? { ...f, isAnyoneViewer: true, shared: true, webViewLink }
+            : f
+        )
+      );
+      const targetId = shareTarget.id;
+      const targetName = shareTarget.name;
+      setShareTarget(null);
+      copyTextToClipboard(
+        targetId,
+        webViewLink,
+        'Đã mở quyền "Bất kỳ ai có liên kết · Người xem" & sao chép link',
+        targetName
+      );
+    } catch (err) {
+      handleDriveError(err, 'Không thể mở quyền chia sẻ trên Google Drive');
+    } finally {
+      setSharingLink(false);
+    }
   };
 
   const handleDownload = async (file: DriveFileItem) => {
@@ -887,6 +938,15 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
                               {file.name}
                             </a>
                           )}
+                          {file.isAnyoneViewer && (
+                            <span
+                              title="Đang chia sẻ: Bất kỳ ai có liên kết · Người xem"
+                              className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#15803D] bg-[#F0FDF4] border border-[#BBF7D0] px-1.5 py-0.5 rounded shrink-0"
+                            >
+                              <Globe className="w-3 h-3" />
+                              <span className="hidden sm:inline">Chia sẻ</span>
+                            </span>
+                          )}
                         </div>
                       </td>
 
@@ -931,8 +991,16 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
                           <button
                             type="button"
                             onClick={() => handleCopyLink(file)}
-                            title="Sao chép đường dẫn Drive (để gắn vào Hồ sơ công việc)"
-                            className="p-1.5 text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md transition-colors"
+                            title={
+                              file.isAnyoneViewer
+                                ? 'Sao chép đường dẫn chia sẻ (Bất kỳ ai có liên kết · Người xem)'
+                                : 'Mở chia sẻ (Người xem) & sao chép đường dẫn Drive'
+                            }
+                            className={`p-1.5 rounded-md transition-colors ${
+                              file.isAnyoneViewer
+                                ? 'text-[#15803D] hover:bg-[#F0FDF4]'
+                                : 'text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF]'
+                            }`}
                           >
                             {copiedId === file.id ? (
                               <Check className="w-3.5 h-3.5 text-[#16A34A]" />
@@ -1330,6 +1398,94 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
                 className="px-4 py-2 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] disabled:opacity-50 rounded-lg"
               >
                 {backingUp ? 'Đang sao lưu...' : 'Xác nhận sao lưu lên Drive'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL 6: Share Anyone-with-link (Viewer) & Copy Confirmation */}
+      {shareTarget && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="w-full max-w-md bg-white border border-[#E2E8F0] rounded-xl shadow-xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-[#F0FDF4] text-[#15803D] flex items-center justify-center shrink-0">
+                  <Globe className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-[#0F172A]">
+                    Tạo link chia sẻ mặc định &amp; Sao chép
+                  </h3>
+                  <p className="text-[11.5px] text-[#64748B]">
+                    Bất kỳ ai có đường liên kết · Người xem (Viewer)
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={sharingLink}
+                onClick={() => setShareTarget(null)}
+                className="p-1 text-[#64748B] hover:text-[#0F172A] rounded-md"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 text-xs text-[#475569] leading-relaxed">
+              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] flex items-center gap-2.5">
+                {renderMimeIcon(shareTarget.mimeType)}
+                <span className="font-semibold text-[#0F172A] truncate">{shareTarget.name}</span>
+              </div>
+              <p>
+                Mục này hiện đang ở chế độ <strong>Riêng tư</strong>. Bấm xác nhận bên dưới để tự động bật quyền{' '}
+                <strong className="text-[#15803D]">
+                  Bất kỳ ai có đường liên kết đều có thể xem (Viewer)
+                </strong>{' '}
+                và sao chép sẵn đường dẫn để gửi cho nhân viên hoặc gắn vào hồ sơ.
+              </p>
+            </div>
+
+            <div className="px-5 py-3.5 bg-[#F8FAFC] border-t border-[#E2E8F0] flex flex-wrap items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={sharingLink}
+                onClick={() => setShareTarget(null)}
+                className="px-3 py-2 text-xs font-medium text-[#475569] bg-white border border-[#CBD5E1] hover:bg-[#F1F5F9] rounded-lg"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={sharingLink}
+                onClick={() => {
+                  if (shareTarget.webViewLink) {
+                    copyTextToClipboard(
+                      shareTarget.id,
+                      shareTarget.webViewLink,
+                      'Đã sao chép link gốc (giữ nguyên chế độ riêng tư)',
+                      shareTarget.name
+                    );
+                  }
+                  setShareTarget(null);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-2 text-xs font-medium text-[#334155] bg-white border border-[#CBD5E1] hover:bg-[#F1F5F9] rounded-lg"
+              >
+                <Link2 className="w-3.5 h-3.5" />
+                <span>Chỉ chép link gốc</span>
+              </button>
+              <button
+                type="button"
+                disabled={sharingLink}
+                onClick={() => void handleConfirmShareAndCopy()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#15803D] hover:bg-[#166534] disabled:opacity-50 rounded-lg"
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>{sharingLink ? 'Đang mở quyền...' : 'Mở quyền xem & Sao chép'}</span>
               </button>
             </div>
           </div>

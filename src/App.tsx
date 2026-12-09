@@ -38,6 +38,7 @@ import {
   handleFirestoreError,
   OperationType,
   signInWithGoogleAndDrive,
+  signInWithGoogleBasic,
   subscribeDriveAccessToken,
 } from './firebase';
 import {
@@ -521,7 +522,7 @@ export default function App() {
     setIsSigningIn(true);
     setAuthError(null);
     try {
-      await signInWithGoogleAndDrive();
+      await signInWithGoogleBasic();
     } catch (err: unknown) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/popup-closed-by-user') {
