@@ -17,43 +17,21 @@ const FIREBASE_WEB_API_KEY = '${firebaseWebApiKey}';
 const EMAIL_RE = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
 const MAX_TOTAL_BASE64_LEN = 15 * 1024 * 1024;
 
-function isAllowedOrigin(origin) {
-  if (!origin) return false;
-  try {
-    const u = new URL(origin);
-    if (u.protocol === 'https:') {
-      if (u.hostname.endsWith('.github.io')) return true;
-      if (u.hostname === 'dulieu.io.vn' || u.hostname.endsWith('.dulieu.io.vn')) return true;
-      if (u.hostname.endsWith('.run.app')) return true;
-    }
-    if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) {
-      return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
-}
-
-function corsHeaders(origin) {
-  const headers = {
+function corsHeaders() {
+  return {
+    'Access-Control-Allow-Origin': '*',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept',
     'Access-Control-Max-Age': '86400',
-    Vary: 'Origin',
   };
-  if (isAllowedOrigin(origin)) {
-    headers['Access-Control-Allow-Origin'] = origin;
-  }
-  return headers;
 }
 
-function jsonResponse(data, status, origin) {
+function jsonResponse(data, status) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      ...corsHeaders(origin),
+      ...corsHeaders(),
     },
   });
 }

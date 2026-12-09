@@ -146,7 +146,9 @@ async function startServer(): Promise<void> {
             (u.hostname.endsWith('.github.io') ||
               u.hostname === 'dulieu.io.vn' ||
               u.hostname.endsWith('.dulieu.io.vn') ||
-              u.hostname.endsWith('.run.app'))) ||
+              u.hostname.endsWith('.run.app') ||
+              u.hostname.endsWith('.usercontent.goog') ||
+              u.hostname.endsWith('.googleusercontent.com'))) ||
           (u.protocol === 'http:' &&
             (u.hostname === 'localhost' || u.hostname === '127.0.0.1'));
         if (allowed) {
