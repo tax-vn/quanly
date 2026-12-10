@@ -129,6 +129,7 @@ export default function App() {
   // Modals
   const [jobModalOpen, setJobModalOpen] = useState(false);
   const [editingJobIndex, setEditingJobIndex] = useState<number | null>(null);
+  const [duplicatingJobIndex, setDuplicatingJobIndex] = useState<number | null>(null);
   const [debtPaymentJobIndex, setDebtPaymentJobIndex] = useState<number | null>(null);
 
   const [suspensionModalOpen, setSuspensionModalOpen] = useState(false);
@@ -282,6 +283,17 @@ export default function App() {
             ngay_kt: data.ngay_kt || '',
             noi_dung: data.noi_dung || '',
             link_hs: data.link_hs || '',
+            links_hs: Array.isArray(data.links_hs)
+              ? data.links_hs
+                  .filter(
+                    (item: unknown): item is { label?: string; url?: string } =>
+                      Boolean(item && typeof item === 'object' && 'url' in item)
+                  )
+                  .map((item: { label?: string; url?: string }) => ({
+                    label: typeof item.label === 'string' ? item.label : '',
+                    url: typeof item.url === 'string' ? item.url : '',
+                  }))
+              : undefined,
             ghi_chu: data.ghi_chu || '',
             tien_do: data.tien_do || 'Đang xử lý',
             da_thu: typeof data.da_thu === 'number' ? data.da_thu : 0,
@@ -711,7 +723,9 @@ export default function App() {
     if (!user) return;
     setJobModalOpen(false);
     const target = editingJobIndex !== null ? jobs[editingJobIndex] : null;
+    const wasDuplicate = editingJobIndex === null && duplicatingJobIndex !== null;
     setEditingJobIndex(null);
+    setDuplicatingJobIndex(null);
 
     try {
       if (target?.docId) {
@@ -719,7 +733,11 @@ export default function App() {
         pushToast('Đã cập nhật hồ sơ', 'success', `MST ${entry.mst} · ${entry.ten_cty}`);
       } else {
         await createJobDoc(user, entry);
-        pushToast('Đã thêm hồ sơ mới', 'success', `MST ${entry.mst} · ${entry.ten_cty}`);
+        pushToast(
+          wasDuplicate ? 'Đã nhân bản hồ sơ mới' : 'Đã thêm hồ sơ mới',
+          'success',
+          `MST ${entry.mst} · ${entry.ten_cty}`
+        );
       }
     } catch {
       pushToast('Không thể lưu hồ sơ', 'error', 'Vui lòng kiểm tra kết nối hoặc quyền truy cập.');
@@ -1264,6 +1282,7 @@ export default function App() {
       primaryLabel: 'Thêm công việc',
       onPrimary: () => {
         setEditingJobIndex(null);
+        setDuplicatingJobIndex(null);
         setJobModalOpen(true);
       },
     },
@@ -1272,6 +1291,7 @@ export default function App() {
       primaryLabel: 'Thêm công việc',
       onPrimary: () => {
         setEditingJobIndex(null);
+        setDuplicatingJobIndex(null);
         setJobModalOpen(true);
       },
     },
@@ -1389,6 +1409,7 @@ export default function App() {
                 setActiveView('jobs');
               }}
               onEditJob={(idx) => {
+                setDuplicatingJobIndex(null);
                 setEditingJobIndex(idx);
                 setJobModalOpen(true);
               }}
@@ -1396,6 +1417,7 @@ export default function App() {
               onOpenDebtPayment={(idx) => setDebtPaymentJobIndex(idx)}
               onOpenNewJob={() => {
                 setEditingJobIndex(null);
+                setDuplicatingJobIndex(null);
                 setJobModalOpen(true);
               }}
               onOpenNewSuspension={() => {
@@ -1417,10 +1439,17 @@ export default function App() {
               }}
               onAdd={() => {
                 setEditingJobIndex(null);
+                setDuplicatingJobIndex(null);
                 setJobModalOpen(true);
               }}
               onEdit={(idx) => {
+                setDuplicatingJobIndex(null);
                 setEditingJobIndex(idx);
+                setJobModalOpen(true);
+              }}
+              onDuplicate={(idx) => {
+                setEditingJobIndex(null);
+                setDuplicatingJobIndex(idx);
                 setJobModalOpen(true);
               }}
               onDelete={handleDeleteJob}
@@ -1511,6 +1540,9 @@ export default function App() {
       <JobModal
         isOpen={jobModalOpen}
         editingJob={editingJobIndex !== null ? jobs[editingJobIndex] ?? null : null}
+        duplicatingJob={
+          duplicatingJobIndex !== null ? jobs[duplicatingJobIndex] ?? null : null
+        }
         companyDirectory={companyDirectory}
         staffSuggestions={staffSuggestions}
         profileTypeSuggestions={profileTypeSuggestions}
@@ -1523,6 +1555,7 @@ export default function App() {
         onClose={() => {
           setJobModalOpen(false);
           setEditingJobIndex(null);
+          setDuplicatingJobIndex(null);
         }}
         onSave={handleSaveJob}
       />

@@ -23,6 +23,11 @@ export interface JobDebtInfo {
   paidPct: number;
 }
 
+export interface JobLinkItem {
+  label: string;
+  url: string;
+}
+
 export interface JobRecord {
   docId?: string;
   mst: string;
@@ -36,6 +41,7 @@ export interface JobRecord {
   ngay_kt?: string;
   noi_dung?: string;
   link_hs?: string;
+  links_hs?: JobLinkItem[];
   ghi_chu?: string;
   tien_do?: JobProgress;
   da_thu?: number;

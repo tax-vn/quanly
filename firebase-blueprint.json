@@ -102,6 +102,10 @@
           "type": "string",
           "maxLength": 1000
         },
+        "links_hs": {
+          "type": "array",
+          "description": "Danh sách tối đa 10 link tải hồ sơ kèm tên hiển thị."
+        },
         "ghi_chu": {
           "type": "string",
           "maxLength": 1000

@@ -5,6 +5,7 @@ import {
   getDeadlineInfo,
   getEffectiveProgress,
   getJobDebtInfo,
+  getJobLinks,
   getTodayStamp,
   parseFee,
 } from './formatters';
@@ -43,6 +44,9 @@ export function exportJobsToExcel(jobs: JobRecord[]): void {
 
   const rows: Array<Record<string, string | number>> = jobs.map((row, idx) => {
     const debt = getJobDebtInfo(row);
+    const linksText = getJobLinks(row)
+      .map((item) => (item.label ? `${item.label}: ${item.url}` : item.url))
+      .join(' | ');
     return {
       STT: idx + 1,
       'Mã Số Thuế': row.mst || '',
@@ -62,7 +66,7 @@ export function exportJobsToExcel(jobs: JobRecord[]): void {
       'Ngày Thu': formatDateDisplay(row.ngay_thu),
       'Ghi Chú Công Nợ': row.ghi_chu_no || '',
       'Ghi Chú': row.ghi_chu || '',
-      'Link Hồ Sơ': row.link_hs || '',
+      'Link Hồ Sơ': linksText,
     };
   });
 
@@ -142,6 +146,9 @@ export function exportJobsToCsv(jobs: JobRecord[]): void {
   const lines = [headers.map(escapeCsvCell).join(',')];
   jobs.forEach((row, idx) => {
     const debt = getJobDebtInfo(row);
+    const linksText = getJobLinks(row)
+      .map((item) => (item.label ? `${item.label}: ${item.url}` : item.url))
+      .join(' | ');
     lines.push(
       [
         idx + 1,
@@ -162,7 +169,7 @@ export function exportJobsToCsv(jobs: JobRecord[]): void {
         formatDateDisplay(row.ngay_thu),
         row.ghi_chu_no || '',
         row.ghi_chu || '',
-        row.link_hs || '',
+        linksText,
       ]
         .map(escapeCsvCell)
         .join(',')

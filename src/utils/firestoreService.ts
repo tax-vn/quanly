@@ -65,7 +65,33 @@ function getActorInfo(user: User) {
   };
 }
 
+function sanitizeJobLinks(entry: JobRecord): Array<{ label: string; url: string }> {
+  const result: Array<{ label: string; url: string }> = [];
+  const seen = new Set<string>();
+
+  if (Array.isArray(entry.links_hs)) {
+    for (const item of entry.links_hs) {
+      const url = clampStr(item?.url, 1000);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      result.push({
+        label: clampStr(item?.label, 160),
+        url,
+      });
+      if (result.length >= 10) break;
+    }
+  }
+
+  const fallbackPrimary = clampStr(entry.link_hs, 1000);
+  if (fallbackPrimary && !seen.has(fallbackPrimary) && result.length < 10) {
+    result.unshift({ label: '', url: fallbackPrimary });
+  }
+
+  return result;
+}
+
 function sanitizeJobCore(entry: JobRecord) {
+  const links = sanitizeJobLinks(entry);
   return {
     mst: clampStr(entry.mst, 40) || 'CHUA_CO_MST',
     ten_cty: clampStr(entry.ten_cty, 300) || 'Chưa đặt tên',
@@ -77,7 +103,8 @@ function sanitizeJobCore(entry: JobRecord) {
     ngay_nhan: clampStr(entry.ngay_nhan, 32),
     ngay_kt: clampStr(entry.ngay_kt, 32),
     noi_dung: clampStr(entry.noi_dung, 2000),
-    link_hs: clampStr(entry.link_hs, 1000),
+    link_hs: links[0]?.url || '',
+    links_hs: links,
     ghi_chu: clampStr(entry.ghi_chu, 1000),
     tien_do: getEffectiveProgress(entry),
     da_thu: clampFee(entry.da_thu),

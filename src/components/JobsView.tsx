@@ -6,6 +6,7 @@ import {
   ArrowUpDown,
   Banknote,
   Clock,
+  Copy,
   Download,
   ExternalLink,
   FileSpreadsheet,
@@ -25,6 +26,7 @@ import {
   getDeadlineInfo,
   getEffectiveProgress,
   getJobDebtInfo,
+  getJobLinks,
   isSafeHttpUrl,
   parseDateToLocal,
   parseFee,
@@ -48,6 +50,7 @@ interface JobsViewProps {
   onConsumeInitialFilter?: () => void;
   onAdd: () => void;
   onEdit: (originalIndex: number) => void;
+  onDuplicate: (originalIndex: number) => void;
   onDelete: (originalIndex: number) => void;
   onInlineProgressChange: (originalIndex: number, nextProgress: JobProgress) => void;
   onOpenDebtPayment: (originalIndex: number) => void;
@@ -63,6 +66,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   onConsumeInitialFilter,
   onAdd,
   onEdit,
+  onDuplicate,
   onDelete,
   onInlineProgressChange,
   onOpenDebtPayment,
@@ -163,8 +167,9 @@ export const JobsView: React.FC<JobsViewProps> = ({
         progress: getEffectiveProgress(row),
         deadline: getDeadlineInfo(row),
         debt: getJobDebtInfo(row),
+        links: getJobLinks(row).filter((item) => isSafeHttpUrl(item.url)),
       }))
-      .filter(({ row, progress, deadline }) => {
+      .filter(({ row, progress, deadline, links }) => {
         if (staffFilter !== 'all' && (row.nhan_vien?.trim() || '') !== staffFilter) {
           return false;
         }
@@ -211,6 +216,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
             row.ghi_chu,
             row.ghi_chu_no,
             row.link_hs,
+            ...links.map((item) => `${item.label} ${item.url}`),
           ].join(' ');
           if (!removeVietnameseTones(combined.toLowerCase()).includes(query)) {
             return false;
@@ -657,7 +663,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               </th>
               <th className="py-3 px-3 min-w-[160px]">Ghi Chú</th>
               <th className="py-3 px-3 whitespace-nowrap">Link HS</th>
-              <th className="py-3 px-3 text-center whitespace-nowrap w-24">Thao Tác</th>
+              <th className="py-3 px-3 text-center whitespace-nowrap w-28">Thao Tác</th>
             </tr>
           </thead>
 
@@ -718,8 +724,9 @@ export const JobsView: React.FC<JobsViewProps> = ({
                 </td>
               </tr>
             ) : (
-              filteredItems.map(({ row, originalIndex, progress, deadline, debt }, idx) => (
-                <tr
+              filteredItems.map(
+                ({ row, originalIndex, progress, deadline, debt, links }, idx) => (
+                  <tr
                   key={`${row.mst}-${originalIndex}`}
                   className={`transition-colors align-middle ${
                     debt.isDebt
@@ -824,19 +831,43 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     )}
                   </td>
                   <td className="py-3 px-3 whitespace-nowrap">
-                    {isSafeHttpUrl(row.link_hs) ? (
+                    {links.length === 0 ? (
+                      <span className="text-[#94A3B8]">—</span>
+                    ) : links.length === 1 ? (
                       <a
-                        href={row.link_hs}
+                        href={links[0].url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        title={row.link_hs}
-                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] hover:underline"
+                        title={
+                          links[0].label
+                            ? `${links[0].label} — ${links[0].url}`
+                            : links[0].url
+                        }
+                        className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] hover:underline max-w-[170px]"
                       >
                         <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                        <span>Mở link</span>
+                        <span className="truncate">{links[0].label || 'Mở link'}</span>
                       </a>
                     ) : (
-                      <span className="text-[#94A3B8]">—</span>
+                      <div className="flex flex-col gap-1">
+                        {links.map((item, linkIdx) => (
+                          <a
+                            key={`${item.url}-${linkIdx}`}
+                            href={item.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title={
+                              item.label ? `${item.label} — ${item.url}` : item.url
+                            }
+                            className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] hover:underline max-w-[170px]"
+                          >
+                            <ExternalLink className="w-3 h-3 shrink-0" />
+                            <span className="truncate">
+                              {item.label || `Link ${linkIdx + 1}`}
+                            </span>
+                          </a>
+                        ))}
+                      </div>
                     )}
                   </td>
                   <td className="py-3 px-3 text-center whitespace-nowrap">
@@ -853,6 +884,15 @@ export const JobsView: React.FC<JobsViewProps> = ({
                           <span>Thu tiền</span>
                         </button>
                       )}
+                      <button
+                        type="button"
+                        onClick={() => onDuplicate(originalIndex)}
+                        title="Nhân bản dòng công việc"
+                        aria-label={`Nhân bản ${row.ten_cty}`}
+                        className="p-1.5 text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md transition-colors"
+                      >
+                        <Copy className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => onEdit(originalIndex)}
@@ -874,7 +914,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     </div>
                   </td>
                 </tr>
-              ))
+                )
+              )
             )}
           </tbody>
 

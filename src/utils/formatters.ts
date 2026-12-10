@@ -1,4 +1,4 @@
-import { DeadlineInfo, JobDebtInfo, JobProgress, JobRecord } from '../types';
+import { DeadlineInfo, JobDebtInfo, JobLinkItem, JobProgress, JobRecord } from '../types';
 
 export function removeVietnameseTones(str: unknown): string {
   if (str === null || str === undefined) return '';
@@ -174,6 +174,30 @@ export function isSafeHttpUrl(url?: string): boolean {
   } catch {
     return false;
   }
+}
+
+export function getJobLinks(job: JobRecord): JobLinkItem[] {
+  const result: JobLinkItem[] = [];
+  const seen = new Set<string>();
+
+  if (Array.isArray(job.links_hs) && job.links_hs.length > 0) {
+    for (const item of job.links_hs) {
+      const url = (item?.url || '').trim();
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      result.push({
+        label: (item?.label || '').trim(),
+        url,
+      });
+    }
+  }
+
+  const primary = (job.link_hs || '').trim();
+  if (primary && !seen.has(primary)) {
+    result.unshift({ label: '', url: primary });
+  }
+
+  return result.slice(0, 10);
 }
 
 export function getTodayStamp(): string {

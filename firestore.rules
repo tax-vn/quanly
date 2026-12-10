@@ -83,6 +83,20 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidJobLinkItem(item) {
+      return item is map &&
+        item.keys().hasAll(['label', 'url']) &&
+        item.keys().hasOnly(['label', 'url']) &&
+        item.label is string && item.label.size() <= 160 &&
+        item.url is string && item.url.size() >= 1 && item.url.size() <= 1000;
+    }
+
+    function isValidJobLinks(arr) {
+      return arr is list &&
+        arr.size() <= 10 &&
+        (arr.size() == 0 || isValidJobLinkItem(arr[0]));
+    }
+
     function isValidJobData(data) {
       return data.keys().hasAll([
           'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
@@ -92,7 +106,7 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
-          'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'ghi_chu', 'tien_do',
+          'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'links_hs', 'ghi_chu', 'tien_do',
           'da_thu', 'ngay_thu', 'ghi_chu_no',
           'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
           'createdAt', 'updatedAt'
@@ -108,6 +122,7 @@ service cloud.firestore {
         data.ngay_kt is string && data.ngay_kt.size() <= 32 &&
         data.noi_dung is string && data.noi_dung.size() <= 2000 &&
         data.link_hs is string && data.link_hs.size() <= 1000 &&
+        (!('links_hs' in data) || isValidJobLinks(data.links_hs)) &&
         data.ghi_chu is string && data.ghi_chu.size() <= 1000 &&
         data.tien_do in ['Chưa bắt đầu', 'Đang xử lý', 'Hoàn thành', 'Đã trả KQ', 'Ghi công nợ'] &&
         (!('da_thu' in data) || (data.da_thu is number && data.da_thu >= 0 && data.da_thu <= 1000000000000)) &&
@@ -337,7 +352,7 @@ service cloud.firestore {
           // Action 3: Full job details edit by verified office member
           incoming().diff(existing()).affectedKeys().hasOnly([
             'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
-            'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'ghi_chu', 'tien_do',
+            'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'links_hs', 'ghi_chu', 'tien_do',
             'da_thu', 'ngay_thu', 'ghi_chu_no',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ])
