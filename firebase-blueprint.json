@@ -273,7 +273,7 @@
         },
         "module": {
           "type": "string",
-          "enum": ["jobs", "suspensions", "members", "mail"]
+          "enum": ["jobs", "suspensions", "accounting", "members", "mail"]
         },
         "mst": {
           "type": "string",
@@ -556,6 +556,180 @@
         "savedByName",
         "savedAt"
       ]
+    },
+    "AccountingClient": {
+      "title": "AccountingClient",
+      "description": "Accounting service client profile with periodic fee/filing settings, USB Token expiry tracking, and web portal credentials.",
+      "type": "object",
+      "properties": {
+        "mst": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ten_cty": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "ten_khach": { "type": "string", "maxLength": 160 },
+        "sdt": { "type": "string", "maxLength": 50 },
+        "email": { "type": "string", "maxLength": 200 },
+        "dia_chi": { "type": "string", "maxLength": 300 },
+        "nhan_vien": { "type": "string", "maxLength": 120 },
+        "trang_thai": {
+          "type": "string",
+          "enum": ["Đang phục vụ", "Tạm dừng", "Ngừng dịch vụ"]
+        },
+        "ngay_bat_dau": { "type": "string", "maxLength": 32 },
+        "ky_ke_khai": { "type": "string", "enum": ["Tháng", "Quý"] },
+        "chu_ky_phi": { "type": "string", "enum": ["Tháng", "Quý"] },
+        "phi_dich_vu": { "type": "number" },
+        "custom_tax_types": {
+          "type": "array",
+          "description": "Up to 10 custom tax declaration labels configured for this client."
+        },
+        "ghi_chu": { "type": "string", "maxLength": 1000 },
+        "token_nha_cung_cap": { "type": "string", "maxLength": 120 },
+        "token_serial": { "type": "string", "maxLength": 120 },
+        "token_pin": { "type": "string", "maxLength": 64 },
+        "token_ngay_cap": { "type": "string", "maxLength": 32 },
+        "token_ngay_het_han": { "type": "string", "maxLength": 32 },
+        "token_noi_giu": {
+          "type": "string",
+          "enum": ["Văn phòng giữ", "Khách hàng giữ", "Khác"]
+        },
+        "token_ghi_chu": { "type": "string", "maxLength": 500 },
+        "web_accounts": {
+          "type": "array",
+          "description": "Up to 20 web portal credential records for tax, e-invoice, social insurance, banking, or token portals."
+        },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "mst",
+        "ten_cty",
+        "ten_khach",
+        "sdt",
+        "email",
+        "dia_chi",
+        "nhan_vien",
+        "trang_thai",
+        "ngay_bat_dau",
+        "ky_ke_khai",
+        "chu_ky_phi",
+        "phi_dich_vu",
+        "custom_tax_types",
+        "ghi_chu",
+        "token_nha_cung_cap",
+        "token_serial",
+        "token_pin",
+        "token_ngay_cap",
+        "token_ngay_het_han",
+        "token_noi_giu",
+        "token_ghi_chu",
+        "web_accounts",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccountingTaxFiling": {
+      "title": "AccountingTaxFiling",
+      "description": "Periodic tax filing progress matrix record per accounting client and period (month/quarter/year).",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mst": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ten_cty": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "periodType": { "type": "string", "enum": ["month", "quarter", "year"] },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "year": { "type": "number" },
+        "periodNumber": { "type": "number" },
+        "nhan_vien": { "type": "string", "maxLength": 120 },
+        "items": {
+          "type": "array",
+          "description": "Up to 20 tax declaration status entries (GTGT, TNCN, TNDN, BCTC and custom declarations)."
+        },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clientId",
+        "mst",
+        "ten_cty",
+        "periodType",
+        "periodKey",
+        "year",
+        "periodNumber",
+        "nhan_vien",
+        "items",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccountingDebt": {
+      "title": "AccountingDebt",
+      "description": "Periodic accounting service fee & partial payment tracking record per client and billing period.",
+      "type": "object",
+      "properties": {
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "mst": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ten_cty": { "type": "string", "minLength": 1, "maxLength": 300 },
+        "ten_khach": { "type": "string", "maxLength": 160 },
+        "sdt": { "type": "string", "maxLength": 50 },
+        "nhan_vien": { "type": "string", "maxLength": 120 },
+        "periodType": { "type": "string", "enum": ["month", "quarter"] },
+        "periodKey": { "type": "string", "minLength": 1, "maxLength": 32 },
+        "periodLabel": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "han_thu": { "type": "string", "maxLength": 32 },
+        "phi_dinh_ky": { "type": "number" },
+        "phi_phat_sinh": { "type": "number" },
+        "tong_phi": { "type": "number" },
+        "da_thu": { "type": "number" },
+        "ngay_thu": { "type": "string", "maxLength": 32 },
+        "trang_thai": { "type": "string", "enum": ["Chưa thu", "Thu một phần", "Đã thu đủ"] },
+        "ghi_chu": { "type": "string", "maxLength": 500 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "clientId",
+        "mst",
+        "ten_cty",
+        "ten_khach",
+        "sdt",
+        "nhan_vien",
+        "periodType",
+        "periodKey",
+        "periodLabel",
+        "han_thu",
+        "phi_dinh_ky",
+        "phi_phat_sinh",
+        "tong_phi",
+        "da_thu",
+        "ngay_thu",
+        "trang_thai",
+        "ghi_chu",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -573,7 +747,7 @@
     },
     "/auditLogs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
-      "description": "Append-only immutable audit trail of all office data and virtual mail modifications."
+      "description": "Append-only immutable audit trail of all office data, accounting services, and virtual mail modifications."
     },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/SmtpDevSettings" },
@@ -586,6 +760,18 @@
     "/savedEmails/{savedEmailId}": {
       "schema": { "$ref": "#/entities/SavedEmail" },
       "description": "Permanently archived emails saved beyond 7-day retention with single/batch/age-based cleanup support."
+    },
+    "/accountingClients/{clientId}": {
+      "schema": { "$ref": "#/entities/AccountingClient" },
+      "description": "Accounting service clients directory with USB Token expiry tracking and web portal credentials accessible strictly to verified office members."
+    },
+    "/accountingTaxFilings/{filingId}": {
+      "schema": { "$ref": "#/entities/AccountingTaxFiling" },
+      "description": "Periodic tax filing progress records per accounting client and period accessible strictly to verified office members."
+    },
+    "/accountingDebts/{debtId}": {
+      "schema": { "$ref": "#/entities/AccountingDebt" },
+      "description": "Periodic accounting service debt & partial payment records accessible strictly to verified office members."
     }
   }
 }

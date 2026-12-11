@@ -1,0 +1,1856 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  BellRing,
+  Building2,
+  CalendarPlus,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Download,
+  ExternalLink,
+  Eye,
+  EyeOff,
+  FileSpreadsheet,
+  Globe,
+  KeyRound,
+  MessageSquareText,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import {
+  ACCOUNTING_CLIENT_STATUS_OPTIONS,
+  ACCOUNTING_WEB_GROUP_OPTIONS,
+  AccountingClient,
+  AccountingWebAccount,
+  AccountingWebAccountGroup,
+  ToastItem,
+  TOKEN_HOLDER_OPTIONS,
+  TOKEN_WARNING_OPTIONS,
+  TokenHolderType,
+  TokenWarningDays,
+} from '../types';
+import {
+  addYearsToIsoDate,
+  buildTokenRenewalMessage,
+  computeTokenExpiryAlert,
+  downloadAccountingExcelTemplate,
+  ExcelImportParseResult,
+  exportAccountingClientsExcel,
+  parseAccountingExcelFile,
+  TOKEN_PROVIDER_SUGGESTIONS,
+  TokenExpiryLevel,
+} from '../utils/accountingHelpers';
+import {
+  formatDateDisplay,
+  formatFee,
+  getTodayIsoDate,
+  isSafeHttpUrl,
+  removeVietnameseTones,
+} from '../utils/formatters';
+import { AccountingExcelImportModal } from './AccountingExcelImportModal';
+
+export type AccountingClientsTab = 'clients' | 'accounts' | 'tokens';
+
+interface AccountingClientsViewProps {
+  clients: AccountingClient[];
+  isLoading: boolean;
+  tokenWarningDays: TokenWarningDays;
+  onChangeTokenWarningDays: (days: TokenWarningDays) => void;
+  initialTab?: AccountingClientsTab | null;
+  onConsumeInitialTab?: () => void;
+  onAdd: () => void;
+  onEdit: (client: AccountingClient, tab?: 'general' | 'token' | 'accounts') => void;
+  onDelete: (client: AccountingClient) => void;
+  onQuickRenewToken: (
+    client: AccountingClient,
+    input: {
+      token_nha_cung_cap: string;
+      token_serial: string;
+      token_pin: string;
+      token_ngay_cap: string;
+      token_ngay_het_han: string;
+      token_noi_giu: TokenHolderType;
+      token_ghi_chu: string;
+    }
+  ) => Promise<void>;
+  onImportExcel: (
+    result: ExcelImportParseResult,
+    mergeMode: 'merge' | 'replace'
+  ) => Promise<void>;
+  onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
+}
+
+type TokenStatusFilter = 'all' | 'needs_attention' | 'expired' | 'expiring_soon' | 'ok' | 'unknown';
+
+interface FlattenedAccountRow {
+  client: AccountingClient;
+  account: AccountingWebAccount;
+  rowKey: string;
+}
+
+export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
+  clients,
+  isLoading,
+  tokenWarningDays,
+  onChangeTokenWarningDays,
+  initialTab,
+  onConsumeInitialTab,
+  onAdd,
+  onEdit,
+  onDelete,
+  onQuickRenewToken,
+  onImportExcel,
+  onNotify,
+}) => {
+  const [activeTab, setActiveTab] = useState<AccountingClientsTab>('clients');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [statusFilter, setStatusFilter] = useState<string>('all');
+  const [staffFilter, setStaffFilter] = useState<string>('all');
+  const [cycleFilter, setCycleFilter] = useState<string>('all');
+  const [webGroupFilter, setWebGroupFilter] = useState<string>('all');
+  const [tokenFilter, setTokenFilter] = useState<TokenStatusFilter>('all');
+  const [tokenProviderFilter, setTokenProviderFilter] = useState<string>('all');
+
+  const [expandedClientIds, setExpandedClientIds] = useState<Record<string, boolean>>({});
+  const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [showExportMenu, setShowExportMenu] = useState(false);
+
+  // Excel import state
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [excelPreviewResult, setExcelPreviewResult] = useState<ExcelImportParseResult | null>(null);
+  const [isParsingExcel, setIsParsingExcel] = useState(false);
+
+  // Quick Token renewal modal state
+  const [renewTarget, setRenewTarget] = useState<AccountingClient | null>(null);
+  const [renewForm, setRenewForm] = useState({
+    token_nha_cung_cap: '',
+    token_serial: '',
+    token_pin: '',
+    token_ngay_cap: '',
+    token_ngay_het_han: '',
+    token_noi_giu: 'Văn phòng giữ' as TokenHolderType,
+    token_ghi_chu: '',
+  });
+  const [showRenewPin, setShowRenewPin] = useState(false);
+  const [isSavingRenew, setIsSavingRenew] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+      if (initialTab === 'tokens') {
+        setTokenFilter('needs_attention');
+      }
+      onConsumeInitialTab?.();
+    }
+  }, [initialTab, onConsumeInitialTab]);
+
+  const copyText = (text: string, key: string, label: string) => {
+    if (!text) return;
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedKey(key);
+      onNotify(`Đã sao chép ${label}`, 'success');
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    });
+  };
+
+  const toggleSecret = (key: string) => {
+    setRevealedSecrets((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const toggleExpand = (id: string) => {
+    setExpandedClientIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  // Enrich clients with computed Token expiry alert
+  const enrichedClients = useMemo(() => {
+    return clients.map((client) => ({
+      client,
+      tokenAlert: computeTokenExpiryAlert(client.token_ngay_het_han, tokenWarningDays),
+    }));
+  }, [clients, tokenWarningDays]);
+
+  const staffOptions = useMemo(() => {
+    const set = new Set<string>();
+    clients.forEach((c) => {
+      if (c.nhan_vien?.trim()) set.add(c.nhan_vien.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [clients]);
+
+  const tokenProviderOptions = useMemo(() => {
+    const set = new Set<string>();
+    clients.forEach((c) => {
+      if (c.token_nha_cung_cap?.trim()) set.add(c.token_nha_cung_cap.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [clients]);
+
+  const kpis = useMemo(() => {
+    let activeCount = 0;
+    let totalAccounts = 0;
+    let expiredCount = 0;
+    let expiringSoonCount = 0;
+    let okCount = 0;
+    let unknownCount = 0;
+
+    for (const { client, tokenAlert } of enrichedClients) {
+      if (client.trang_thai === 'Đang phục vụ') activeCount += 1;
+      totalAccounts += client.web_accounts?.length || 0;
+      if (tokenAlert.level === 'expired') expiredCount += 1;
+      else if (tokenAlert.level === 'expiring_soon') expiringSoonCount += 1;
+      else if (tokenAlert.level === 'ok') okCount += 1;
+      else unknownCount += 1;
+    }
+
+    return {
+      totalClients: clients.length,
+      activeCount,
+      totalAccounts,
+      expiredCount,
+      expiringSoonCount,
+      tokenAttentionCount: expiredCount + expiringSoonCount,
+      okCount,
+      unknownCount,
+    };
+  }, [clients.length, enrichedClients]);
+
+  const normalizedSearch = useMemo(
+    () => removeVietnameseTones(searchTerm.trim().toLowerCase()),
+    [searchTerm]
+  );
+
+  // Filtered clients for Tab 1
+  const filteredClients = useMemo(() => {
+    return enrichedClients.filter(({ client }) => {
+      if (statusFilter !== 'all' && client.trang_thai !== statusFilter) return false;
+      if (staffFilter !== 'all' && (client.nhan_vien || '').trim() !== staffFilter) return false;
+      if (cycleFilter !== 'all' && client.ky_ke_khai !== cycleFilter) return false;
+      if (normalizedSearch) {
+        const hay = removeVietnameseTones(
+          `${client.mst} ${client.ten_cty} ${client.ten_khach} ${client.sdt} ${client.email} ${client.nhan_vien} ${client.token_nha_cung_cap}`.toLowerCase()
+        );
+        if (!hay.includes(normalizedSearch)) return false;
+      }
+      return true;
+    });
+  }, [enrichedClients, statusFilter, staffFilter, cycleFilter, normalizedSearch]);
+
+  // Flattened web accounts for Tab 2
+  const flattenedAccounts = useMemo<FlattenedAccountRow[]>(() => {
+    const rows: FlattenedAccountRow[] = [];
+    for (const client of clients) {
+      for (const account of client.web_accounts || []) {
+        if (webGroupFilter !== 'all' && account.nhom !== webGroupFilter) continue;
+        if (normalizedSearch) {
+          const hay = removeVietnameseTones(
+            `${client.mst} ${client.ten_cty} ${account.nhom} ${account.ten_trang} ${account.url} ${account.ten_dang_nhap} ${account.ghi_chu}`.toLowerCase()
+          );
+          if (!hay.includes(normalizedSearch)) continue;
+        }
+        rows.push({
+          client,
+          account,
+          rowKey: `${client.docId || client.mst}_${account.id}`,
+        });
+      }
+    }
+    return rows;
+  }, [clients, webGroupFilter, normalizedSearch]);
+
+  // Filtered & urgency-sorted tokens for Tab 3
+  const filteredTokens = useMemo(() => {
+    const levelRank: Record<TokenExpiryLevel, number> = {
+      expired: 0,
+      expiring_soon: 1,
+      ok: 2,
+      unknown: 3,
+    };
+
+    return enrichedClients
+      .filter(({ client, tokenAlert }) => {
+        if (tokenFilter === 'needs_attention' && !tokenAlert.needsAttention) return false;
+        if (tokenFilter === 'expired' && tokenAlert.level !== 'expired') return false;
+        if (tokenFilter === 'expiring_soon' && tokenAlert.level !== 'expiring_soon') return false;
+        if (tokenFilter === 'ok' && tokenAlert.level !== 'ok') return false;
+        if (tokenFilter === 'unknown' && tokenAlert.level !== 'unknown') return false;
+        if (
+          tokenProviderFilter !== 'all' &&
+          (client.token_nha_cung_cap || '').trim() !== tokenProviderFilter
+        ) {
+          return false;
+        }
+        if (normalizedSearch) {
+          const hay = removeVietnameseTones(
+            `${client.mst} ${client.ten_cty} ${client.ten_khach} ${client.sdt} ${client.token_nha_cung_cap} ${client.token_serial} ${client.token_noi_giu}`.toLowerCase()
+          );
+          if (!hay.includes(normalizedSearch)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        const ra = levelRank[a.tokenAlert.level];
+        const rb = levelRank[b.tokenAlert.level];
+        if (ra !== rb) return ra - rb;
+        const da = a.tokenAlert.daysUntilExpiry ?? 99999;
+        const db = b.tokenAlert.daysUntilExpiry ?? 99999;
+        return da - db;
+      });
+  }, [enrichedClients, tokenFilter, tokenProviderFilter, normalizedSearch]);
+
+  const handleSelectExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsParsingExcel(true);
+    try {
+      const parsed = await parseAccountingExcelFile(file, clients);
+      setExcelPreviewResult(parsed);
+    } catch (err) {
+      onNotify(
+        'Không thể đọc file Excel',
+        'error',
+        err instanceof Error ? err.message : 'Vui lòng kiểm tra lại định dạng tệp .xlsx / .xls / .csv.'
+      );
+    } finally {
+      setIsParsingExcel(false);
+    }
+  };
+
+  const openQuickRenew = (client: AccountingClient) => {
+    setRenewTarget(client);
+    setShowRenewPin(false);
+    setRenewForm({
+      token_nha_cung_cap: client.token_nha_cung_cap || '',
+      token_serial: client.token_serial || '',
+      token_pin: client.token_pin || '',
+      token_ngay_cap: client.token_ngay_cap || getTodayIsoDate(),
+      token_ngay_het_han: client.token_ngay_het_han || '',
+      token_noi_giu: client.token_noi_giu || 'Văn phòng giữ',
+      token_ghi_chu: client.token_ghi_chu || '',
+    });
+  };
+
+  const handleSubmitRenew = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renewTarget) return;
+    if (!renewForm.token_ngay_het_han) {
+      onNotify('Vui lòng chọn ngày hết hạn mới của Token', 'warning');
+      return;
+    }
+    setIsSavingRenew(true);
+    try {
+      await onQuickRenewToken(renewTarget, renewForm);
+      setRenewTarget(null);
+    } finally {
+      setIsSavingRenew(false);
+    }
+  };
+
+  if (isLoading && clients.length === 0) {
+    return (
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="h-24 bg-white border border-[#E2E8F0] rounded-xl animate-pulse" />
+          ))}
+        </div>
+        <div className="h-96 bg-white border border-[#E2E8F0] rounded-xl animate-pulse" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* Hidden Excel File Input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".xlsx,.xls,.csv"
+        onChange={handleSelectExcelFile}
+        className="hidden"
+      />
+
+      {/* Top KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <button
+          type="button"
+          onClick={() => setActiveTab('clients')}
+          className={`text-left bg-white border rounded-xl p-4 transition-colors ${
+            activeTab === 'clients' ? 'border-[#1D4ED8]' : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
+          <div className="text-xs font-medium text-[#64748B]">Doanh nghiệp Dịch vụ Kế toán</div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#0F172A]">
+              {kpis.totalClients}
+            </span>
+            <span className="text-xs text-[#16A34A] font-medium tabular-nums">
+              · {kpis.activeCount} đang phục vụ
+            </span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setActiveTab('accounts')}
+          className={`text-left bg-white border rounded-xl p-4 transition-colors ${
+            activeTab === 'accounts' ? 'border-[#1D4ED8]' : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
+          <div className="text-xs font-medium text-[#64748B]">Kho tài khoản trang web</div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#0F172A]">
+              {kpis.totalAccounts}
+            </span>
+            <span className="text-xs text-[#64748B]">cổng đã lưu (ẩn mật khẩu mặc định)</span>
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setActiveTab('tokens');
+            setTokenFilter(kpis.tokenAttentionCount > 0 ? 'needs_attention' : 'all');
+          }}
+          className={`text-left border rounded-xl p-4 transition-colors ${
+            kpis.tokenAttentionCount > 0
+              ? 'bg-[#FFF1F2]/60 border-[#FECDD3] hover:border-[#FDA4AF]'
+              : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-medium">
+            <span className={kpis.tokenAttentionCount > 0 ? 'text-[#BE123C] font-semibold' : 'text-[#64748B]'}>
+              Token (CKS) cần gia hạn (≤ {tokenWarningDays} ngày)
+            </span>
+            <KeyRound
+              className={`w-3.5 h-3.5 ${
+                kpis.tokenAttentionCount > 0 ? 'text-[#BE123C]' : 'text-[#94A3B8]'
+              }`}
+            />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-2">
+            <span
+              className={`text-2xl font-bold font-mono tabular-nums ${
+                kpis.expiredCount > 0
+                  ? 'text-[#DC2626]'
+                  : kpis.expiringSoonCount > 0
+                  ? 'text-[#D97706]'
+                  : 'text-[#16A34A]'
+              }`}
+            >
+              {kpis.tokenAttentionCount}
+            </span>
+            <span className="text-xs text-[#64748B] tabular-nums">
+              {kpis.expiredCount} hết hạn · {kpis.expiringSoonCount} sắp hết hạn
+            </span>
+          </div>
+        </button>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 flex flex-col justify-between">
+          <div className="text-xs font-medium text-[#64748B]">
+            Cập nhật hàng loạt từ Excel
+          </div>
+          <div className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                downloadAccountingExcelTemplate();
+                onNotify('Đã tải file Excel mẫu (2 sheet)', 'success');
+              }}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#334155] bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>File mẫu</span>
+            </button>
+            <button
+              type="button"
+              disabled={isParsingExcel}
+              onClick={() => fileInputRef.current?.click()}
+              className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap disabled:opacity-60"
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span>{isParsingExcel ? 'Đang đọc...' : 'Nhập Excel'}</span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Panel */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+        {/* Mode Tabs & Actions */}
+        <div className="px-4 sm:px-5 pt-3.5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3 bg-[#F8FAFC]/70">
+          <div className="flex items-center gap-1 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setActiveTab('clients')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'clients'
+                  ? 'border-[#1D4ED8] text-[#1D4ED8] bg-white rounded-t-lg'
+                  : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <Building2 className="w-3.5 h-3.5 shrink-0" />
+              <span>Danh sách DN ({clients.length})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('accounts')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'accounts'
+                  ? 'border-[#1D4ED8] text-[#1D4ED8] bg-white rounded-t-lg'
+                  : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <Globe className="w-3.5 h-3.5 shrink-0" />
+              <span>Kho tài khoản Web ({kpis.totalAccounts})</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('tokens')}
+              className={`inline-flex items-center gap-1.5 px-3.5 py-2.5 text-xs font-semibold border-b-2 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === 'tokens'
+                  ? 'border-[#1D4ED8] text-[#1D4ED8] bg-white rounded-t-lg'
+                  : 'border-transparent text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <KeyRound className="w-3.5 h-3.5 shrink-0" />
+              <span>Thời hạn Token (CKS)</span>
+              {kpis.tokenAttentionCount > 0 && (
+                <span className="font-mono tabular-nums text-[11px] font-bold text-[#DC2626]">
+                  · {kpis.tokenAttentionCount} cần gia hạn
+                </span>
+              )}
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2 pb-2.5 shrink-0">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setShowExportMenu((v) => !v)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                <span>Xuất Excel</span>
+                <ChevronDown className="w-3 h-3 shrink-0" />
+              </button>
+              {showExportMenu && (
+                <div className="absolute right-0 top-full mt-1 w-60 bg-white border border-[#E2E8F0] rounded-lg shadow-lg z-20 py-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      exportAccountingClientsExcel(clients, tokenWarningDays, false);
+                      onNotify('Đã xuất Excel (ẩn mật khẩu & mã PIN)', 'success');
+                    }}
+                    className="w-full text-left px-3.5 py-2 hover:bg-[#F8FAFC] text-[#0F172A]"
+                  >
+                    <div className="font-medium">Xuất an toàn (ẩn mật khẩu)</div>
+                    <div className="text-[11px] text-[#64748B]">Che mật khẩu & PIN bằng ••••••••</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowExportMenu(false);
+                      exportAccountingClientsExcel(clients, tokenWarningDays, true);
+                      onNotify('Đã xuất Excel đầy đủ kèm mật khẩu', 'success');
+                    }}
+                    className="w-full text-left px-3.5 py-2 hover:bg-[#FFFBEB] text-[#92400E] border-t border-[#F1F5F9]"
+                  >
+                    <div className="font-medium">Xuất đầy đủ (kèm mật khẩu & PIN)</div>
+                    <div className="text-[11px] text-[#B45309]">Dùng để sao lưu hoặc chỉnh sửa rồi nhập lại</div>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={onAdd}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>Thêm khách hàng</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Filter Toolbar */}
+        <div className="px-4 sm:px-5 py-3 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+          <div className="relative flex-1 min-w-[220px] max-w-md">
+            <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder={
+                activeTab === 'accounts'
+                  ? 'Tìm theo MST, tên công ty, cổng web, tên đăng nhập...'
+                  : activeTab === 'tokens'
+                  ? 'Tìm theo MST, công ty, nhà cung cấp Token, số serial...'
+                  : 'Tìm theo MST, tên công ty, khách hàng, SĐT...'
+              }
+              className="w-full pl-9 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:outline-none focus:bg-white focus:border-[#1D4ED8]"
+            />
+          </div>
+
+          {/* Tab-specific filters */}
+          {activeTab === 'clients' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+              >
+                <option value="all">Mọi trạng thái</option>
+                {ACCOUNTING_CLIENT_STATUS_OPTIONS.map((opt) => (
+                  <option key={opt} value={opt}>
+                    {opt}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                value={cycleFilter}
+                onChange={(e) => setCycleFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+              >
+                <option value="all">Mọi kỳ kê khai</option>
+                <option value="Quý">Theo Quý</option>
+                <option value="Tháng">Theo Tháng</option>
+              </select>
+
+              {staffOptions.length > 0 && (
+                <select
+                  value={staffFilter}
+                  onChange={(e) => setStaffFilter(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                >
+                  <option value="all">Mọi nhân viên</option>
+                  {staffOptions.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+
+          {activeTab === 'accounts' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={webGroupFilter}
+                onChange={(e) => setWebGroupFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+              >
+                <option value="all">Mọi nhóm cổng</option>
+                {ACCOUNTING_WEB_GROUP_OPTIONS.map((g) => (
+                  <option key={g} value={g}>
+                    {g}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
+          {activeTab === 'tokens' && (
+            <div className="flex flex-wrap items-center gap-2.5">
+              {/* 30 / 45 days quick toggle */}
+              <div className="inline-flex items-center gap-1 p-0.5 bg-[#F1F5F9] rounded-lg border border-[#E2E8F0]">
+                <span className="text-[11px] font-medium text-[#64748B] pl-2 pr-1 whitespace-nowrap">
+                  Báo trước:
+                </span>
+                {TOKEN_WARNING_OPTIONS.map((days) => (
+                  <button
+                    key={days}
+                    type="button"
+                    onClick={() => onChangeTokenWarningDays(days)}
+                    className={`px-2.5 py-1 text-xs font-semibold rounded-md transition-colors whitespace-nowrap tabular-nums ${
+                      tokenWarningDays === days
+                        ? 'bg-white text-[#1D4ED8] shadow-xs'
+                        : 'text-[#64748B] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {days} ngày
+                  </button>
+                ))}
+              </div>
+
+              <select
+                value={tokenFilter}
+                onChange={(e) => setTokenFilter(e.target.value as TokenStatusFilter)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+              >
+                <option value="all">Tất cả Token ({clients.length})</option>
+                <option value="needs_attention">
+                  Cần gia hạn ({kpis.tokenAttentionCount})
+                </option>
+                <option value="expired">Đã hết hạn ({kpis.expiredCount})</option>
+                <option value="expiring_soon">
+                  Sắp hết hạn ≤ {tokenWarningDays} ngày ({kpis.expiringSoonCount})
+                </option>
+                <option value="ok">Còn hạn an toàn ({kpis.okCount})</option>
+                <option value="unknown">Chưa có hạn ({kpis.unknownCount})</option>
+              </select>
+
+              {tokenProviderOptions.length > 0 && (
+                <select
+                  value={tokenProviderFilter}
+                  onChange={(e) => setTokenProviderFilter(e.target.value)}
+                  className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                >
+                  <option value="all">Mọi nhà cung cấp</option>
+                  {tokenProviderOptions.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              )}
+            </div>
+          )}
+        </div>
+
+        {/* ============================================================ */}
+        {/* TAB 1: CLIENT DIRECTORY                                      */}
+        {/* ============================================================ */}
+        {activeTab === 'clients' && (
+          <>
+            {filteredClients.length === 0 ? (
+              <div className="py-14 px-6 text-center">
+                <Building2 className="w-8 h-8 text-[#94A3B8] mx-auto mb-2.5" />
+                <p className="text-sm font-medium text-[#0F172A]">
+                  {clients.length === 0
+                    ? 'Chưa có khách hàng Dịch vụ Kế toán nào'
+                    : 'Không tìm thấy doanh nghiệp phù hợp bộ lọc'}
+                </p>
+                <p className="text-xs text-[#64748B] mt-1 mb-4">
+                  {clients.length === 0
+                    ? 'Bạn có thể thêm từng doanh nghiệp hoặc nhập nhanh toàn bộ danh sách + tài khoản web bằng file Excel.'
+                    : 'Hãy thử xóa từ khóa tìm kiếm hoặc chuyển bộ lọc trạng thái.'}
+                </p>
+                {clients.length === 0 && (
+                  <div className="inline-flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>Nhập từ Excel</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={onAdd}
+                      className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      <span>Thêm khách hàng đầu tiên</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                      <th className="py-2.5 pl-4 pr-2 w-8" />
+                      <th className="py-2.5 px-3 whitespace-nowrap">MST</th>
+                      <th className="py-2.5 px-3">Doanh nghiệp</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Liên hệ / Phụ trách</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap text-right">Phí định kỳ</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Hạn Token (CKS)</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap text-right">TK Web</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9] text-[13px]">
+                    {filteredClients.map(({ client, tokenAlert }) => {
+                      const rowId = client.docId || client.mst;
+                      const isExpanded = Boolean(expandedClientIds[rowId]);
+                      const pinKey = `client-pin-${rowId}`;
+                      const showPin = Boolean(revealedSecrets[pinKey]);
+
+                      return (
+                        <React.Fragment key={rowId}>
+                          <tr
+                            className={`transition-colors ${
+                              isExpanded ? 'bg-[#F8FAFC]' : 'hover:bg-[#F8FAFC]/80'
+                            }`}
+                          >
+                            <td className="py-3 pl-4 pr-2 align-top">
+                              <button
+                                type="button"
+                                onClick={() => toggleExpand(rowId)}
+                                aria-label={isExpanded ? 'Thu gọn chi tiết' : 'Mở rộng chi tiết'}
+                                className="p-1 rounded text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60"
+                              >
+                                {isExpanded ? (
+                                  <ChevronDown className="w-4 h-4" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4" />
+                                )}
+                              </button>
+                            </td>
+
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-xs font-semibold text-[#1D4ED8] tabular-nums">
+                                  {client.mst}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => copyText(client.mst, `mst-${rowId}`, 'MST')}
+                                  className="text-[#94A3B8] hover:text-[#1D4ED8]"
+                                  title="Sao chép MST"
+                                >
+                                  {copiedKey === `mst-${rowId}` ? (
+                                    <Check className="w-3 h-3 text-[#16A34A]" />
+                                  ) : (
+                                    <Copy className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </div>
+                              <div
+                                className={`text-[11px] font-medium mt-0.5 ${
+                                  client.trang_thai === 'Đang phục vụ'
+                                    ? 'text-[#16A34A]'
+                                    : client.trang_thai === 'Tạm dừng'
+                                    ? 'text-[#D97706]'
+                                    : 'text-[#64748B]'
+                                }`}
+                              >
+                                {client.trang_thai}
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-3 align-top max-w-[280px]">
+                              <button
+                                type="button"
+                                onClick={() => toggleExpand(rowId)}
+                                className="text-left font-semibold text-[#0F172A] hover:text-[#1D4ED8] leading-snug block"
+                              >
+                                {client.ten_cty}
+                              </button>
+                              <div className="text-[11px] text-[#64748B] mt-0.5">
+                                Kê khai: <strong className="text-[#334155]">{client.ky_ke_khai}</strong>
+                                {client.ghi_chu ? ` · ${client.ghi_chu}` : ''}
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <div className="text-xs font-medium text-[#334155]">
+                                {client.ten_khach || '—'}
+                              </div>
+                              <div className="text-[11px] text-[#64748B] font-mono tabular-nums mt-0.5">
+                                {[client.sdt, client.nhan_vien ? `NV: ${client.nhan_vien}` : '']
+                                  .filter(Boolean)
+                                  .join(' · ') || '—'}
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                              <div className="font-mono tabular-nums font-semibold text-[#0F172A]">
+                                {client.phi_dich_vu > 0 ? formatFee(client.phi_dich_vu) : '—'}
+                              </div>
+                              <div className="text-[11px] text-[#64748B]">
+                                {client.phi_dich_vu > 0 ? `VNĐ / ${client.chu_ky_phi}` : client.chu_ky_phi}
+                              </div>
+                            </td>
+
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              {tokenAlert.level === 'unknown' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openQuickRenew(client)}
+                                  className="text-xs text-[#64748B] hover:text-[#1D4ED8] underline decoration-dashed"
+                                >
+                                  Chưa cập nhật
+                                </button>
+                              ) : (
+                                <div>
+                                  <div
+                                    className={`inline-flex items-center gap-1 text-xs font-semibold tabular-nums ${
+                                      tokenAlert.level === 'expired'
+                                        ? 'text-[#DC2626]'
+                                        : tokenAlert.level === 'expiring_soon'
+                                        ? 'text-[#B45309]'
+                                        : 'text-[#15803D]'
+                                    }`}
+                                  >
+                                    {tokenAlert.level === 'expired' ? (
+                                      <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                                    ) : tokenAlert.level === 'expiring_soon' ? (
+                                      <BellRing className="w-3.5 h-3.5 shrink-0" />
+                                    ) : (
+                                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                                    )}
+                                    <span className="font-mono">{tokenAlert.expiryDateLabel}</span>
+                                  </div>
+                                  <div className="text-[11px] text-[#64748B] mt-0.5">
+                                    {tokenAlert.shortLabel}
+                                    {client.token_nha_cung_cap ? ` · ${client.token_nha_cung_cap}` : ''}
+                                  </div>
+                                </div>
+                              )}
+                            </td>
+
+                            <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                              <button
+                                type="button"
+                                onClick={() => toggleExpand(rowId)}
+                                className="inline-flex items-center gap-1 text-xs font-mono font-semibold text-[#1D4ED8] hover:underline tabular-nums"
+                              >
+                                <Globe className="w-3.5 h-3.5 shrink-0" />
+                                <span>{client.web_accounts.length} cổng</span>
+                              </button>
+                            </td>
+
+                            <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => onEdit(client, 'accounts')}
+                                  title="Quản lý tài khoản web"
+                                  className="px-2 py-1 text-xs font-medium text-[#334155] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md transition-colors"
+                                >
+                                  TK Web
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => openQuickRenew(client)}
+                                  title="Cập nhật / gia hạn Token"
+                                  className="px-2 py-1 text-xs font-medium text-[#334155] hover:text-[#B45309] hover:bg-[#FFFBEB] rounded-md transition-colors"
+                                >
+                                  Token
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onEdit(client, 'general')}
+                                  aria-label="Chỉnh sửa"
+                                  className="p-1.5 text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md transition-colors"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => onDelete(client)}
+                                  aria-label="Xóa"
+                                  className="p-1.5 text-[#64748B] hover:text-[#DC2626] hover:bg-[#FFF1F2] rounded-md transition-colors"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+
+                          {/* Expanded drawer: Token details + Web Accounts list */}
+                          {isExpanded && (
+                            <tr className="bg-[#F8FAFC]/80">
+                              <td colSpan={8} className="px-6 py-4 border-t border-[#E2E8F0]">
+                                <div className="space-y-4">
+                                  {/* Token Strip */}
+                                  <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
+                                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+                                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A]">
+                                        <KeyRound className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                                        Chữ ký số (Token):
+                                      </span>
+                                      <span className="text-[#334155]">
+                                        NCC: <strong>{client.token_nha_cung_cap || '—'}</strong>
+                                      </span>
+                                      <span className="text-[#334155] font-mono">
+                                        Serial: {client.token_serial || '—'}
+                                      </span>
+                                      <span className="inline-flex items-center gap-1 text-[#334155]">
+                                        PIN:{' '}
+                                        <span className="font-mono font-semibold text-[#0F172A]">
+                                          {client.token_pin
+                                            ? showPin
+                                              ? client.token_pin
+                                              : '••••••••'
+                                            : '—'}
+                                        </span>
+                                        {client.token_pin && (
+                                          <>
+                                            <button
+                                              type="button"
+                                              onClick={() => toggleSecret(pinKey)}
+                                              className="p-0.5 text-[#64748B] hover:text-[#0F172A]"
+                                              title={showPin ? 'Ẩn PIN' : 'Hiện PIN'}
+                                            >
+                                              {showPin ? (
+                                                <EyeOff className="w-3.5 h-3.5" />
+                                              ) : (
+                                                <Eye className="w-3.5 h-3.5" />
+                                              )}
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                copyText(client.token_pin, `copy-${pinKey}`, 'Mã PIN Token')
+                                              }
+                                              className="p-0.5 text-[#64748B] hover:text-[#1D4ED8]"
+                                              title="Sao chép mã PIN"
+                                            >
+                                              {copiedKey === `copy-${pinKey}` ? (
+                                                <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                              ) : (
+                                                <Copy className="w-3.5 h-3.5" />
+                                              )}
+                                            </button>
+                                          </>
+                                        )}
+                                      </span>
+                                      <span className="text-[#64748B]">
+                                        Nơi giữ: {client.token_noi_giu || 'Văn phòng giữ'}
+                                      </span>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => openQuickRenew(client)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D4ED8] bg-white hover:bg-[#EFF6FF] border border-[#BFDBFE] rounded-md whitespace-nowrap"
+                                    >
+                                      <CalendarPlus className="w-3.5 h-3.5" />
+                                      <span>Cập nhật / Gia hạn Token</span>
+                                    </button>
+                                  </div>
+
+                                  {/* Web Accounts Table */}
+                                  <div>
+                                    <div className="flex items-center justify-between gap-2 mb-2">
+                                      <span className="text-xs font-semibold text-[#0F172A]">
+                                        Danh sách tài khoản trang web ({client.web_accounts.length})
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => onEdit(client, 'accounts')}
+                                        className="text-xs font-medium text-[#1D4ED8] hover:underline"
+                                      >
+                                        + Thêm / sửa tài khoản web
+                                      </button>
+                                    </div>
+                                    {client.web_accounts.length === 0 ? (
+                                      <div className="text-xs text-[#64748B] py-3">
+                                        Chưa lưu tài khoản trang web nào cho doanh nghiệp này.
+                                      </div>
+                                    ) : (
+                                      <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-x-auto">
+                                        <table className="w-full text-left border-collapse text-xs">
+                                          <thead>
+                                            <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B]">
+                                              <th className="py-2 px-3 whitespace-nowrap">Nhóm cổng</th>
+                                              <th className="py-2 px-3">Trang web</th>
+                                              <th className="py-2 px-3 whitespace-nowrap">Tên đăng nhập</th>
+                                              <th className="py-2 px-3 whitespace-nowrap">Mật khẩu</th>
+                                              <th className="py-2 px-3 whitespace-nowrap">Mã PIN</th>
+                                              <th className="py-2 px-3">Ghi chú</th>
+                                            </tr>
+                                          </thead>
+                                          <tbody className="divide-y divide-[#F1F5F9]">
+                                            {client.web_accounts.map((acc) => {
+                                              const sKey = `exp-${rowId}-${acc.id}`;
+                                              const isVis = Boolean(revealedSecrets[sKey]);
+                                              const safeUrl = isSafeHttpUrl(acc.url) ? acc.url : '';
+                                              return (
+                                                <tr key={acc.id} className="hover:bg-[#F8FAFC]">
+                                                  <td className="py-2 px-3 font-medium text-[#334155] whitespace-nowrap">
+                                                    {acc.nhom}
+                                                  </td>
+                                                  <td className="py-2 px-3">
+                                                    <div className="flex items-center gap-1.5">
+                                                      <span className="font-medium text-[#0F172A]">
+                                                        {acc.ten_trang || acc.nhom}
+                                                      </span>
+                                                      {safeUrl && (
+                                                        <a
+                                                          href={safeUrl}
+                                                          target="_blank"
+                                                          rel="noopener noreferrer"
+                                                          className="text-[#1D4ED8] hover:text-[#1E40AF]"
+                                                          title={safeUrl}
+                                                        >
+                                                          <ExternalLink className="w-3 h-3" />
+                                                        </a>
+                                                      )}
+                                                    </div>
+                                                  </td>
+                                                  <td className="py-2 px-3 font-mono whitespace-nowrap">
+                                                    {acc.ten_dang_nhap ? (
+                                                      <span className="inline-flex items-center gap-1.5">
+                                                        <span>{acc.ten_dang_nhap}</span>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() =>
+                                                            copyText(
+                                                              acc.ten_dang_nhap,
+                                                              `u-${sKey}`,
+                                                              'Tên đăng nhập'
+                                                            )
+                                                          }
+                                                          className="text-[#94A3B8] hover:text-[#1D4ED8]"
+                                                          title="Chép tên đăng nhập"
+                                                        >
+                                                          {copiedKey === `u-${sKey}` ? (
+                                                            <Check className="w-3 h-3 text-[#16A34A]" />
+                                                          ) : (
+                                                            <Copy className="w-3 h-3" />
+                                                          )}
+                                                        </button>
+                                                      </span>
+                                                    ) : (
+                                                      '—'
+                                                    )}
+                                                  </td>
+                                                  <td className="py-2 px-3 font-mono whitespace-nowrap">
+                                                    {acc.mat_khau ? (
+                                                      <span className="inline-flex items-center gap-1.5">
+                                                        <span>
+                                                          {isVis ? acc.mat_khau : '••••••••'}
+                                                        </span>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() => toggleSecret(sKey)}
+                                                          className="text-[#94A3B8] hover:text-[#0F172A]"
+                                                          title={isVis ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                                                        >
+                                                          {isVis ? (
+                                                            <EyeOff className="w-3.5 h-3.5" />
+                                                          ) : (
+                                                            <Eye className="w-3.5 h-3.5" />
+                                                          )}
+                                                        </button>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() =>
+                                                            copyText(
+                                                              acc.mat_khau,
+                                                              `p-${sKey}`,
+                                                              'Mật khẩu'
+                                                            )
+                                                          }
+                                                          className="text-[#94A3B8] hover:text-[#1D4ED8]"
+                                                          title="Chép mật khẩu"
+                                                        >
+                                                          {copiedKey === `p-${sKey}` ? (
+                                                            <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                                          ) : (
+                                                            <Copy className="w-3.5 h-3.5" />
+                                                          )}
+                                                        </button>
+                                                      </span>
+                                                    ) : (
+                                                      '—'
+                                                    )}
+                                                  </td>
+                                                  <td className="py-2 px-3 font-mono whitespace-nowrap">
+                                                    {acc.ma_pin ? (
+                                                      <span className="inline-flex items-center gap-1.5">
+                                                        <span>{isVis ? acc.ma_pin : '••••••'}</span>
+                                                        <button
+                                                          type="button"
+                                                          onClick={() =>
+                                                            copyText(
+                                                              acc.ma_pin,
+                                                              `pin-${sKey}`,
+                                                              'Mã PIN'
+                                                            )
+                                                          }
+                                                          className="text-[#94A3B8] hover:text-[#1D4ED8]"
+                                                          title="Chép mã PIN"
+                                                        >
+                                                          {copiedKey === `pin-${sKey}` ? (
+                                                            <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                                          ) : (
+                                                            <Copy className="w-3.5 h-3.5" />
+                                                          )}
+                                                        </button>
+                                                      </span>
+                                                    ) : (
+                                                      '—'
+                                                    )}
+                                                  </td>
+                                                  <td className="py-2 px-3 text-[#64748B]">
+                                                    {acc.ghi_chu || '—'}
+                                                  </td>
+                                                </tr>
+                                              );
+                                            })}
+                                          </tbody>
+                                        </table>
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 2: CENTRALIZED WEB ACCOUNTS VAULT                        */}
+        {/* ============================================================ */}
+        {activeTab === 'accounts' && (
+          <>
+            {flattenedAccounts.length === 0 ? (
+              <div className="py-14 px-6 text-center">
+                <Globe className="w-8 h-8 text-[#94A3B8] mx-auto mb-2.5" />
+                <p className="text-sm font-medium text-[#0F172A]">
+                  Chưa có tài khoản trang web nào khớp điều kiện tìm kiếm
+                </p>
+                <p className="text-xs text-[#64748B] mt-1">
+                  Nhập từ Excel (sheet Tai_Khoan_Web) hoặc mở chi tiết doanh nghiệp để lưu tài khoản Thuế ĐT, Hóa đơn ĐT, BHXH...
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                      <th className="py-2.5 px-4 whitespace-nowrap">MST / Doanh nghiệp</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Nhóm cổng</th>
+                      <th className="py-2.5 px-3">Trang web & Đường dẫn</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Tên đăng nhập</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Mật khẩu</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Mã PIN</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Sửa</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9] text-xs">
+                    {flattenedAccounts.map(({ client, account, rowKey }) => {
+                      const isVis = Boolean(revealedSecrets[rowKey]);
+                      const safeUrl = isSafeHttpUrl(account.url) ? account.url : '';
+                      return (
+                        <tr key={rowKey} className="hover:bg-[#F8FAFC]">
+                          <td className="py-3 px-4 max-w-[260px]">
+                            <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                              {client.mst}
+                            </div>
+                            <div className="text-[#0F172A] font-medium truncate" title={client.ten_cty}>
+                              {client.ten_cty}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 font-medium text-[#334155] whitespace-nowrap">
+                            {account.nhom}
+                          </td>
+                          <td className="py-3 px-3 max-w-[240px]">
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-medium text-[#0F172A] truncate">
+                                {account.ten_trang || account.nhom}
+                              </span>
+                              {safeUrl && (
+                                <a
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="text-[#1D4ED8] hover:text-[#1E40AF] shrink-0"
+                                  title={`Mở ${safeUrl}`}
+                                >
+                                  <ExternalLink className="w-3.5 h-3.5" />
+                                </a>
+                              )}
+                            </div>
+                            {account.ghi_chu && (
+                              <div className="text-[11px] text-[#64748B] truncate mt-0.5">
+                                {account.ghi_chu}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-3 font-mono whitespace-nowrap">
+                            {account.ten_dang_nhap ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="text-[#0F172A]">{account.ten_dang_nhap}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyText(
+                                      account.ten_dang_nhap,
+                                      `vu-${rowKey}`,
+                                      'Tên đăng nhập'
+                                    )
+                                  }
+                                  className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
+                                  title="Sao chép tên đăng nhập"
+                                >
+                                  {copiedKey === `vu-${rowKey}` ? (
+                                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="py-3 px-3 font-mono whitespace-nowrap">
+                            {account.mat_khau ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span className="text-[#0F172A]">
+                                  {isVis ? account.mat_khau : '••••••••'}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => toggleSecret(rowKey)}
+                                  className="p-1 text-[#94A3B8] hover:text-[#0F172A] rounded"
+                                  title={isVis ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                                >
+                                  {isVis ? (
+                                    <EyeOff className="w-3.5 h-3.5" />
+                                  ) : (
+                                    <Eye className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyText(account.mat_khau, `vp-${rowKey}`, 'Mật khẩu')
+                                  }
+                                  className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
+                                  title="Sao chép mật khẩu"
+                                >
+                                  {copiedKey === `vp-${rowKey}` ? (
+                                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="py-3 px-3 font-mono whitespace-nowrap">
+                            {account.ma_pin ? (
+                              <span className="inline-flex items-center gap-1.5">
+                                <span>{isVis ? account.ma_pin : '••••••'}</span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyText(account.ma_pin, `vpin-${rowKey}`, 'Mã PIN')
+                                  }
+                                  className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
+                                  title="Sao chép mã PIN"
+                                >
+                                  {copiedKey === `vpin-${rowKey}` ? (
+                                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </span>
+                            ) : (
+                              '—'
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => onEdit(client, 'accounts')}
+                              className="p-1.5 text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md"
+                              title="Chỉnh sửa tài khoản của doanh nghiệp này"
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ============================================================ */}
+        {/* TAB 3: USB TOKEN EXPIRY TRACKER (30 / 45 DAYS)               */}
+        {/* ============================================================ */}
+        {activeTab === 'tokens' && (
+          <>
+            {/* Quick status filter bar */}
+            <div className="px-4 sm:px-5 py-3 bg-[#F8FAFC] border-b border-[#E2E8F0] grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <button
+                type="button"
+                onClick={() =>
+                  setTokenFilter((prev) => (prev === 'expired' ? 'all' : 'expired'))
+                }
+                className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors ${
+                  tokenFilter === 'expired'
+                    ? 'bg-[#FFF1F2] border-[#FDA4AF]'
+                    : 'bg-white border-[#E2E8F0] hover:border-[#FECDD3]'
+                }`}
+              >
+                <div className="text-[11px] font-medium text-[#BE123C]">Đã hết hạn Token</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-[#DC2626]">
+                  {kpis.expiredCount}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setTokenFilter((prev) => (prev === 'expiring_soon' ? 'all' : 'expiring_soon'))
+                }
+                className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors ${
+                  tokenFilter === 'expiring_soon'
+                    ? 'bg-[#FFFBEB] border-[#FCD34D]'
+                    : 'bg-white border-[#E2E8F0] hover:border-[#FDE68A]'
+                }`}
+              >
+                <div className="text-[11px] font-medium text-[#B45309]">
+                  Sắp hết hạn (≤ {tokenWarningDays} ngày)
+                </div>
+                <div className="text-lg font-bold font-mono tabular-nums text-[#D97706]">
+                  {kpis.expiringSoonCount}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setTokenFilter((prev) => (prev === 'ok' ? 'all' : 'ok'))}
+                className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors ${
+                  tokenFilter === 'ok'
+                    ? 'bg-[#F0FDF4] border-[#86EFAC]'
+                    : 'bg-white border-[#E2E8F0] hover:border-[#BBF7D0]'
+                }`}
+              >
+                <div className="text-[11px] font-medium text-[#15803D]">Còn hạn an toàn</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-[#16A34A]">
+                  {kpis.okCount}
+                </div>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  setTokenFilter((prev) => (prev === 'unknown' ? 'all' : 'unknown'))
+                }
+                className={`text-left px-3.5 py-2.5 rounded-lg border transition-colors ${
+                  tokenFilter === 'unknown'
+                    ? 'bg-[#F1F5F9] border-[#94A3B8]'
+                    : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
+                }`}
+              >
+                <div className="text-[11px] font-medium text-[#475569]">Chưa có ngày hết hạn</div>
+                <div className="text-lg font-bold font-mono tabular-nums text-[#475569]">
+                  {kpis.unknownCount}
+                </div>
+              </button>
+            </div>
+
+            {filteredTokens.length === 0 ? (
+              <div className="py-12 px-6 text-center">
+                <CheckCircle2 className="w-8 h-8 text-[#16A34A] mx-auto mb-2" />
+                <p className="text-sm font-medium text-[#0F172A]">
+                  Không có Token nào thuộc nhóm đang chọn
+                </p>
+                <p className="text-xs text-[#64748B] mt-1">
+                  Đổi bộ lọc sang &ldquo;Tất cả Token&rdquo; hoặc điều chỉnh ngưỡng cảnh báo 30 / 45 ngày.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                      <th className="py-2.5 px-4 whitespace-nowrap">MST / Doanh nghiệp</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">NCC & Serial</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Mã PIN / Nơi giữ</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Ngày hết hạn</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái cảnh báo</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác nhanh</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9] text-xs">
+                    {filteredTokens.map(({ client, tokenAlert }) => {
+                      const rowId = client.docId || client.mst;
+                      const pinKey = `tok-pin-${rowId}`;
+                      const showPin = Boolean(revealedSecrets[pinKey]);
+                      const remindKey = `tok-msg-${rowId}`;
+                      const rowTint =
+                        tokenAlert.level === 'expired'
+                          ? 'bg-[#FFF1F2]/40 hover:bg-[#FFF1F2]/65'
+                          : tokenAlert.level === 'expiring_soon'
+                          ? 'bg-[#FFFBEB]/45 hover:bg-[#FEF3C7]/45'
+                          : 'hover:bg-[#F8FAFC]';
+
+                      return (
+                        <tr key={rowId} className={`transition-colors ${rowTint}`}>
+                          <td className="py-3 px-4 max-w-[260px]">
+                            <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                              {client.mst}
+                            </div>
+                            <div className="font-semibold text-[#0F172A] truncate" title={client.ten_cty}>
+                              {client.ten_cty}
+                            </div>
+                            {(client.ten_khach || client.sdt) && (
+                              <div className="text-[11px] text-[#64748B] truncate">
+                                {[client.ten_khach, client.sdt].filter(Boolean).join(' · ')}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="font-medium text-[#0F172A]">
+                              {client.token_nha_cung_cap || 'Chưa rõ NCC'}
+                            </div>
+                            <div className="text-[11px] font-mono text-[#64748B]">
+                              {client.token_serial || '—'}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1.5 font-mono text-[#0F172A]">
+                              <span>
+                                {client.token_pin ? (showPin ? client.token_pin : '••••••••') : '—'}
+                              </span>
+                              {client.token_pin && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSecret(pinKey)}
+                                    className="text-[#94A3B8] hover:text-[#0F172A]"
+                                    title={showPin ? 'Ẩn PIN' : 'Hiện PIN'}
+                                  >
+                                    {showPin ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyText(client.token_pin, `cp-${pinKey}`, 'Mã PIN Token')
+                                    }
+                                    className="text-[#94A3B8] hover:text-[#1D4ED8]"
+                                    title="Chép mã PIN"
+                                  >
+                                    {copiedKey === `cp-${pinKey}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                            <div className="text-[11px] text-[#64748B] mt-0.5">
+                              {client.token_noi_giu || 'Văn phòng giữ'}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap font-mono tabular-nums">
+                            <div className="font-semibold text-[#0F172A]">
+                              {tokenAlert.expiryDateLabel || '—'}
+                            </div>
+                            {client.token_ngay_cap && (
+                              <div className="text-[11px] text-[#64748B]">
+                                Cấp: {formatDateDisplay(client.token_ngay_cap)}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap">
+                            <div
+                              className={`inline-flex items-center gap-1.5 font-semibold tabular-nums ${
+                                tokenAlert.level === 'expired'
+                                  ? 'text-[#DC2626]'
+                                  : tokenAlert.level === 'expiring_soon'
+                                  ? 'text-[#B45309]'
+                                  : tokenAlert.level === 'ok'
+                                  ? 'text-[#15803D]'
+                                  : 'text-[#64748B]'
+                              }`}
+                            >
+                              {tokenAlert.level === 'expired' ? (
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                              ) : tokenAlert.level === 'expiring_soon' ? (
+                                <BellRing className="w-3.5 h-3.5 shrink-0" />
+                              ) : tokenAlert.level === 'ok' ? (
+                                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              ) : null}
+                              <span>{tokenAlert.shortLabel}</span>
+                            </div>
+                            {client.token_ghi_chu && (
+                              <div className="text-[11px] text-[#64748B] max-w-[200px] truncate mt-0.5">
+                                {client.token_ghi_chu}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {tokenAlert.level !== 'unknown' && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyText(
+                                      buildTokenRenewalMessage(client, tokenAlert),
+                                      remindKey,
+                                      'tin nhắn nhắc gia hạn Token'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-md transition-colors whitespace-nowrap"
+                                  title="Sao chép tin nhắn nhắc khách hàng gia hạn Token qua Zalo/SMS"
+                                >
+                                  {copiedKey === remindKey ? (
+                                    <Check className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                                  ) : (
+                                    <MessageSquareText className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                                  )}
+                                  <span>{copiedKey === remindKey ? 'Đã chép' : 'Chép tin nhắc'}</span>
+                                </button>
+                              )}
+
+                              <button
+                                type="button"
+                                onClick={() => openQuickRenew(client)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap"
+                              >
+                                <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                                <span>Gia hạn</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* Excel Preview & Merge Modal */}
+      <AccountingExcelImportModal
+        isOpen={excelPreviewResult !== null}
+        parseResult={excelPreviewResult}
+        onClose={() => setExcelPreviewResult(null)}
+        onConfirmImport={onImportExcel}
+      />
+
+      {/* Quick Token Renewal Modal */}
+      {renewTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-lg overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#0F172A] truncate">
+                  Cập nhật / Gia hạn Chữ ký số (Token)
+                </h3>
+                <p className="text-xs text-[#64748B] truncate mt-0.5">
+                  <span className="font-mono text-[#1D4ED8]">{renewTarget.mst}</span> ·{' '}
+                  {renewTarget.ten_cty}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRenewTarget(null)}
+                className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitRenew} className="p-5 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Nhà cung cấp (CA)
+                  </label>
+                  <input
+                    type="text"
+                    list="quick-renew-providers"
+                    value={renewForm.token_nha_cung_cap}
+                    onChange={(e) =>
+                      setRenewForm((p) => ({ ...p, token_nha_cung_cap: e.target.value }))
+                    }
+                    placeholder="Viettel-CA, VNPT-CA..."
+                    className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                  <datalist id="quick-renew-providers">
+                    {TOKEN_PROVIDER_SUGGESTIONS.map((p) => (
+                      <option key={p} value={p} />
+                    ))}
+                  </datalist>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Số Serial Token
+                  </label>
+                  <input
+                    type="text"
+                    value={renewForm.token_serial}
+                    onChange={(e) =>
+                      setRenewForm((p) => ({ ...p, token_serial: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Mã PIN Token
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showRenewPin ? 'text' : 'password'}
+                      value={renewForm.token_pin}
+                      onChange={(e) =>
+                        setRenewForm((p) => ({ ...p, token_pin: e.target.value }))
+                      }
+                      className="w-full pl-3 pr-8 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRenewPin((v) => !v)}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B]"
+                    >
+                      {showRenewPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    </button>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Nơi giữ Token
+                  </label>
+                  <select
+                    value={renewForm.token_noi_giu}
+                    onChange={(e) =>
+                      setRenewForm((p) => ({
+                        ...p,
+                        token_noi_giu: e.target.value as TokenHolderType,
+                      }))
+                    }
+                    className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                  >
+                    {TOKEN_HOLDER_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-2 border-t border-[#F1F5F9]">
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Ngày cấp / gia hạn
+                  </label>
+                  <input
+                    type="date"
+                    value={renewForm.token_ngay_cap}
+                    onChange={(e) =>
+                      setRenewForm((p) => ({ ...p, token_ngay_cap: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Ngày hết hạn mới <span className="text-[#DC2626]">*</span>
+                  </label>
+                  <input
+                    type="date"
+                    value={renewForm.token_ngay_het_han}
+                    onChange={(e) =>
+                      setRenewForm((p) => ({ ...p, token_ngay_het_han: e.target.value }))
+                    }
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[11px] text-[#64748B]">Gia hạn nhanh từ hạn hiện tại/hôm nay:</span>
+                {[1, 2, 3].map((yrs) => (
+                  <button
+                    key={yrs}
+                    type="button"
+                    onClick={() =>
+                      setRenewForm((p) => ({
+                        ...p,
+                        token_ngay_cap: getTodayIsoDate(),
+                        token_ngay_het_han: addYearsToIsoDate(
+                          renewTarget.token_ngay_het_han,
+                          yrs
+                        ),
+                      }))
+                    }
+                    className="px-2.5 py-1 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-md whitespace-nowrap"
+                  >
+                    +{yrs} năm
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">
+                  Ghi chú Token
+                </label>
+                <input
+                  type="text"
+                  value={renewForm.token_ghi_chu}
+                  onChange={(e) =>
+                    setRenewForm((p) => ({ ...p, token_ghi_chu: e.target.value }))
+                  }
+                  placeholder="VD: Đã gia hạn gói 3 năm ngày..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setRenewTarget(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingRenew}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-60"
+                >
+                  {isSavingRenew ? 'Đang lưu...' : 'Lưu gia hạn Token'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

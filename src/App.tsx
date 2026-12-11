@@ -12,6 +12,14 @@ import {
 } from 'firebase/firestore';
 import { Menu, Plus, ShieldCheck } from 'lucide-react';
 import {
+  AccountingClient,
+  AccountingClientStatus,
+  AccountingDebt,
+  AccountingDebtStatus,
+  AccountingFilingCycle,
+  AccountingTaxFiling,
+  AccountingTaxItem,
+  AccountingWebAccount,
   AllowedMember,
   AuditAction,
   AuditLogRecord,
@@ -25,7 +33,10 @@ import {
   SmtpDevSettings,
   SmtpMessageSummary,
   SuspensionRecord,
+  TaxFilingPeriodType,
   ToastItem,
+  TokenHolderType,
+  TokenWarningDays,
   ViewKey,
   VirtualMailbox,
 } from './types';
@@ -44,32 +55,49 @@ import {
 } from './firebase';
 import {
   addAllowedMemberDoc,
+  createAccountingClientDoc,
   createJobDoc,
   createSuspensionDoc,
+  deleteAccountingClientDoc,
+  deleteAccountingDebtDoc,
   deleteJobDoc,
   deleteSavedEmailDoc,
   deleteSavedEmailsBatch,
   deleteSuspensionDoc,
   deleteVirtualMailboxDoc,
+  generateAccountingDebtsBatch,
+  importAccountingClientsFromExcel,
   importJobsToFirestore,
   importSuspensionsToFirestore,
   logSentEmailAudit,
+  quickRenewClientTokenDoc,
+  recordAccountingDebtPaymentDoc,
   recordJobPaymentDoc,
   removeAllowedMemberDoc,
+  saveAccountingDebtDoc,
   saveEmailArchiveDoc,
   saveSmtpDevSettingsDoc,
   syncVirtualMailboxesBatch,
   toggleVirtualMailboxPinDoc,
+  updateAccountingClientDoc,
   updateAllowedMemberDoc,
   updateJobDoc,
   updateJobProgressDoc,
   updateSavedEmailNoteDoc,
   updateSuspensionDoc,
+  upsertAccountingTaxFilingDoc,
   upsertVirtualMailboxDoc,
 } from './utils/firestoreService';
 import { formatFee, getDeadlineInfo, isDebtProgress } from './utils/formatters';
 import { formatBytes } from './utils/smtpDevApi';
 import { computeFirebaseStorageStats } from './utils/storageStats';
+import {
+  buildUnifiedAccountingDebts,
+  computeTokenExpiryAlert,
+  ExcelImportParseResult,
+  getDefaultTaxPeriod,
+  isTaxItemComplete,
+} from './utils/accountingHelpers';
 import {
   buildSuspensionCompanySummaries,
   extractSuspensionJobs,
@@ -83,6 +111,13 @@ import {
   SuspensionStatsStatusFilter,
   SuspensionStatsView,
 } from './components/SuspensionStatsView';
+import {
+  AccountingClientsTab,
+  AccountingClientsView,
+} from './components/AccountingClientsView';
+import { AccountingTaxView } from './components/AccountingTaxView';
+import { AccountingDebtView } from './components/AccountingDebtView';
+import { AccountingClientModal } from './components/AccountingClientModal';
 import { VirtualMailView } from './components/VirtualMailView';
 import { GoogleDriveView } from './components/GoogleDriveView';
 import { AuditLogsView } from './components/AuditLogsView';
@@ -103,12 +138,23 @@ function tsToMs(val: unknown): number {
 }
 
 const SUSPENSION_WARNING_STORAGE_KEY = 'hsdn_suspension_warning_days';
+const TOKEN_WARNING_STORAGE_KEY = 'hsdn_token_warning_days';
 
 function loadSavedSuspensionWarningDays(): SuspensionWarningDays {
   try {
     const raw = window.localStorage.getItem(SUSPENSION_WARNING_STORAGE_KEY);
     if (raw === '60') return 60;
     if (raw === '90') return 90;
+  } catch {
+    // Ignore storage errors
+  }
+  return 30;
+}
+
+function loadSavedTokenWarningDays(): TokenWarningDays {
+  try {
+    const raw = window.localStorage.getItem(TOKEN_WARNING_STORAGE_KEY);
+    if (raw === '45') return 45;
   } catch {
     // Ignore storage errors
   }
@@ -141,6 +187,9 @@ export default function App() {
   const [smtpSettingsLoaded, setSmtpSettingsLoaded] = useState(false);
   const [virtualMailboxes, setVirtualMailboxes] = useState<VirtualMailbox[]>([]);
   const [savedEmails, setSavedEmails] = useState<SavedEmailRecord[]>([]);
+  const [accountingClients, setAccountingClients] = useState<AccountingClient[]>([]);
+  const [accountingTaxFilings, setAccountingTaxFilings] = useState<AccountingTaxFiling[]>([]);
+  const [accountingDebts, setAccountingDebts] = useState<AccountingDebt[]>([]);
   const [isLoadingData, setIsLoadingData] = useState(true);
 
   const [pendingJobDeadlineFilter, setPendingJobDeadlineFilter] =
@@ -151,6 +200,10 @@ export default function App() {
     useState<SuspensionWarningDays>(loadSavedSuspensionWarningDays);
   const [pendingSuspensionFilter, setPendingSuspensionFilter] =
     useState<SuspensionStatsStatusFilter>('all');
+  const [tokenWarningDays, setTokenWarningDays] =
+    useState<TokenWarningDays>(loadSavedTokenWarningDays);
+  const [pendingAccountingClientsTab, setPendingAccountingClientsTab] =
+    useState<AccountingClientsTab | null>(null);
 
   // Modals
   const [jobModalOpen, setJobModalOpen] = useState(false);
@@ -163,6 +216,13 @@ export default function App() {
   const [editingSuspensionIndex, setEditingSuspensionIndex] = useState<number | null>(
     null
   );
+
+  const [accountingClientModalOpen, setAccountingClientModalOpen] = useState(false);
+  const [editingAccountingClient, setEditingAccountingClient] =
+    useState<AccountingClient | null>(null);
+  const [accountingClientModalTab, setAccountingClientModalTab] = useState<
+    'general' | 'token' | 'accounts'
+  >('general');
 
   const [dialog, setDialog] = useState<DialogState>({
     isOpen: false,
@@ -205,6 +265,15 @@ export default function App() {
     []
   );
 
+  const handleChangeTokenWarningDays = useCallback((days: TokenWarningDays) => {
+    setTokenWarningDays(days);
+    try {
+      window.localStorage.setItem(TOKEN_WARNING_STORAGE_KEY, String(days));
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
   const handleOpenRenewalJob = useCallback((draft: JobRecord) => {
     setEditingJobIndex(null);
     setDuplicatingJobIndex(null);
@@ -227,6 +296,9 @@ export default function App() {
         setSmtpSettingsLoaded(false);
         setVirtualMailboxes([]);
         setSavedEmails([]);
+        setAccountingClients([]);
+        setAccountingTaxFilings([]);
+        setAccountingDebts([]);
         setIsLoadingData(false);
       } else {
         setAccessStatus('checking');
@@ -272,6 +344,9 @@ export default function App() {
           setSmtpSettingsLoaded(false);
           setVirtualMailboxes([]);
           setSavedEmails([]);
+          setAccountingClients([]);
+          setAccountingTaxFilings([]);
+          setAccountingDebts([]);
         }
       },
       async () => {
@@ -526,6 +601,160 @@ export default function App() {
       }
     );
 
+    const accountingClientsQuery = query(
+      collection(db, 'accountingClients'),
+      orderBy('updatedAt', 'desc'),
+      limit(500)
+    );
+    const unsubAccountingClients = onSnapshot(
+      accountingClientsQuery,
+      (snapshot) => {
+        const list: AccountingClient[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          const rawAccounts = Array.isArray(data.web_accounts)
+            ? (data.web_accounts as Array<Partial<AccountingWebAccount>>)
+                .filter((acc) => Boolean(acc && typeof acc === 'object'))
+                .map((acc) => ({
+                  id: typeof acc.id === 'string' ? acc.id : '',
+                  nhom: (acc.nhom || 'Khác') as AccountingWebAccount['nhom'],
+                  ten_trang: typeof acc.ten_trang === 'string' ? acc.ten_trang : '',
+                  url: typeof acc.url === 'string' ? acc.url : '',
+                  ten_dang_nhap:
+                    typeof acc.ten_dang_nhap === 'string' ? acc.ten_dang_nhap : '',
+                  mat_khau: typeof acc.mat_khau === 'string' ? acc.mat_khau : '',
+                  ma_pin: typeof acc.ma_pin === 'string' ? acc.ma_pin : '',
+                  ghi_chu: typeof acc.ghi_chu === 'string' ? acc.ghi_chu : '',
+                }))
+            : [];
+          return {
+            docId: d.id,
+            mst: data.mst || '',
+            ten_cty: data.ten_cty || '',
+            ten_khach: data.ten_khach || '',
+            sdt: data.sdt || '',
+            email: data.email || '',
+            dia_chi: data.dia_chi || '',
+            nhan_vien: data.nhan_vien || '',
+            trang_thai: (data.trang_thai || 'Đang phục vụ') as AccountingClientStatus,
+            ngay_bat_dau: data.ngay_bat_dau || '',
+            ky_ke_khai: (data.ky_ke_khai === 'Tháng'
+              ? 'Tháng'
+              : 'Quý') as AccountingFilingCycle,
+            chu_ky_phi: (data.chu_ky_phi === 'Tháng'
+              ? 'Tháng'
+              : 'Quý') as AccountingFilingCycle,
+            phi_dich_vu: typeof data.phi_dich_vu === 'number' ? data.phi_dich_vu : 0,
+            custom_tax_types: Array.isArray(data.custom_tax_types)
+              ? data.custom_tax_types.filter((x: unknown): x is string => typeof x === 'string')
+              : [],
+            ghi_chu: data.ghi_chu || '',
+            token_nha_cung_cap: data.token_nha_cung_cap || '',
+            token_serial: data.token_serial || '',
+            token_pin: data.token_pin || '',
+            token_ngay_cap: data.token_ngay_cap || '',
+            token_ngay_het_han: data.token_ngay_het_han || '',
+            token_noi_giu: (data.token_noi_giu || 'Văn phòng giữ') as TokenHolderType,
+            token_ghi_chu: data.token_ghi_chu || '',
+            web_accounts: rawAccounts,
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setAccountingClients(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'accountingClients');
+      }
+    );
+
+    const accountingTaxQuery = query(
+      collection(db, 'accountingTaxFilings'),
+      orderBy('updatedAt', 'desc'),
+      limit(500)
+    );
+    const unsubAccountingTax = onSnapshot(
+      accountingTaxQuery,
+      (snapshot) => {
+        const list: AccountingTaxFiling[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          const rawItems = Array.isArray(data.items)
+            ? (data.items as Array<Partial<AccountingTaxItem>>)
+                .filter((it) => Boolean(it && typeof it === 'object'))
+                .map((it) => ({
+                  code: typeof it.code === 'string' ? it.code : '',
+                  label: typeof it.label === 'string' ? it.label : '',
+                  status: (it.status || 'chua_lam') as AccountingTaxItem['status'],
+                  ngay_nop: typeof it.ngay_nop === 'string' ? it.ngay_nop : '',
+                  so_tien_thue:
+                    typeof it.so_tien_thue === 'number' ? it.so_tien_thue : 0,
+                  ghi_chu: typeof it.ghi_chu === 'string' ? it.ghi_chu : '',
+                }))
+            : [];
+          return {
+            docId: d.id,
+            clientId: data.clientId || '',
+            mst: data.mst || '',
+            ten_cty: data.ten_cty || '',
+            periodType: (data.periodType || 'quarter') as TaxFilingPeriodType,
+            periodKey: data.periodKey || '',
+            year: typeof data.year === 'number' ? data.year : new Date().getFullYear(),
+            periodNumber: typeof data.periodNumber === 'number' ? data.periodNumber : 0,
+            nhan_vien: data.nhan_vien || '',
+            items: rawItems,
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setAccountingTaxFilings(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'accountingTaxFilings');
+      }
+    );
+
+    const accountingDebtsQuery = query(
+      collection(db, 'accountingDebts'),
+      orderBy('updatedAt', 'desc'),
+      limit(500)
+    );
+    const unsubAccountingDebts = onSnapshot(
+      accountingDebtsQuery,
+      (snapshot) => {
+        const list: AccountingDebt[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          return {
+            docId: d.id,
+            clientId: data.clientId || '',
+            mst: data.mst || '',
+            ten_cty: data.ten_cty || '',
+            ten_khach: data.ten_khach || '',
+            sdt: data.sdt || '',
+            nhan_vien: data.nhan_vien || '',
+            periodType: data.periodType === 'month' ? 'month' : 'quarter',
+            periodKey: data.periodKey || '',
+            periodLabel: data.periodLabel || '',
+            han_thu: data.han_thu || '',
+            phi_dinh_ky: typeof data.phi_dinh_ky === 'number' ? data.phi_dinh_ky : 0,
+            phi_phat_sinh: typeof data.phi_phat_sinh === 'number' ? data.phi_phat_sinh : 0,
+            tong_phi: typeof data.tong_phi === 'number' ? data.tong_phi : 0,
+            da_thu: typeof data.da_thu === 'number' ? data.da_thu : 0,
+            ngay_thu: data.ngay_thu || '',
+            trang_thai: (data.trang_thai || 'Chưa thu') as AccountingDebtStatus,
+            ghi_chu: data.ghi_chu || '',
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setAccountingDebts(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'accountingDebts');
+      }
+    );
+
     return () => {
       unsubJobs();
       unsubSusp();
@@ -533,6 +762,9 @@ export default function App() {
       unsubSmtpSettings();
       unsubMailboxes();
       unsubSavedEmails();
+      unsubAccountingClients();
+      unsubAccountingTax();
+      unsubAccountingDebts();
     };
   }, [authReady, uid, accessStatus]);
 
@@ -712,10 +944,33 @@ export default function App() {
       }
     });
 
+    accountingClients.forEach((c) => {
+      const key = (c.mst || '').trim();
+      if (!key) return;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, {
+          mst: key,
+          ten_cty: c.ten_cty?.trim() || '',
+          ten_khach: c.ten_khach?.trim() || '',
+          sdt: c.sdt?.trim() || '',
+          source: 'accounting',
+        });
+      } else {
+        map.set(key, {
+          mst: key,
+          ten_cty: existing.ten_cty || c.ten_cty?.trim() || '',
+          ten_khach: existing.ten_khach || c.ten_khach?.trim() || '',
+          sdt: existing.sdt || c.sdt?.trim() || '',
+          source: 'both',
+        });
+      }
+    });
+
     return Array.from(map.values()).sort((a, b) =>
       a.ten_cty.localeCompare(b.ten_cty, 'vi')
     );
-  }, [jobs, suspensions]);
+  }, [jobs, suspensions, accountingClients]);
 
   const firebaseStorageStats = useMemo(
     () =>
@@ -727,8 +982,22 @@ export default function App() {
         auditLogs,
         members,
         smtpSettings,
+        accountingClients,
+        accountingTaxFilings,
+        accountingDebts,
       }),
-    [jobs, suspensions, savedEmails, virtualMailboxes, auditLogs, members, smtpSettings]
+    [
+      jobs,
+      suspensions,
+      savedEmails,
+      virtualMailboxes,
+      auditLogs,
+      members,
+      smtpSettings,
+      accountingClients,
+      accountingTaxFilings,
+      accountingDebts,
+    ]
   );
 
   const staffSuggestions = useMemo(() => {
@@ -736,8 +1005,11 @@ export default function App() {
     jobs.forEach((j) => {
       if (j.nhan_vien?.trim()) set.add(j.nhan_vien.trim());
     });
+    accountingClients.forEach((c) => {
+      if (c.nhan_vien?.trim()) set.add(c.nhan_vien.trim());
+    });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [jobs]);
+  }, [jobs, accountingClients]);
 
   const profileTypeSuggestions = useMemo(() => {
     const set = new Set<string>();
@@ -774,6 +1046,44 @@ export default function App() {
       alertsCount: summaries.filter((g) => g.expiryAlert.needsContact).length,
     };
   }, [jobs, suspensionWarningDays]);
+
+  const accountingSidebarOverview = useMemo(() => {
+    const tokenAlertsCount = accountingClients.filter(
+      (c) => computeTokenExpiryAlert(c.token_ngay_het_han, tokenWarningDays).needsAttention
+    ).length;
+
+    const currentQuarterKey = getDefaultTaxPeriod('quarter').periodKey;
+    const filingsByClient = new Map<string, AccountingTaxFiling>();
+    accountingTaxFilings.forEach((f) => {
+      if (f.periodKey === currentQuarterKey) {
+        filingsByClient.set(f.clientId, f);
+      }
+    });
+    const coreQuarterCodes = ['GTGT', 'TNCN', 'TNDN'];
+    const taxPendingCount = accountingClients.filter((c) => {
+      if (c.trang_thai !== 'Đang phục vụ' || !c.docId) return false;
+      const filing = filingsByClient.get(c.docId);
+      if (!filing) return true;
+      const byCode = new Map(filing.items.map((it) => [it.code, it]));
+      return coreQuarterCodes.some(
+        (code) => !isTaxItemComplete(byCode.get(code)?.status || 'chua_lam')
+      );
+    }).length;
+
+    const unifiedDebts = buildUnifiedAccountingDebts(
+      accountingClients,
+      accountingDebts,
+      jobs
+    );
+    const debtCount = unifiedDebts.filter((item) => item.con_no > 0).length;
+
+    return {
+      clientsCount: accountingClients.length,
+      tokenAlertsCount,
+      taxPendingCount,
+      debtCount,
+    };
+  }, [accountingClients, accountingTaxFilings, accountingDebts, jobs, tokenWarningDays]);
 
   // CRUD Handlers — Jobs
   const handleSaveJob = async (entry: JobRecord) => {
@@ -1308,6 +1618,239 @@ export default function App() {
     }
   };
 
+  // Accounting Services Handlers
+  const handleSaveAccountingClient = async (entry: AccountingClient) => {
+    if (!user) return;
+    setAccountingClientModalOpen(false);
+    const target = editingAccountingClient;
+    setEditingAccountingClient(null);
+    try {
+      if (target?.docId) {
+        await updateAccountingClientDoc(user, target.docId, entry);
+        pushToast(
+          'Đã cập nhật khách hàng kế toán',
+          'success',
+          `MST ${entry.mst} · ${entry.ten_cty}`
+        );
+      } else {
+        await createAccountingClientDoc(user, entry, accountingClients);
+        pushToast(
+          'Đã thêm khách hàng kế toán mới',
+          'success',
+          `MST ${entry.mst} · ${entry.ten_cty}`
+        );
+      }
+    } catch {
+      pushToast('Không thể lưu khách hàng kế toán', 'error');
+    }
+  };
+
+  const handleQuickRenewToken = async (
+    client: AccountingClient,
+    input: {
+      token_nha_cung_cap: string;
+      token_serial: string;
+      token_pin: string;
+      token_ngay_cap: string;
+      token_ngay_het_han: string;
+      token_noi_giu: TokenHolderType;
+      token_ghi_chu: string;
+    }
+  ) => {
+    if (!user) return;
+    await quickRenewClientTokenDoc(user, client, input);
+    pushToast(
+      'Đã cập nhật / gia hạn Chữ ký số (Token)',
+      'success',
+      `${client.ten_cty} · Hạn mới: ${input.token_ngay_het_han}`
+    );
+  };
+
+  const handleDeleteAccountingClient = (client: AccountingClient) => {
+    if (!user || !client.docId) return;
+    setDialog({
+      isOpen: true,
+      title: 'Xác nhận xóa khách hàng kế toán',
+      message: `Bạn có chắc muốn xóa "${client.ten_cty}" (MST: ${client.mst}) khỏi kênh Dịch vụ Kế toán?\nThông tin tài khoản web và thời hạn Token của doanh nghiệp này sẽ bị xóa khỏi danh bạ.`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: 'Xóa khách hàng',
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              await deleteAccountingClientDoc(user, client);
+              pushToast('Đã xóa khách hàng kế toán', 'info', `MST ${client.mst}`);
+            } catch {
+              pushToast('Không thể xóa khách hàng kế toán', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  const handleImportAccountingExcel = async (
+    result: ExcelImportParseResult,
+    mergeMode: 'merge' | 'replace'
+  ) => {
+    if (!user) return;
+    try {
+      const { created, updated } = await importAccountingClientsFromExcel(
+        user,
+        result.clients,
+        accountingClients,
+        mergeMode,
+        result.filename
+      );
+      pushToast(
+        'Nhập dữ liệu Excel thành công',
+        'success',
+        `Thêm mới ${created} DN · Cập nhật ${updated} DN từ "${result.filename}"`
+      );
+    } catch {
+      pushToast('Không thể nhập dữ liệu từ file Excel', 'error');
+    }
+  };
+
+  const handleUpsertTaxFiling = async (
+    payload: {
+      client: AccountingClient;
+      periodType: TaxFilingPeriodType;
+      periodKey: string;
+      year: number;
+      periodNumber: number;
+      items: AccountingTaxItem[];
+      auditSummary?: string;
+    },
+    existingFiling?: AccountingTaxFiling | null
+  ) => {
+    if (!user) return;
+    try {
+      await upsertAccountingTaxFilingDoc(user, payload, existingFiling);
+    } catch {
+      pushToast('Không thể cập nhật tiến độ kê khai thuế', 'error');
+      throw new Error('Failed to save tax filing');
+    }
+  };
+
+  const handleGenerateAccountingDebtsBatch = async (
+    entries: Array<{
+      client: AccountingClient;
+      periodType: 'month' | 'quarter';
+      periodKey: string;
+      periodLabel: string;
+      han_thu: string;
+      phi_dinh_ky: number;
+      phi_phat_sinh?: number;
+      ghi_chu?: string;
+    }>,
+    periodLabel: string
+  ) => {
+    if (!user) return;
+    try {
+      const count = await generateAccountingDebtsBatch(user, entries, periodLabel);
+      pushToast(
+        `Đã khởi tạo sổ công nợ kỳ ${periodLabel}`,
+        'success',
+        `Đã tạo ${count} khoản phí dịch vụ kế toán.`
+      );
+    } catch {
+      pushToast('Không thể khởi tạo sổ công nợ kỳ mới', 'error');
+    }
+  };
+
+  const handleSaveAccountingDebt = async (
+    payload: {
+      client: AccountingClient;
+      periodType: 'month' | 'quarter';
+      periodKey: string;
+      periodLabel: string;
+      han_thu: string;
+      phi_dinh_ky: number;
+      phi_phat_sinh: number;
+      da_thu: number;
+      ngay_thu: string;
+      ghi_chu: string;
+    },
+    existingDebt?: AccountingDebt | null
+  ) => {
+    if (!user) return;
+    try {
+      await saveAccountingDebtDoc(user, payload, existingDebt);
+      pushToast(
+        existingDebt ? 'Đã cập nhật khoản công nợ kế toán' : 'Đã tạo khoản công nợ kế toán',
+        'success',
+        `${payload.client.ten_cty} · ${payload.periodLabel}`
+      );
+    } catch {
+      pushToast('Không thể lưu khoản công nợ kế toán', 'error');
+    }
+  };
+
+  const handleRecordAccountingPayment = async (
+    debt: AccountingDebt,
+    input: {
+      da_thu: number;
+      ngay_thu: string;
+      ghi_chu: string;
+      addedAmount: number;
+    }
+  ) => {
+    if (!user) return;
+    try {
+      await recordAccountingDebtPaymentDoc(user, debt, input);
+      const remaining = Math.max(0, debt.tong_phi - input.da_thu);
+      if (remaining <= 0) {
+        pushToast(
+          'Đã thu đủ công nợ dịch vụ kế toán',
+          'success',
+          `${debt.ten_cty} · ${debt.periodLabel}`
+        );
+      } else if (input.addedAmount > 0) {
+        pushToast(
+          `Đã thu ${formatFee(input.addedAmount)} VNĐ`,
+          'success',
+          `${debt.ten_cty} · Còn nợ ${formatFee(remaining)} VNĐ`
+        );
+      } else {
+        pushToast('Đã cập nhật ghi chú công nợ', 'info', debt.ten_cty);
+      }
+    } catch {
+      pushToast('Không thể cập nhật thu tiền công nợ', 'error');
+    }
+  };
+
+  const handleDeleteAccountingDebt = (debt: AccountingDebt) => {
+    if (!user || !debt.docId) return;
+    setDialog({
+      isOpen: true,
+      title: 'Xác nhận xóa khoản công nợ kế toán',
+      message: `Bạn có chắc muốn xóa khoản phí ${debt.periodLabel} (${formatFee(debt.tong_phi)} VNĐ) của "${debt.ten_cty}"?`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: 'Xóa khoản công nợ',
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              await deleteAccountingDebtDoc(user, debt);
+              pushToast(
+                'Đã xóa khoản công nợ kế toán',
+                'info',
+                `${debt.ten_cty} · ${debt.periodLabel}`
+              );
+            } catch {
+              pushToast('Không thể xóa khoản công nợ', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
   // Auth Gate Renders
   if (!authReady || (user && accessStatus === 'checking')) {
     return (
@@ -1390,6 +1933,21 @@ export default function App() {
     drive: {
       title: 'Google Drive',
     },
+    accounting_clients: {
+      title: 'Khách hàng Kế toán',
+      primaryLabel: 'Thêm khách hàng',
+      onPrimary: () => {
+        setEditingAccountingClient(null);
+        setAccountingClientModalTab('general');
+        setAccountingClientModalOpen(true);
+      },
+    },
+    accounting_tax: {
+      title: 'Tiến độ Kê khai Thuế',
+    },
+    accounting_debt: {
+      title: 'Công nợ Kế toán',
+    },
     audit: {
       title: 'Lịch sử thao tác',
     },
@@ -1411,6 +1969,10 @@ export default function App() {
         suspensionAlertsCount={suspensionStatsOverview.alertsCount}
         mailboxesCount={virtualMailboxes.length}
         urgentDeadlinesCount={urgentDeadlinesCount}
+        accountingClientsCount={accountingSidebarOverview.clientsCount}
+        accountingTokenAlertsCount={accountingSidebarOverview.tokenAlertsCount}
+        accountingTaxPendingCount={accountingSidebarOverview.taxPendingCount}
+        accountingDebtCount={accountingSidebarOverview.debtCount}
         auditLogsCount={auditLogs.length}
         membersCount={members.filter(
           (m) => m.email.toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
@@ -1478,10 +2040,13 @@ export default function App() {
             <DashboardView
               jobs={jobs}
               suspensions={suspensions}
+              accountingClients={accountingClients}
               storageStats={firebaseStorageStats}
               isLoading={isLoadingData}
               warningDays={suspensionWarningDays}
               onChangeWarningDays={handleChangeSuspensionWarningDays}
+              tokenWarningDays={tokenWarningDays}
+              onChangeTokenWarningDays={handleChangeTokenWarningDays}
               onNavigate={setActiveView}
               onNavigateUrgentJobs={() => {
                 setPendingJobDeadlineFilter('urgent');
@@ -1496,6 +2061,10 @@ export default function App() {
               onNavigateSuspensionAlerts={(filter = 'needs_contact') => {
                 setPendingSuspensionFilter(filter);
                 setActiveView('suspension_stats');
+              }}
+              onNavigateTokenAlerts={() => {
+                setPendingAccountingClientsTab('tokens');
+                setActiveView('accounting_clients');
               }}
               onEditJob={(idx) => {
                 setDuplicatingJobIndex(null);
@@ -1635,6 +2204,61 @@ export default function App() {
             />
           )}
 
+          {activeView === 'accounting_clients' && (
+            <AccountingClientsView
+              clients={accountingClients}
+              isLoading={isLoadingData}
+              tokenWarningDays={tokenWarningDays}
+              onChangeTokenWarningDays={handleChangeTokenWarningDays}
+              initialTab={pendingAccountingClientsTab}
+              onConsumeInitialTab={() => setPendingAccountingClientsTab(null)}
+              onAdd={() => {
+                setEditingAccountingClient(null);
+                setAccountingClientModalTab('general');
+                setAccountingClientModalOpen(true);
+              }}
+              onEdit={(client, tab = 'general') => {
+                setEditingAccountingClient(client);
+                setAccountingClientModalTab(tab);
+                setAccountingClientModalOpen(true);
+              }}
+              onDelete={handleDeleteAccountingClient}
+              onQuickRenewToken={handleQuickRenewToken}
+              onImportExcel={handleImportAccountingExcel}
+              onNotify={pushToast}
+            />
+          )}
+
+          {activeView === 'accounting_tax' && (
+            <AccountingTaxView
+              clients={accountingClients}
+              filings={accountingTaxFilings}
+              isLoading={isLoadingData}
+              tokenWarningDays={tokenWarningDays}
+              onUpsertFiling={handleUpsertTaxFiling}
+              onNavigateTokens={() => {
+                setPendingAccountingClientsTab('tokens');
+                setActiveView('accounting_clients');
+              }}
+              onNotify={pushToast}
+            />
+          )}
+
+          {activeView === 'accounting_debt' && (
+            <AccountingDebtView
+              clients={accountingClients}
+              debts={accountingDebts}
+              jobs={jobs}
+              isLoading={isLoadingData}
+              onGenerateBatch={handleGenerateAccountingDebtsBatch}
+              onSaveDebt={handleSaveAccountingDebt}
+              onRecordAccountingPayment={handleRecordAccountingPayment}
+              onDeleteDebt={handleDeleteAccountingDebt}
+              onOpenJobDebtPayment={(jobIdx) => setDebtPaymentJobIndex(jobIdx)}
+              onNotify={pushToast}
+            />
+          )}
+
           {activeView === 'audit' && (
             <AuditLogsView logs={auditLogs} isLoading={isLoadingData} />
           )}
@@ -1700,6 +2324,19 @@ export default function App() {
           setEditingSuspensionIndex(null);
         }}
         onSave={handleSaveSuspension}
+      />
+
+      <AccountingClientModal
+        isOpen={accountingClientModalOpen}
+        editingClient={editingAccountingClient}
+        initialTab={accountingClientModalTab}
+        companyDirectory={companyDirectory}
+        staffSuggestions={staffSuggestions}
+        onClose={() => {
+          setAccountingClientModalOpen(false);
+          setEditingAccountingClient(null);
+        }}
+        onSave={handleSaveAccountingClient}
       />
 
       <ConfirmDialog dialog={dialog} onClose={closeDialog} />

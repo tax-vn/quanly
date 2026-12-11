@@ -1,8 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import {
   BarChart3,
+  BookUser,
   Briefcase,
   Building2,
+  ClipboardCheck,
   Clock,
   Cloud,
   History,
@@ -11,6 +13,7 @@ import {
   Mail,
   ShieldCheck,
   Users,
+  Wallet,
   X,
 } from 'lucide-react';
 import { MemberRole, ViewKey } from '../types';
@@ -25,6 +28,10 @@ interface SidebarProps {
   suspensionAlertsCount: number;
   mailboxesCount: number;
   urgentDeadlinesCount: number;
+  accountingClientsCount: number;
+  accountingTokenAlertsCount: number;
+  accountingTaxPendingCount: number;
+  accountingDebtCount: number;
   auditLogsCount: number;
   membersCount: number;
   userName: string;
@@ -45,6 +52,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
   suspensionAlertsCount,
   mailboxesCount,
   urgentDeadlinesCount,
+  accountingClientsCount,
+  accountingTokenAlertsCount,
+  accountingTaxPendingCount,
+  accountingDebtCount,
   auditLogsCount,
   membersCount,
   userName,
@@ -117,6 +128,37 @@ export const Sidebar: React.FC<SidebarProps> = ({
       key: 'drive',
       label: 'Google Drive',
       icon: <Cloud className="w-[18px] h-[18px] shrink-0" />,
+    },
+  ];
+
+  const accountingItems: Array<{
+    key: ViewKey;
+    label: string;
+    icon: React.ReactNode;
+    count?: number;
+    alertCount?: number;
+    alertSuffix?: string;
+  }> = [
+    {
+      key: 'accounting_clients',
+      label: 'Khách hàng Kế toán',
+      icon: <BookUser className="w-[18px] h-[18px] shrink-0" />,
+      count: accountingTokenAlertsCount > 0 ? undefined : accountingClientsCount,
+      alertCount: accountingTokenAlertsCount > 0 ? accountingTokenAlertsCount : undefined,
+      alertSuffix: 'token',
+    },
+    {
+      key: 'accounting_tax',
+      label: 'Tiến độ Kê khai Thuế',
+      icon: <ClipboardCheck className="w-[18px] h-[18px] shrink-0" />,
+      count: accountingTaxPendingCount > 0 ? accountingTaxPendingCount : undefined,
+    },
+    {
+      key: 'accounting_debt',
+      label: 'Công nợ Kế toán',
+      icon: <Wallet className="w-[18px] h-[18px] shrink-0" />,
+      alertCount: accountingDebtCount > 0 ? accountingDebtCount : undefined,
+      alertSuffix: 'nợ',
     },
   ];
 
@@ -223,6 +265,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             Không gian làm việc
           </div>
           {workspaceItems.map(renderNavButton)}
+        </div>
+
+        <div className="space-y-1">
+          <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[#64748B]">
+            Dịch vụ Kế toán
+          </div>
+          {accountingItems.map(renderNavButton)}
         </div>
 
         <div className="space-y-1">

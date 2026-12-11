@@ -13,7 +13,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   update: 'Cập nhật',
   progress: 'Đổi tiến độ',
   delete: 'Xóa hồ sơ',
-  import: 'Import JSON',
+  import: 'Import dữ liệu',
   member_add: 'Cấp quyền',
   member_remove: 'Thu hồi quyền',
 };
@@ -21,6 +21,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
 const MODULE_LABELS: Record<AuditModule, string> = {
   jobs: 'Công việc & KH',
   suspensions: 'Cty Tạm ngưng',
+  accounting: 'Dịch vụ Kế toán',
   mail: 'Mail ảo',
   members: 'Thành viên',
 };
@@ -111,6 +112,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
               <option value="all">Tất cả phân hệ</option>
               <option value="jobs">Công việc & KH</option>
               <option value="suspensions">Cty Tạm ngưng</option>
+              <option value="accounting">Dịch vụ Kế toán</option>
               <option value="mail">Mail ảo</option>
               <option value="members">Thành viên</option>
             </select>
@@ -126,7 +128,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
               <option value="update">Cập nhật</option>
               <option value="progress">Đổi tiến độ</option>
               <option value="delete">Xóa hồ sơ</option>
-              <option value="import">Import JSON</option>
+              <option value="import">Import dữ liệu</option>
               <option value="member_add">Cấp quyền</option>
               <option value="member_remove">Thu hồi quyền</option>
             </select>

@@ -3,6 +3,9 @@ export type ViewKey =
   | 'jobs'
   | 'suspensions'
   | 'suspension_stats'
+  | 'accounting_clients'
+  | 'accounting_tax'
+  | 'accounting_debt'
   | 'mail'
   | 'drive'
   | 'audit'
@@ -77,6 +80,147 @@ export interface SuspensionRecord {
   updatedAtMs?: number;
 }
 
+// --- ACCOUNTING SERVICES CHANNEL TYPES ---
+export type AccountingClientStatus = 'Đang phục vụ' | 'Tạm dừng' | 'Ngừng dịch vụ';
+
+export const ACCOUNTING_CLIENT_STATUS_OPTIONS: AccountingClientStatus[] = [
+  'Đang phục vụ',
+  'Tạm dừng',
+  'Ngừng dịch vụ',
+];
+
+export type AccountingFilingCycle = 'Tháng' | 'Quý';
+
+export type AccountingWebAccountGroup =
+  | 'Thuế điện tử'
+  | 'Hóa đơn điện tử'
+  | 'BHXH'
+  | 'Ngân hàng'
+  | 'Chữ ký số / Token'
+  | 'Khác';
+
+export const ACCOUNTING_WEB_GROUP_OPTIONS: AccountingWebAccountGroup[] = [
+  'Thuế điện tử',
+  'Hóa đơn điện tử',
+  'BHXH',
+  'Ngân hàng',
+  'Chữ ký số / Token',
+  'Khác',
+];
+
+export interface AccountingWebAccount {
+  id: string;
+  nhom: AccountingWebAccountGroup;
+  ten_trang: string;
+  url: string;
+  ten_dang_nhap: string;
+  mat_khau: string;
+  ma_pin: string;
+  ghi_chu: string;
+}
+
+export type TokenHolderType = 'Văn phòng giữ' | 'Khách hàng giữ' | 'Khác';
+
+export const TOKEN_HOLDER_OPTIONS: TokenHolderType[] = [
+  'Văn phòng giữ',
+  'Khách hàng giữ',
+  'Khác',
+];
+
+export type TokenWarningDays = 30 | 45;
+export const TOKEN_WARNING_OPTIONS: TokenWarningDays[] = [30, 45];
+
+export interface AccountingClient {
+  docId?: string;
+  mst: string;
+  ten_cty: string;
+  ten_khach: string;
+  sdt: string;
+  email: string;
+  dia_chi: string;
+  nhan_vien: string;
+  trang_thai: AccountingClientStatus;
+  ngay_bat_dau: string;
+  ky_ke_khai: AccountingFilingCycle;
+  chu_ky_phi: AccountingFilingCycle;
+  phi_dich_vu: number;
+  custom_tax_types: string[];
+  ghi_chu: string;
+  // USB Token / Digital Signature tracking
+  token_nha_cung_cap: string;
+  token_serial: string;
+  token_pin: string;
+  token_ngay_cap: string;
+  token_ngay_het_han: string;
+  token_noi_giu: TokenHolderType;
+  token_ghi_chu: string;
+  // Web portal credentials
+  web_accounts: AccountingWebAccount[];
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
+}
+
+export type TaxFilingPeriodType = 'month' | 'quarter' | 'year';
+
+export type TaxFilingStatus =
+  | 'chua_lam'
+  | 'dang_lam'
+  | 'cho_ky'
+  | 'da_nop'
+  | 'khong_phat_sinh';
+
+export interface AccountingTaxItem {
+  code: string;
+  label: string;
+  status: TaxFilingStatus;
+  ngay_nop: string;
+  so_tien_thue: number;
+  ghi_chu: string;
+}
+
+export interface AccountingTaxFiling {
+  docId?: string;
+  clientId: string;
+  mst: string;
+  ten_cty: string;
+  periodType: TaxFilingPeriodType;
+  periodKey: string;
+  year: number;
+  periodNumber: number;
+  nhan_vien: string;
+  items: AccountingTaxItem[];
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
+}
+
+export type AccountingDebtStatus = 'Chưa thu' | 'Thu một phần' | 'Đã thu đủ';
+
+export interface AccountingDebt {
+  docId?: string;
+  clientId: string;
+  mst: string;
+  ten_cty: string;
+  ten_khach: string;
+  sdt: string;
+  nhan_vien: string;
+  periodType: 'month' | 'quarter';
+  periodKey: string;
+  periodLabel: string;
+  han_thu: string;
+  phi_dinh_ky: number;
+  phi_phat_sinh: number;
+  tong_phi: number;
+  da_thu: number;
+  ngay_thu: string;
+  trang_thai: AccountingDebtStatus;
+  ghi_chu: string;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
+}
+
 export type MemberRole = 'admin' | 'staff';
 
 export interface AllowedMember {
@@ -99,7 +243,7 @@ export type AuditAction =
   | 'member_add'
   | 'member_remove';
 
-export type AuditModule = 'jobs' | 'suspensions' | 'members' | 'mail';
+export type AuditModule = 'jobs' | 'suspensions' | 'accounting' | 'members' | 'mail';
 
 export interface AuditLogRecord {
   docId: string;
@@ -192,7 +336,7 @@ export interface CompanyDirectoryEntry {
   ten_cty: string;
   ten_khach: string;
   sdt: string;
-  source: 'jobs' | 'suspensions' | 'both';
+  source: 'jobs' | 'suspensions' | 'accounting' | 'both';
 }
 
 export type DeadlineLevel = 'overdue' | 'soon' | 'normal' | 'done' | 'none';

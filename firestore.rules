@@ -177,7 +177,7 @@ service cloud.firestore {
           'actorUid', 'actorEmail', 'actorName', 'createdAt'
         ]) &&
         data.action in ['create', 'update', 'progress', 'delete', 'import', 'member_add', 'member_remove'] &&
-        data.module in ['jobs', 'suspensions', 'members', 'mail'] &&
+        data.module in ['jobs', 'suspensions', 'accounting', 'members', 'mail'] &&
         data.mst is string && data.mst.size() <= 40 &&
         data.ten_cty is string && data.ten_cty.size() <= 300 &&
         data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500 &&
@@ -273,6 +273,169 @@ service cloud.firestore {
         data.savedByEmail is string && data.savedByEmail.size() >= 3 && data.savedByEmail.size() <= 200 &&
         data.savedByName is string && data.savedByName.size() <= 120 &&
         data.savedAt is timestamp;
+    }
+
+    function isValidWebAccountItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'id', 'nhom', 'ten_trang', 'url', 'ten_dang_nhap', 'mat_khau', 'ma_pin', 'ghi_chu'
+        ]) &&
+        item.keys().hasOnly([
+          'id', 'nhom', 'ten_trang', 'url', 'ten_dang_nhap', 'mat_khau', 'ma_pin', 'ghi_chu'
+        ]) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 64 &&
+        item.nhom in ['Thuế điện tử', 'Hóa đơn điện tử', 'BHXH', 'Ngân hàng', 'Chữ ký số / Token', 'Khác'] &&
+        item.ten_trang is string && item.ten_trang.size() <= 160 &&
+        item.url is string && item.url.size() <= 500 &&
+        item.ten_dang_nhap is string && item.ten_dang_nhap.size() <= 160 &&
+        item.mat_khau is string && item.mat_khau.size() <= 200 &&
+        item.ma_pin is string && item.ma_pin.size() <= 64 &&
+        item.ghi_chu is string && item.ghi_chu.size() <= 500;
+    }
+
+    function isValidWebAccounts(arr) {
+      return arr is list &&
+        arr.size() <= 20 &&
+        (arr.size() == 0 || isValidWebAccountItem(arr[0]));
+    }
+
+    function isValidAccountingClientData(data) {
+      return data.keys().hasAll([
+          'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
+          'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
+          'custom_tax_types', 'ghi_chu',
+          'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+          'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
+          'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
+          'custom_tax_types', 'ghi_chu',
+          'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+          'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.mst is string && data.mst.size() >= 1 && data.mst.size() <= 40 &&
+        data.ten_cty is string && data.ten_cty.size() >= 1 && data.ten_cty.size() <= 300 &&
+        data.ten_khach is string && data.ten_khach.size() <= 160 &&
+        data.sdt is string && data.sdt.size() <= 50 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.dia_chi is string && data.dia_chi.size() <= 300 &&
+        data.nhan_vien is string && data.nhan_vien.size() <= 120 &&
+        data.trang_thai in ['Đang phục vụ', 'Tạm dừng', 'Ngừng dịch vụ'] &&
+        data.ngay_bat_dau is string && data.ngay_bat_dau.size() <= 32 &&
+        data.ky_ke_khai in ['Tháng', 'Quý'] &&
+        data.chu_ky_phi in ['Tháng', 'Quý'] &&
+        data.phi_dich_vu is number && data.phi_dich_vu >= 0 && data.phi_dich_vu <= 1000000000000 &&
+        isValidStringArray(data.custom_tax_types, 10, 80) &&
+        data.ghi_chu is string && data.ghi_chu.size() <= 1000 &&
+        data.token_nha_cung_cap is string && data.token_nha_cung_cap.size() <= 120 &&
+        data.token_serial is string && data.token_serial.size() <= 120 &&
+        data.token_pin is string && data.token_pin.size() <= 64 &&
+        data.token_ngay_cap is string && data.token_ngay_cap.size() <= 32 &&
+        data.token_ngay_het_han is string && data.token_ngay_het_han.size() <= 32 &&
+        data.token_noi_giu in ['Văn phòng giữ', 'Khách hàng giữ', 'Khác'] &&
+        data.token_ghi_chu is string && data.token_ghi_chu.size() <= 500 &&
+        isValidWebAccounts(data.web_accounts) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTaxFilingItem(item) {
+      return item is map &&
+        item.keys().hasAll(['code', 'label', 'status', 'ngay_nop', 'so_tien_thue', 'ghi_chu']) &&
+        item.keys().hasOnly(['code', 'label', 'status', 'ngay_nop', 'so_tien_thue', 'ghi_chu']) &&
+        item.code is string && item.code.size() >= 1 && item.code.size() <= 60 &&
+        item.label is string && item.label.size() >= 1 && item.label.size() <= 120 &&
+        item.status in ['chua_lam', 'dang_lam', 'cho_ky', 'da_nop', 'khong_phat_sinh'] &&
+        item.ngay_nop is string && item.ngay_nop.size() <= 32 &&
+        item.so_tien_thue is number && item.so_tien_thue >= 0 && item.so_tien_thue <= 1000000000000 &&
+        item.ghi_chu is string && item.ghi_chu.size() <= 500;
+    }
+
+    function isValidTaxFilingItems(arr) {
+      return arr is list &&
+        arr.size() <= 20 &&
+        (arr.size() == 0 || isValidTaxFilingItem(arr[0]));
+    }
+
+    function isValidAccountingTaxFilingData(data) {
+      return data.keys().hasAll([
+          'clientId', 'mst', 'ten_cty', 'periodType', 'periodKey',
+          'year', 'periodNumber', 'nhan_vien', 'items',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'clientId', 'mst', 'ten_cty', 'periodType', 'periodKey',
+          'year', 'periodNumber', 'nhan_vien', 'items',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.clientId) &&
+        data.mst is string && data.mst.size() >= 1 && data.mst.size() <= 40 &&
+        data.ten_cty is string && data.ten_cty.size() >= 1 && data.ten_cty.size() <= 300 &&
+        data.periodType in ['month', 'quarter', 'year'] &&
+        data.periodKey is string && data.periodKey.size() >= 1 && data.periodKey.size() <= 32 &&
+        data.year is number && data.year >= 2000 && data.year <= 2100 &&
+        data.periodNumber is number && data.periodNumber >= 0 && data.periodNumber <= 12 &&
+        data.nhan_vien is string && data.nhan_vien.size() <= 120 &&
+        isValidTaxFilingItems(data.items) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccountingDebtData(data) {
+      return data.keys().hasAll([
+          'clientId', 'mst', 'ten_cty', 'ten_khach', 'sdt', 'nhan_vien',
+          'periodType', 'periodKey', 'periodLabel', 'han_thu',
+          'phi_dinh_ky', 'phi_phat_sinh', 'tong_phi', 'da_thu', 'ngay_thu',
+          'trang_thai', 'ghi_chu',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'clientId', 'mst', 'ten_cty', 'ten_khach', 'sdt', 'nhan_vien',
+          'periodType', 'periodKey', 'periodLabel', 'han_thu',
+          'phi_dinh_ky', 'phi_phat_sinh', 'tong_phi', 'da_thu', 'ngay_thu',
+          'trang_thai', 'ghi_chu',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.clientId) &&
+        data.mst is string && data.mst.size() >= 1 && data.mst.size() <= 40 &&
+        data.ten_cty is string && data.ten_cty.size() >= 1 && data.ten_cty.size() <= 300 &&
+        data.ten_khach is string && data.ten_khach.size() <= 160 &&
+        data.sdt is string && data.sdt.size() <= 50 &&
+        data.nhan_vien is string && data.nhan_vien.size() <= 120 &&
+        data.periodType in ['month', 'quarter'] &&
+        data.periodKey is string && data.periodKey.size() >= 1 && data.periodKey.size() <= 32 &&
+        data.periodLabel is string && data.periodLabel.size() >= 1 && data.periodLabel.size() <= 80 &&
+        data.han_thu is string && data.han_thu.size() <= 32 &&
+        data.phi_dinh_ky is number && data.phi_dinh_ky >= 0 && data.phi_dinh_ky <= 1000000000000 &&
+        data.phi_phat_sinh is number && data.phi_phat_sinh >= 0 && data.phi_phat_sinh <= 1000000000000 &&
+        data.tong_phi is number && data.tong_phi >= 0 && data.tong_phi <= 1000000000000 &&
+        data.da_thu is number && data.da_thu >= 0 && data.da_thu <= 1000000000000 &&
+        data.ngay_thu is string && data.ngay_thu.size() <= 32 &&
+        data.trang_thai in ['Chưa thu', 'Thu một phần', 'Đã thu đủ'] &&
+        data.ghi_chu is string && data.ghi_chu.size() <= 500 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
     }
 
     // --- Collection 1: Allowed Office Members (PII Isolated) ---
@@ -534,6 +697,156 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(savedEmailId) &&
+        isOfficeMember();
+    }
+
+    // --- Collection 8: Accounting Service Clients (Profile, Token Expiry & Web Portals) ---
+    match /accountingClients/{clientId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(clientId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(clientId) &&
+        isValidAccountingClientData(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(clientId) &&
+        isValidAccountingClientData(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() && (
+          isAdmin() ||
+          // Action 1: Quick Token renewal / expiry update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+            'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ]) ||
+          // Action 2: Update web accounts list or custom tax types
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'web_accounts', 'custom_tax_types',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ]) ||
+          // Action 3: Full client profile edit or Excel merge update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
+            'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
+            'custom_tax_types', 'ghi_chu',
+            'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+            'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(clientId) &&
+        isOfficeMember();
+    }
+
+    // --- Collection 9: Accounting Tax Filing Progress by Period ---
+    match /accountingTaxFilings/{filingId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(filingId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(filingId) &&
+        isValidAccountingTaxFilingData(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() &&
+        exists(/databases/$(database)/documents/accountingClients/$(incoming().clientId));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(filingId) &&
+        isValidAccountingTaxFilingData(incoming()) &&
+        incoming().clientId == existing().clientId &&
+        incoming().periodType == existing().periodType &&
+        incoming().periodKey == existing().periodKey &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'mst', 'ten_cty', 'nhan_vien', 'items',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(filingId) &&
+        isOfficeMember();
+    }
+
+    // --- Collection 10: Accounting Periodic Service Debts ---
+    match /accountingDebts/{debtId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(debtId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(debtId) &&
+        isValidAccountingDebtData(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() &&
+        exists(/databases/$(database)/documents/accountingClients/$(incoming().clientId));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(debtId) &&
+        isValidAccountingDebtData(incoming()) &&
+        incoming().clientId == existing().clientId &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() && (
+          isAdmin() ||
+          // Action 1: Record partial or full payment
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'da_thu', 'ngay_thu', 'trang_thai', 'ghi_chu',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ]) ||
+          // Action 2: Edit fee / due date / metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'mst', 'ten_cty', 'ten_khach', 'sdt', 'nhan_vien',
+            'periodLabel', 'han_thu', 'phi_dinh_ky', 'phi_phat_sinh', 'tong_phi',
+            'da_thu', 'ngay_thu', 'trang_thai', 'ghi_chu',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(debtId) &&
         isOfficeMember();
     }
   }

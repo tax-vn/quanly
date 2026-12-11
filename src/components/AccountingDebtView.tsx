@@ -1,0 +1,1615 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Banknote,
+  Briefcase,
+  CalendarPlus,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  FileSpreadsheet,
+  Layers,
+  ListFilter,
+  MessageSquareText,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
+import {
+  AccountingClient,
+  AccountingDebt,
+  JobRecord,
+  ToastItem,
+} from '../types';
+import {
+  buildConsolidatedDebtReminderMessage,
+  buildPeriodKey,
+  buildSingleDebtReminderMessage,
+  buildUnifiedAccountingDebts,
+  exportAccountingDebtsExcel,
+  formatPeriodLabel,
+  getBillingDueDateIso,
+  getDefaultTaxPeriod,
+  groupUnifiedDebtsByMst,
+  UnifiedDebtItem,
+} from '../utils/accountingHelpers';
+import {
+  formatDateDisplay,
+  formatFee,
+  getTodayIsoDate,
+  parseFee,
+  removeVietnameseTones,
+} from '../utils/formatters';
+
+interface AccountingDebtViewProps {
+  clients: AccountingClient[];
+  debts: AccountingDebt[];
+  jobs: JobRecord[];
+  isLoading: boolean;
+  onGenerateBatch: (
+    entries: Array<{
+      client: AccountingClient;
+      periodType: 'month' | 'quarter';
+      periodKey: string;
+      periodLabel: string;
+      han_thu: string;
+      phi_dinh_ky: number;
+      phi_phat_sinh?: number;
+      ghi_chu?: string;
+    }>,
+    periodLabel: string
+  ) => Promise<void>;
+  onSaveDebt: (
+    payload: {
+      client: AccountingClient;
+      periodType: 'month' | 'quarter';
+      periodKey: string;
+      periodLabel: string;
+      han_thu: string;
+      phi_dinh_ky: number;
+      phi_phat_sinh: number;
+      da_thu: number;
+      ngay_thu: string;
+      ghi_chu: string;
+    },
+    existingDebt?: AccountingDebt | null
+  ) => Promise<void>;
+  onRecordAccountingPayment: (
+    debt: AccountingDebt,
+    input: {
+      da_thu: number;
+      ngay_thu: string;
+      ghi_chu: string;
+      addedAmount: number;
+    }
+  ) => Promise<void>;
+  onDeleteDebt: (debt: AccountingDebt) => void;
+  onOpenJobDebtPayment: (jobIndex: number) => void;
+  onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
+}
+
+export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
+  clients,
+  debts,
+  jobs,
+  isLoading,
+  onGenerateBatch,
+  onSaveDebt,
+  onRecordAccountingPayment,
+  onDeleteDebt,
+  onOpenJobDebtPayment,
+  onNotify,
+}) => {
+  const [viewMode, setViewMode] = useState<'detail' | 'grouped'>('detail');
+  const [sourceFilter, setSourceFilter] = useState<'all' | 'accounting' | 'jobs'>('all');
+  const [statusFilter, setStatusFilter] = useState<'unpaid' | 'all' | 'paid'>('unpaid');
+  const [periodFilter, setPeriodFilter] = useState<string>('all');
+  const [staffFilter, setStaffFilter] = useState<string>('all');
+  const [searchTerm, setSearchTerm] = useState('');
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Batch generator modal
+  const defQuarter = useMemo(() => getDefaultTaxPeriod('quarter'), []);
+  const [batchModalOpen, setBatchModalOpen] = useState(false);
+  const [batchPeriodType, setBatchPeriodType] = useState<'month' | 'quarter'>('quarter');
+  const [batchYear, setBatchYear] = useState<number>(defQuarter.year);
+  const [batchPeriodNumber, setBatchPeriodNumber] = useState<number>(defQuarter.periodNumber);
+  const [batchDueDate, setBatchDueDate] = useState<string>(() =>
+    getBillingDueDateIso('quarter', defQuarter.year, defQuarter.periodNumber)
+  );
+  const [batchIncludeAllCycles, setBatchIncludeAllCycles] = useState(false);
+  const [batchSelectedIds, setBatchSelectedIds] = useState<Record<string, boolean>>({});
+  const [batchFeeOverrides, setBatchFeeOverrides] = useState<Record<string, string>>({});
+  const [isGeneratingBatch, setIsGeneratingBatch] = useState(false);
+
+  // Single add/edit accounting debt modal
+  const [debtFormModalOpen, setDebtFormModalOpen] = useState(false);
+  const [editingDebt, setEditingDebt] = useState<AccountingDebt | null>(null);
+  const [debtForm, setDebtForm] = useState({
+    clientId: '',
+    periodType: 'quarter' as 'month' | 'quarter',
+    year: defQuarter.year,
+    periodNumber: defQuarter.periodNumber,
+    han_thu: getBillingDueDateIso('quarter', defQuarter.year, defQuarter.periodNumber),
+    phi_dinh_ky: '',
+    phi_phat_sinh: '',
+    da_thu: '',
+    ngay_thu: '',
+    ghi_chu: '',
+  });
+  const [isSavingDebt, setIsSavingDebt] = useState(false);
+
+  // Partial payment modal for accounting debts
+  const [paymentTarget, setPaymentTarget] = useState<AccountingDebt | null>(null);
+  const [paymentAddInput, setPaymentAddInput] = useState('');
+  const [paymentDate, setPaymentDate] = useState(getTodayIsoDate());
+  const [paymentNote, setPaymentNote] = useState('');
+  const [isSavingPayment, setIsSavingPayment] = useState(false);
+
+  // Build unified list (accounting periodic debts + live MST-matched Jobs debts)
+  const allUnifiedItems = useMemo(
+    () => buildUnifiedAccountingDebts(clients, debts, jobs),
+    [clients, debts, jobs]
+  );
+
+  const periodOptions = useMemo(() => {
+    const map = new Map<string, string>();
+    debts.forEach((d) => {
+      if (d.periodKey && d.periodLabel) map.set(d.periodKey, d.periodLabel);
+    });
+    return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
+  }, [debts]);
+
+  const staffOptions = useMemo(() => {
+    const set = new Set<string>();
+    allUnifiedItems.forEach((item) => {
+      if (item.nhan_vien?.trim()) set.add(item.nhan_vien.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [allUnifiedItems]);
+
+  const filteredItems = useMemo(() => {
+    const q = removeVietnameseTones(searchTerm.trim().toLowerCase());
+    return allUnifiedItems
+      .filter((item) => {
+        if (sourceFilter !== 'all' && item.source !== sourceFilter) return false;
+        if (statusFilter === 'unpaid' && item.con_no <= 0) return false;
+        if (statusFilter === 'paid' && item.con_no > 0) return false;
+        if (periodFilter !== 'all') {
+          if (item.source === 'accounting' && item.periodKey !== periodFilter) return false;
+          if (item.source === 'jobs' && sourceFilter === 'accounting') return false;
+        }
+        if (staffFilter !== 'all' && (item.nhan_vien || '').trim() !== staffFilter) return false;
+        if (q) {
+          const hay = removeVietnameseTones(
+            `${item.mst} ${item.ten_cty} ${item.ten_khach} ${item.sdt} ${item.periodLabel} ${item.description} ${item.ghi_chu}`.toLowerCase()
+          );
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      })
+      .sort((a, b) => {
+        if (b.con_no !== a.con_no) return b.con_no - a.con_no;
+        return a.ten_cty.localeCompare(b.ten_cty, 'vi');
+      });
+  }, [allUnifiedItems, sourceFilter, statusFilter, periodFilter, staffFilter, searchTerm]);
+
+  const groupedByMst = useMemo(() => groupUnifiedDebtsByMst(filteredItems), [filteredItems]);
+
+  const kpis = useMemo(() => {
+    let totalRemaining = 0;
+    let accountingRemaining = 0;
+    let jobsRemaining = 0;
+    let totalPaid = 0;
+    let jobsCount = 0;
+    let accountingUnpaidCount = 0;
+
+    for (const item of allUnifiedItems) {
+      totalRemaining += item.con_no;
+      totalPaid += item.da_thu;
+      if (item.source === 'accounting') {
+        accountingRemaining += item.con_no;
+        if (item.con_no > 0) accountingUnpaidCount += 1;
+      } else {
+        jobsRemaining += item.con_no;
+        if (item.con_no > 0) jobsCount += 1;
+      }
+    }
+
+    return {
+      totalRemaining,
+      accountingRemaining,
+      jobsRemaining,
+      totalPaid,
+      jobsCount,
+      accountingUnpaidCount,
+    };
+  }, [allUnifiedItems]);
+
+  const copyMessage = (text: string, key: string, label: string) => {
+    navigator.clipboard?.writeText(text).then(() => {
+      setCopiedKey(key);
+      onNotify(`Đã sao chép ${label}`, 'success');
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 2000);
+    });
+  };
+
+  // Batch generator candidates
+  const batchPeriodKey = useMemo(
+    () => buildPeriodKey(batchPeriodType, batchYear, batchPeriodNumber),
+    [batchPeriodType, batchYear, batchPeriodNumber]
+  );
+  const batchPeriodLabel = useMemo(
+    () => formatPeriodLabel(batchPeriodType, batchYear, batchPeriodNumber),
+    [batchPeriodType, batchYear, batchPeriodNumber]
+  );
+
+  const existingBatchClientIds = useMemo(() => {
+    const set = new Set<string>();
+    debts.forEach((d) => {
+      if (d.periodKey === batchPeriodKey) set.add(d.clientId);
+    });
+    return set;
+  }, [debts, batchPeriodKey]);
+
+  const batchCandidates = useMemo(() => {
+    const targetCycle = batchPeriodType === 'month' ? 'Tháng' : 'Quý';
+    return clients.filter((c) => {
+      if (!c.docId || c.trang_thai !== 'Đang phục vụ') return false;
+      if (existingBatchClientIds.has(c.docId)) return false;
+      if (!batchIncludeAllCycles && c.chu_ky_phi !== targetCycle) return false;
+      return true;
+    });
+  }, [clients, batchPeriodType, existingBatchClientIds, batchIncludeAllCycles]);
+
+  const openBatchModal = () => {
+    const def = getDefaultTaxPeriod('quarter');
+    setBatchPeriodType('quarter');
+    setBatchYear(def.year);
+    setBatchPeriodNumber(def.periodNumber);
+    setBatchDueDate(getBillingDueDateIso('quarter', def.year, def.periodNumber));
+    setBatchIncludeAllCycles(false);
+    setBatchSelectedIds({});
+    setBatchFeeOverrides({});
+    setBatchModalOpen(true);
+  };
+
+  const handleBatchPeriodChange = (
+    nextType: 'month' | 'quarter',
+    nextYear: number,
+    nextNum: number
+  ) => {
+    setBatchPeriodType(nextType);
+    setBatchYear(nextYear);
+    setBatchPeriodNumber(nextNum);
+    setBatchDueDate(getBillingDueDateIso(nextType, nextYear, nextNum));
+  };
+
+  const handleConfirmBatch = async () => {
+    const chosen = batchCandidates.filter((c) => {
+      const id = c.docId!;
+      return batchSelectedIds[id] !== false;
+    });
+    if (chosen.length === 0) {
+      onNotify('Vui lòng chọn ít nhất 1 doanh nghiệp để khởi tạo công nợ', 'warning');
+      return;
+    }
+    setIsGeneratingBatch(true);
+    try {
+      await onGenerateBatch(
+        chosen.map((client) => {
+          const overrideStr = batchFeeOverrides[client.docId!];
+          const fee = overrideStr !== undefined ? parseFee(overrideStr) : client.phi_dich_vu;
+          return {
+            client,
+            periodType: batchPeriodType,
+            periodKey: batchPeriodKey,
+            periodLabel: batchPeriodLabel,
+            han_thu: batchDueDate,
+            phi_dinh_ky: fee,
+          };
+        }),
+        batchPeriodLabel
+      );
+      setBatchModalOpen(false);
+    } finally {
+      setIsGeneratingBatch(false);
+    }
+  };
+
+  // Add / Edit single accounting debt modal
+  const openAddDebtModal = () => {
+    const firstActive = clients.find((c) => c.trang_thai === 'Đang phục vụ') || clients[0];
+    const pType: 'month' | 'quarter' = firstActive?.chu_ky_phi === 'Tháng' ? 'month' : 'quarter';
+    const def = getDefaultTaxPeriod(pType);
+    setEditingDebt(null);
+    setDebtForm({
+      clientId: firstActive?.docId || '',
+      periodType: pType,
+      year: def.year,
+      periodNumber: def.periodNumber,
+      han_thu: getBillingDueDateIso(pType, def.year, def.periodNumber),
+      phi_dinh_ky: firstActive?.phi_dich_vu ? formatFee(firstActive.phi_dich_vu) : '',
+      phi_phat_sinh: '',
+      da_thu: '',
+      ngay_thu: '',
+      ghi_chu: '',
+    });
+    setDebtFormModalOpen(true);
+  };
+
+  const openEditDebtModal = (debt: AccountingDebt) => {
+    const match = debt.periodKey.match(/^(\d{4})-(M|Q)(\d{1,2})$/);
+    const y = match ? Number(match[1]) : defQuarter.year;
+    const num = match ? Number(match[3]) : defQuarter.periodNumber;
+    setEditingDebt(debt);
+    setDebtForm({
+      clientId: debt.clientId,
+      periodType: debt.periodType,
+      year: y,
+      periodNumber: num,
+      han_thu: debt.han_thu || '',
+      phi_dinh_ky: debt.phi_dinh_ky ? formatFee(debt.phi_dinh_ky) : '',
+      phi_phat_sinh: debt.phi_phat_sinh ? formatFee(debt.phi_phat_sinh) : '',
+      da_thu: debt.da_thu ? formatFee(debt.da_thu) : '',
+      ngay_thu: debt.ngay_thu || '',
+      ghi_chu: debt.ghi_chu || '',
+    });
+    setDebtFormModalOpen(true);
+  };
+
+  const handleSaveSingleDebt = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const client = clients.find((c) => c.docId === debtForm.clientId);
+    if (!client) {
+      onNotify('Vui lòng chọn doanh nghiệp khách hàng kế toán', 'warning');
+      return;
+    }
+    const pKey = editingDebt
+      ? editingDebt.periodKey
+      : buildPeriodKey(debtForm.periodType, debtForm.year, debtForm.periodNumber);
+    const pLabel = editingDebt
+      ? editingDebt.periodLabel
+      : formatPeriodLabel(debtForm.periodType, debtForm.year, debtForm.periodNumber);
+
+    setIsSavingDebt(true);
+    try {
+      await onSaveDebt(
+        {
+          client,
+          periodType: debtForm.periodType,
+          periodKey: pKey,
+          periodLabel: pLabel,
+          han_thu: debtForm.han_thu,
+          phi_dinh_ky: parseFee(debtForm.phi_dinh_ky),
+          phi_phat_sinh: parseFee(debtForm.phi_phat_sinh),
+          da_thu: parseFee(debtForm.da_thu),
+          ngay_thu: debtForm.ngay_thu,
+          ghi_chu: debtForm.ghi_chu,
+        },
+        editingDebt
+      );
+      setDebtFormModalOpen(false);
+    } finally {
+      setIsSavingDebt(false);
+    }
+  };
+
+  // Partial payment modal handlers
+  const openAccountingPayment = (debt: AccountingDebt) => {
+    const remaining = Math.max(0, debt.tong_phi - debt.da_thu);
+    setPaymentTarget(debt);
+    setPaymentAddInput(remaining > 0 ? formatFee(remaining) : '');
+    setPaymentDate(getTodayIsoDate());
+    setPaymentNote(debt.ghi_chu || '');
+  };
+
+  const handleSubmitAccountingPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!paymentTarget) return;
+    const added = parseFee(paymentAddInput);
+    const nextPaid = Math.min(paymentTarget.tong_phi, paymentTarget.da_thu + added);
+    setIsSavingPayment(true);
+    try {
+      await onRecordAccountingPayment(paymentTarget, {
+        da_thu: nextPaid,
+        ngay_thu: paymentDate,
+        ghi_chu: paymentNote,
+        addedAmount: added,
+      });
+      setPaymentTarget(null);
+    } finally {
+      setIsSavingPayment(false);
+    }
+  };
+
+  const handleActionCollect = (item: UnifiedDebtItem) => {
+    if (item.source === 'jobs' && typeof item.jobIndex === 'number') {
+      onOpenJobDebtPayment(item.jobIndex);
+    } else if (item.accountingDebt) {
+      openAccountingPayment(item.accountingDebt);
+    }
+  };
+
+  const currentYear = new Date().getFullYear();
+  const yearOptions = [currentYear - 1, currentYear, currentYear + 1];
+
+  if (isLoading && clients.length === 0 && debts.length === 0) {
+    return (
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="h-24 bg-white border border-[#E2E8F0] rounded-xl animate-pulse" />
+          ))}
+        </div>
+        <div className="h-96 bg-white border border-[#E2E8F0] rounded-xl animate-pulse" />
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      {/* 4 KPI Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+        <div
+          className={`border rounded-xl p-4 ${
+            kpis.totalRemaining > 0
+              ? 'bg-[#FFF1F2]/60 border-[#FECDD3]'
+              : 'bg-white border-[#E2E8F0]'
+          }`}
+        >
+          <div
+            className={`text-xs font-medium ${
+              kpis.totalRemaining > 0 ? 'text-[#BE123C] font-semibold' : 'text-[#64748B]'
+            }`}
+          >
+            Tổng công nợ còn phải thu
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span
+              className={`text-2xl font-bold font-mono tabular-nums ${
+                kpis.totalRemaining > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
+              }`}
+            >
+              {formatFee(kpis.totalRemaining)}
+            </span>
+            <span className="text-xs text-[#64748B]">VNĐ</span>
+          </div>
+          <div className="mt-1 text-[11px] text-[#64748B] tabular-nums">
+            {kpis.accountingUnpaidCount} kỳ kế toán · {kpis.jobsCount} hồ sơ kéo từ Công việc
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setSourceFilter((p) => (p === 'accounting' ? 'all' : 'accounting'))}
+          className={`text-left bg-white border rounded-xl p-4 transition-colors ${
+            sourceFilter === 'accounting'
+              ? 'border-[#1D4ED8]'
+              : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
+          <div className="text-xs font-medium text-[#64748B]">Nợ phí định kỳ Kế toán</div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#0F172A]">
+              {formatFee(kpis.accountingRemaining)}
+            </span>
+            <span className="text-xs text-[#64748B]">VNĐ</span>
+          </div>
+          <div className="mt-1 text-[11px] text-[#1D4ED8] font-medium tabular-nums">
+            {kpis.accountingUnpaidCount} khoản chưa thu đủ
+          </div>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setSourceFilter((p) => (p === 'jobs' ? 'all' : 'jobs'))}
+          className={`text-left bg-white border rounded-xl p-4 transition-colors ${
+            sourceFilter === 'jobs'
+              ? 'border-[#B45309] bg-[#FFFBEB]/40'
+              : 'border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-medium text-[#B45309]">
+            <span>Kéo tự động từ Công việc & KH</span>
+            <Briefcase className="w-3.5 h-3.5 shrink-0" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#B45309]">
+              {formatFee(kpis.jobsRemaining)}
+            </span>
+            <span className="text-xs text-[#64748B]">VNĐ</span>
+          </div>
+          <div className="mt-1 text-[11px] text-[#64748B] tabular-nums">
+            {kpis.jobsCount} hồ sơ khớp MST · đồng bộ 2 chiều
+          </div>
+        </button>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4">
+          <div className="text-xs font-medium text-[#64748B]">Tổng đã thu (đã ghi nhận)</div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#16A34A]">
+              {formatFee(kpis.totalPaid)}
+            </span>
+            <span className="text-xs text-[#64748B]">VNĐ</span>
+          </div>
+          <div className="mt-1 text-[11px] text-[#64748B]">
+            Thu từng phần tự động trừ công nợ
+          </div>
+        </div>
+      </div>
+
+      {/* Main Debt Ledger Card */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+        {/* Top Action Bar */}
+        <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC]/70 flex flex-wrap items-center justify-between gap-3">
+          {/* View Mode Toggle */}
+          <div className="inline-flex items-center p-1 bg-[#F1F5F9] rounded-lg border border-[#E2E8F0]">
+            <button
+              type="button"
+              onClick={() => setViewMode('detail')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                viewMode === 'detail'
+                  ? 'bg-white text-[#1D4ED8] shadow-xs'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <ListFilter className="w-3.5 h-3.5 shrink-0" />
+              <span>Chi tiết từng khoản ({filteredItems.length})</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('grouped')}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+                viewMode === 'grouped'
+                  ? 'bg-white text-[#1D4ED8] shadow-xs'
+                  : 'text-[#64748B] hover:text-[#0F172A]'
+              }`}
+            >
+              <Layers className="w-3.5 h-3.5 shrink-0" />
+              <span>Gộp theo MST ({groupedByMst.length})</span>
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={openBatchModal}
+              disabled={clients.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+              <span>Khởi tạo công nợ kỳ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={openAddDebtModal}
+              disabled={clients.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+            >
+              <Plus className="w-3.5 h-3.5 shrink-0" />
+              <span>Thêm khoản thu</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                exportAccountingDebtsExcel(
+                  groupedByMst,
+                  filteredItems,
+                  periodFilter === 'all' ? 'Tong_Hop' : periodFilter
+                );
+                onNotify('Đã xuất Excel sổ công nợ kế toán (2 sheet)', 'success');
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+              <span>Xuất Excel</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Filters */}
+        <div className="px-4 sm:px-5 py-3 border-b border-[#E2E8F0] flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 min-w-[200px] max-w-xs">
+            <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Tìm MST, tên công ty, khách hàng..."
+              className="w-full pl-9 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:outline-none focus:bg-white focus:border-[#1D4ED8]"
+            />
+          </div>
+
+          <select
+            value={sourceFilter}
+            onChange={(e) => setSourceFilter(e.target.value as 'all' | 'accounting' | 'jobs')}
+            className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+          >
+            <option value="all">Tất cả nguồn (Kế toán + Công việc)</option>
+            <option value="accounting">Chỉ phí định kỳ Kế toán</option>
+            <option value="jobs">Chỉ công nợ kéo từ Công việc & KH</option>
+          </select>
+
+          <select
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value as 'unpaid' | 'all' | 'paid')}
+            className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+          >
+            <option value="unpaid">Đang còn nợ</option>
+            <option value="all">Tất cả trạng thái</option>
+            <option value="paid">Đã thu đủ</option>
+          </select>
+
+          {periodOptions.length > 0 && (
+            <select
+              value={periodFilter}
+              onChange={(e) => setPeriodFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+            >
+              <option value="all">Tất cả các kỳ</option>
+              {periodOptions.map(([key, label]) => (
+                <option key={key} value={key}>
+                  {label}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {staffOptions.length > 0 && (
+            <select
+              value={staffFilter}
+              onChange={(e) => setStaffFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+            >
+              <option value="all">Mọi nhân viên</option>
+              {staffOptions.map((s) => (
+                <option key={s} value={s}>
+                  {s}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+
+        {/* ============================================================ */}
+        {/* MODE 1: DETAILED ITEMS                                       */}
+        {/* ============================================================ */}
+        {viewMode === 'detail' && (
+          <>
+            {filteredItems.length === 0 ? (
+              <div className="py-14 px-6 text-center">
+                <CheckCircle2 className="w-8 h-8 text-[#16A34A] mx-auto mb-2.5" />
+                <p className="text-sm font-medium text-[#0F172A]">
+                  Không có khoản công nợ nào phù hợp bộ lọc hiện tại
+                </p>
+                <p className="text-xs text-[#64748B] mt-1">
+                  Bấm &ldquo;Khởi tạo công nợ kỳ&rdquo; để tạo phí dịch vụ định kỳ, hoặc các công nợ ở mục Công việc & Khách hàng khớp MST sẽ tự động kéo vào đây.
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                      <th className="py-2.5 px-4 whitespace-nowrap">MST / Nguồn</th>
+                      <th className="py-2.5 px-3">Doanh nghiệp & Nội dung</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Kỳ / Hạn thu</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng phí</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Đã thu</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Còn nợ</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9] text-xs">
+                    {filteredItems.map((item) => {
+                      const copyId = `single-${item.id}`;
+                      return (
+                        <tr
+                          key={item.id}
+                          className={`transition-colors ${
+                            item.con_no > 0
+                              ? item.source === 'jobs'
+                                ? 'bg-[#FFFBEB]/35 hover:bg-[#FEF3C7]/40'
+                                : 'hover:bg-[#FFF1F2]/30'
+                              : 'hover:bg-[#F8FAFC]'
+                          }`}
+                        >
+                          <td className="py-3 px-4 align-top whitespace-nowrap">
+                            <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                              {item.mst}
+                            </div>
+                            <div
+                              className={`text-[11px] font-semibold mt-0.5 ${
+                                item.source === 'jobs' ? 'text-[#B45309]' : 'text-[#0F766E]'
+                              }`}
+                            >
+                              {item.source === 'jobs'
+                                ? 'Từ Công việc & KH'
+                                : 'Phí định kỳ Kế toán'}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-3 align-top max-w-[300px]">
+                            <div className="font-semibold text-[#0F172A] truncate" title={item.ten_cty}>
+                              {item.ten_cty}
+                            </div>
+                            <div className="text-[11px] text-[#475569] truncate mt-0.5" title={item.description}>
+                              {item.description}
+                            </div>
+                            {(item.ten_khach || item.sdt || item.ghi_chu) && (
+                              <div className="text-[11px] text-[#64748B] truncate mt-0.5">
+                                {[item.ten_khach, item.sdt, item.ghi_chu]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 align-top whitespace-nowrap">
+                            <div className="font-medium text-[#0F172A]">{item.periodLabel}</div>
+                            {item.han_thu && (
+                              <div className="text-[11px] font-mono text-[#64748B] tabular-nums mt-0.5">
+                                {item.source === 'jobs' ? 'Ngày: ' : 'Hạn: '}
+                                {formatDateDisplay(item.han_thu)}
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 align-top text-right font-mono tabular-nums text-[#334155] whitespace-nowrap">
+                            {formatFee(item.tong_phi)}
+                          </td>
+
+                          <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                            <div className="font-mono tabular-nums font-medium text-[#16A34A]">
+                              {formatFee(item.da_thu)}
+                            </div>
+                            {item.da_thu > 0 && item.tong_phi > 0 && item.con_no > 0 && (
+                              <div className="mt-1 w-16 ml-auto h-1.5 bg-[#E2E8F0] rounded-full overflow-hidden">
+                                <div
+                                  className="h-full bg-[#16A34A] rounded-full"
+                                  style={{ width: `${item.paidPct}%` }}
+                                />
+                              </div>
+                            )}
+                          </td>
+
+                          <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                            <div
+                              className={`font-mono tabular-nums font-bold ${
+                                item.con_no > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                              }`}
+                            >
+                              {item.con_no > 0 ? formatFee(item.con_no) : '0'}
+                            </div>
+                            <div className="text-[10.5px] text-[#64748B] mt-0.5">
+                              {item.trang_thai}
+                            </div>
+                          </td>
+
+                          <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              {item.con_no > 0 && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleActionCollect(item)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-md transition-colors whitespace-nowrap"
+                                  >
+                                    <Banknote className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Thu tiền</span>
+                                  </button>
+
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyMessage(
+                                        buildSingleDebtReminderMessage(item),
+                                        copyId,
+                                        'tin nhắn nhắc công nợ'
+                                      )
+                                    }
+                                    className="p-1.5 text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] border border-[#E2E8F0] rounded-md"
+                                    title="Chép tin nhắn nhắc thanh toán"
+                                  >
+                                    {copiedKey === copyId ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <MessageSquareText className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </>
+                              )}
+
+                              {item.source === 'accounting' && item.accountingDebt && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => openEditDebtModal(item.accountingDebt!)}
+                                    className="p-1.5 text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md"
+                                    title="Chỉnh sửa khoản thu"
+                                  >
+                                    <Pencil className="w-3.5 h-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => onDeleteDebt(item.accountingDebt!)}
+                                    className="p-1.5 text-[#64748B] hover:text-[#DC2626] hover:bg-[#FFF1F2] rounded-md"
+                                    title="Xóa khoản thu"
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot className="bg-[#F8FAFC] border-t border-[#E2E8F0]">
+                    <tr className="text-xs font-semibold text-[#0F172A]">
+                      <td colSpan={3} className="py-3 px-4 text-right">
+                        TỔNG CỘNG ({filteredItems.length} khoản):
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums">
+                        {formatFee(filteredItems.reduce((s, i) => s + i.tong_phi, 0))}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-[#16A34A]">
+                        {formatFee(filteredItems.reduce((s, i) => s + i.da_thu, 0))}
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono tabular-nums text-sm font-bold text-[#DC2626]">
+                        {formatFee(filteredItems.reduce((s, i) => s + i.con_no, 0))}
+                      </td>
+                      <td className="py-3 px-4 text-right text-[#64748B]">VNĐ</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+
+        {/* ============================================================ */}
+        {/* MODE 2: GROUPED BY MST (CONSOLIDATED DEBT STATEMENT)         */}
+        {/* ============================================================ */}
+        {viewMode === 'grouped' && (
+          <>
+            {groupedByMst.length === 0 ? (
+              <div className="py-14 px-6 text-center">
+                <CheckCircle2 className="w-8 h-8 text-[#16A34A] mx-auto mb-2.5" />
+                <p className="text-sm font-medium text-[#0F172A]">
+                  Không có công nợ nào để gộp theo MST
+                </p>
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse">
+                  <thead>
+                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                      <th className="py-2.5 pl-4 pr-2 w-8" />
+                      <th className="py-2.5 px-3 whitespace-nowrap">MST / Doanh nghiệp</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Nợ Phí Kế toán</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Nợ Công việc & KH</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng đã thu</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng còn nợ</th>
+                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Đối chiếu</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1F5F9] text-xs">
+                    {groupedByMst.map((group) => {
+                      const isExp = Boolean(expandedGroups[group.normalizedMst]);
+                      const msgKey = `grp-${group.normalizedMst}`;
+                      return (
+                        <React.Fragment key={group.normalizedMst}>
+                          <tr className={isExp ? 'bg-[#F8FAFC]' : 'hover:bg-[#F8FAFC]/80'}>
+                            <td className="py-3 pl-4 pr-2 align-top">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedGroups((p) => ({
+                                    ...p,
+                                    [group.normalizedMst]: !p[group.normalizedMst],
+                                  }))
+                                }
+                                className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
+                              >
+                                {isExp ? (
+                                  <ChevronDown className="w-4 h-4" />
+                                ) : (
+                                  <ChevronRight className="w-4 h-4" />
+                                )}
+                              </button>
+                            </td>
+                            <td className="py-3 px-3 align-top max-w-[300px]">
+                              <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                                {group.mst}
+                              </div>
+                              <div className="font-semibold text-[#0F172A] truncate" title={group.ten_cty}>
+                                {group.ten_cty}
+                              </div>
+                              {(group.ten_khach || group.sdt) && (
+                                <div className="text-[11px] text-[#64748B]">
+                                  {[group.ten_khach, group.sdt].filter(Boolean).join(' · ')}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 align-top text-right font-mono tabular-nums whitespace-nowrap">
+                              <div className="font-medium text-[#0F172A]">
+                                {formatFee(group.accountingRemainingDebt)}
+                              </div>
+                              <div className="text-[11px] text-[#64748B]">
+                                {group.accountingCount} kỳ
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 align-top text-right font-mono tabular-nums whitespace-nowrap">
+                              <div
+                                className={`font-medium ${
+                                  group.jobsRemainingDebt > 0 ? 'text-[#B45309]' : 'text-[#64748B]'
+                                }`}
+                              >
+                                {formatFee(group.jobsRemainingDebt)}
+                              </div>
+                              <div className="text-[11px] text-[#64748B]">
+                                {group.jobsCount} hồ sơ
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 align-top text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
+                              {formatFee(group.totalPaid)}
+                            </td>
+                            <td className="py-3 px-3 align-top text-right font-mono tabular-nums text-sm font-bold text-[#DC2626] whitespace-nowrap">
+                              {formatFee(group.totalRemainingDebt)}
+                            </td>
+                            <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                              {group.totalRemainingDebt > 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyMessage(
+                                      buildConsolidatedDebtReminderMessage(group),
+                                      msgKey,
+                                      'tin nhắn nhắc tổng công nợ theo MST'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white hover:bg-[#EFF6FF] hover:text-[#1D4ED8] border border-[#E2E8F0] rounded-md transition-colors whitespace-nowrap"
+                                >
+                                  {copiedKey === msgKey ? (
+                                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                  ) : (
+                                    <MessageSquareText className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                                  )}
+                                  <span>
+                                    {copiedKey === msgKey ? 'Đã chép' : 'Chép tin nhắc gộp'}
+                                  </span>
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+
+                          {isExp && (
+                            <tr className="bg-[#F8FAFC]/80">
+                              <td colSpan={7} className="px-6 py-3 border-t border-[#E2E8F0]">
+                                <div className="bg-white border border-[#E2E8F0] rounded-lg overflow-hidden">
+                                  <table className="w-full text-left border-collapse text-xs">
+                                    <thead>
+                                      <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B]">
+                                        <th className="py-2 px-3">Nguồn</th>
+                                        <th className="py-2 px-3">Kỳ / Nội dung</th>
+                                        <th className="py-2 px-3 text-right">Tổng phí</th>
+                                        <th className="py-2 px-3 text-right">Đã thu</th>
+                                        <th className="py-2 px-3 text-right">Còn nợ</th>
+                                        <th className="py-2 px-3 text-right">Thu tiền</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-[#F1F5F9]">
+                                      {group.items.map((sub) => (
+                                        <tr key={sub.id} className="hover:bg-[#F8FAFC]">
+                                          <td className="py-2 px-3 whitespace-nowrap font-semibold">
+                                            <span
+                                              className={
+                                                sub.source === 'jobs'
+                                                  ? 'text-[#B45309]'
+                                                  : 'text-[#0F766E]'
+                                              }
+                                            >
+                                              {sub.source === 'jobs'
+                                                ? 'Công việc & KH'
+                                                : 'Phí Kế toán'}
+                                            </span>
+                                          </td>
+                                          <td className="py-2 px-3 text-[#0F172A]">
+                                            {sub.description}
+                                          </td>
+                                          <td className="py-2 px-3 text-right font-mono tabular-nums">
+                                            {formatFee(sub.tong_phi)}
+                                          </td>
+                                          <td className="py-2 px-3 text-right font-mono tabular-nums text-[#16A34A]">
+                                            {formatFee(sub.da_thu)}
+                                          </td>
+                                          <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-[#DC2626]">
+                                            {formatFee(sub.con_no)}
+                                          </td>
+                                          <td className="py-2 px-3 text-right whitespace-nowrap">
+                                            {sub.con_no > 0 ? (
+                                              <button
+                                                type="button"
+                                                onClick={() => handleActionCollect(sub)}
+                                                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded"
+                                              >
+                                                <Banknote className="w-3 h-3" />
+                                                <span>Thu tiền</span>
+                                              </button>
+                                            ) : (
+                                              <span className="text-[#16A34A] font-medium">
+                                                Đã thu đủ
+                                              </span>
+                                            )}
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* ================================================================ */}
+      {/* MODAL 1: BATCH PERIODIC FEE GENERATOR                            */}
+      {/* ================================================================ */}
+      {batchModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-3xl max-h-[88vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3 shrink-0">
+              <div>
+                <h3 className="text-sm font-semibold text-[#0F172A]">
+                  Khởi tạo sổ công nợ phí dịch vụ định kỳ
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5">
+                  Tự động tạo các khoản phí cho doanh nghiệp đang phục vụ chưa có công nợ của kỳ đã chọn.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(false)}
+                className="p-1.5 text-[#64748B] hover:text-[#0F172A] rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-5 py-3.5 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center gap-3 shrink-0">
+              <select
+                value={batchPeriodType}
+                onChange={(e) => {
+                  const nextType = e.target.value as 'month' | 'quarter';
+                  const def = getDefaultTaxPeriod(nextType);
+                  handleBatchPeriodChange(nextType, def.year, def.periodNumber);
+                }}
+                className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#E2E8F0] rounded-lg"
+              >
+                <option value="quarter">Thu theo Quý</option>
+                <option value="month">Thu theo Tháng</option>
+              </select>
+
+              {batchPeriodType === 'quarter' ? (
+                <select
+                  value={batchPeriodNumber}
+                  onChange={(e) =>
+                    handleBatchPeriodChange('quarter', batchYear, Number(e.target.value))
+                  }
+                  className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#E2E8F0] rounded-lg"
+                >
+                  {[1, 2, 3, 4].map((q) => (
+                    <option key={q} value={q}>
+                      Quý {q}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <select
+                  value={batchPeriodNumber}
+                  onChange={(e) =>
+                    handleBatchPeriodChange('month', batchYear, Number(e.target.value))
+                  }
+                  className="px-3 py-1.5 text-xs font-semibold bg-white border border-[#E2E8F0] rounded-lg"
+                >
+                  {Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                    <option key={m} value={m}>
+                      Tháng {String(m).padStart(2, '0')}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              <select
+                value={batchYear}
+                onChange={(e) =>
+                  handleBatchPeriodChange(batchPeriodType, Number(e.target.value), batchPeriodNumber)
+                }
+                className="px-3 py-1.5 text-xs font-semibold font-mono bg-white border border-[#E2E8F0] rounded-lg"
+              >
+                {yearOptions.map((y) => (
+                  <option key={y} value={y}>
+                    {y}
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center gap-1.5 text-xs">
+                <span className="text-[#64748B]">Hạn thu:</span>
+                <input
+                  type="date"
+                  value={batchDueDate}
+                  onChange={(e) => setBatchDueDate(e.target.value)}
+                  className="px-2.5 py-1 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                />
+              </div>
+
+              <label className="inline-flex items-center gap-1.5 text-xs text-[#334155] cursor-pointer ml-auto">
+                <input
+                  type="checkbox"
+                  checked={batchIncludeAllCycles}
+                  onChange={(e) => setBatchIncludeAllCycles(e.target.checked)}
+                  className="accent-[#1D4ED8]"
+                />
+                <span>Gồm cả DN khác chu kỳ phí</span>
+              </label>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5">
+              {batchCandidates.length === 0 ? (
+                <div className="py-10 text-center border border-dashed border-[#CBD5E1] rounded-lg">
+                  <p className="text-sm font-medium text-[#0F172A]">
+                    Tất cả doanh nghiệp phù hợp đã có công nợ kỳ {batchPeriodLabel}
+                  </p>
+                  <p className="text-xs text-[#64748B] mt-1">
+                    Bạn có thể đổi sang kỳ khác hoặc tích &ldquo;Gồm cả DN khác chu kỳ phí&rdquo;.
+                  </p>
+                </div>
+              ) : (
+                <div className="border border-[#E2E8F0] rounded-lg overflow-hidden">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B]">
+                        <th className="py-2.5 px-3 w-10 text-center">Chọn</th>
+                        <th className="py-2.5 px-3">MST / Doanh nghiệp</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Chu kỳ</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Phí kỳ này (VNĐ)</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9]">
+                      {batchCandidates.map((c) => {
+                        const id = c.docId!;
+                        const checked = batchSelectedIds[id] !== false;
+                        const feeVal =
+                          batchFeeOverrides[id] !== undefined
+                            ? batchFeeOverrides[id]
+                            : c.phi_dich_vu
+                            ? formatFee(c.phi_dich_vu)
+                            : '';
+                        return (
+                          <tr key={id} className="hover:bg-[#F8FAFC]">
+                            <td className="py-2.5 px-3 text-center">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setBatchSelectedIds((prev) => ({
+                                    ...prev,
+                                    [id]: e.target.checked,
+                                  }))
+                                }
+                                className="accent-[#1D4ED8]"
+                              />
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="font-mono font-semibold text-[#1D4ED8]">{c.mst}</div>
+                              <div className="font-medium text-[#0F172A]">{c.ten_cty}</div>
+                            </td>
+                            <td className="py-2.5 px-3 text-[#475569] whitespace-nowrap">
+                              {c.chu_ky_phi}
+                            </td>
+                            <td className="py-2.5 px-3 text-right">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={feeVal}
+                                onChange={(e) => {
+                                  const num = parseFee(e.target.value);
+                                  setBatchFeeOverrides((prev) => ({
+                                    ...prev,
+                                    [id]: num > 0 ? formatFee(num) : '',
+                                  }));
+                                }}
+                                className="w-32 px-2.5 py-1 text-right font-mono tabular-nums bg-white border border-[#E2E8F0] rounded"
+                              />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-end gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBatchModalOpen(false)}
+                className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg"
+              >
+                Hủy
+              </button>
+              <button
+                type="button"
+                disabled={isGeneratingBatch || batchCandidates.length === 0}
+                onClick={handleConfirmBatch}
+                className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-50"
+              >
+                {isGeneratingBatch
+                  ? 'Đang khởi tạo...'
+                  : `Khởi tạo kỳ ${batchPeriodLabel}`}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================ */}
+      {/* MODAL 2: ADD / EDIT SINGLE ACCOUNTING DEBT                       */}
+      {/* ================================================================ */}
+      {debtFormModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-lg overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#0F172A]">
+                {editingDebt ? 'Chỉnh sửa khoản công nợ kế toán' : 'Thêm khoản thu phí kế toán'}
+              </h3>
+              <button
+                type="button"
+                onClick={() => setDebtFormModalOpen(false)}
+                className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveSingleDebt} className="p-5 space-y-4">
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">
+                  Doanh nghiệp khách hàng
+                </label>
+                <select
+                  value={debtForm.clientId}
+                  disabled={Boolean(editingDebt)}
+                  onChange={(e) => {
+                    const c = clients.find((item) => item.docId === e.target.value);
+                    setDebtForm((prev) => ({
+                      ...prev,
+                      clientId: e.target.value,
+                      phi_dinh_ky: c?.phi_dich_vu ? formatFee(c.phi_dich_vu) : prev.phi_dinh_ky,
+                    }));
+                  }}
+                  className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg disabled:bg-[#F8FAFC]"
+                >
+                  {clients.map((c) => (
+                    <option key={c.docId || c.mst} value={c.docId || ''}>
+                      {c.mst} — {c.ten_cty}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {!editingDebt && (
+                <div className="grid grid-cols-3 gap-3">
+                  <div>
+                    <label className="block text-xs font-medium text-[#334155] mb-1">Loại kỳ</label>
+                    <select
+                      value={debtForm.periodType}
+                      onChange={(e) => {
+                        const t = e.target.value as 'month' | 'quarter';
+                        const d = getDefaultTaxPeriod(t);
+                        setDebtForm((p) => ({
+                          ...p,
+                          periodType: t,
+                          year: d.year,
+                          periodNumber: d.periodNumber,
+                          han_thu: getBillingDueDateIso(t, d.year, d.periodNumber),
+                        }));
+                      }}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                    >
+                      <option value="quarter">Quý</option>
+                      <option value="month">Tháng</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#334155] mb-1">Kỳ số</label>
+                    <select
+                      value={debtForm.periodNumber}
+                      onChange={(e) => {
+                        const num = Number(e.target.value);
+                        setDebtForm((p) => ({
+                          ...p,
+                          periodNumber: num,
+                          han_thu: getBillingDueDateIso(p.periodType, p.year, num),
+                        }));
+                      }}
+                      className="w-full px-2.5 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                    >
+                      {debtForm.periodType === 'quarter'
+                        ? [1, 2, 3, 4].map((q) => (
+                            <option key={q} value={q}>
+                              Quý {q}
+                            </option>
+                          ))
+                        : Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                            <option key={m} value={m}>
+                              Tháng {String(m).padStart(2, '0')}
+                            </option>
+                          ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-[#334155] mb-1">Năm</label>
+                    <select
+                      value={debtForm.year}
+                      onChange={(e) => {
+                        const y = Number(e.target.value);
+                        setDebtForm((p) => ({
+                          ...p,
+                          year: y,
+                          han_thu: getBillingDueDateIso(p.periodType, y, p.periodNumber),
+                        }));
+                      }}
+                      className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                    >
+                      {yearOptions.map((y) => (
+                        <option key={y} value={y}>
+                          {y}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Phí định kỳ (VNĐ)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={debtForm.phi_dinh_ky}
+                    onChange={(e) => {
+                      const n = parseFee(e.target.value);
+                      setDebtForm((p) => ({ ...p, phi_dinh_ky: n > 0 ? formatFee(n) : '' }));
+                    }}
+                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Phí phát sinh thêm (VNĐ)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={debtForm.phi_phat_sinh}
+                    onChange={(e) => {
+                      const n = parseFee(e.target.value);
+                      setDebtForm((p) => ({ ...p, phi_phat_sinh: n > 0 ? formatFee(n) : '' }));
+                    }}
+                    placeholder="0"
+                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Đã thu (VNĐ)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    value={debtForm.da_thu}
+                    onChange={(e) => {
+                      const n = parseFee(e.target.value);
+                      setDebtForm((p) => ({ ...p, da_thu: n > 0 ? formatFee(n) : '' }));
+                    }}
+                    placeholder="0"
+                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">Hạn thu</label>
+                  <input
+                    type="date"
+                    value={debtForm.han_thu}
+                    onChange={(e) => setDebtForm((p) => ({ ...p, han_thu: e.target.value }))}
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">Ghi chú</label>
+                <input
+                  type="text"
+                  value={debtForm.ghi_chu}
+                  onChange={(e) => setDebtForm((p) => ({ ...p, ghi_chu: e.target.value }))}
+                  placeholder="VD: Gồm phí lập BCTC năm hoặc hẹn chuyển khoản ngày..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDebtFormModalOpen(false)}
+                  className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingDebt}
+                  className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-60"
+                >
+                  {isSavingDebt ? 'Đang lưu...' : 'Lưu khoản thu'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================ */}
+      {/* MODAL 3: PARTIAL PAYMENT FOR ACCOUNTING DEBT                     */}
+      {/* ================================================================ */}
+      {paymentTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-md overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#0F172A] truncate">
+                  Ghi nhận thu tiền — {paymentTarget.periodLabel}
+                </h3>
+                <p className="text-xs text-[#64748B] truncate mt-0.5">
+                  <span className="font-mono text-[#1D4ED8]">{paymentTarget.mst}</span> ·{' '}
+                  {paymentTarget.ten_cty}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPaymentTarget(null)}
+                className="p-1 text-[#64748B] hover:text-[#0F172A] rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitAccountingPayment} className="p-5 space-y-4">
+              <div className="grid grid-cols-3 gap-2 p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-center">
+                <div>
+                  <div className="text-[11px] text-[#64748B]">Tổng phí</div>
+                  <div className="text-xs font-bold font-mono tabular-nums text-[#0F172A] mt-0.5">
+                    {formatFee(paymentTarget.tong_phi)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#64748B]">Đã thu</div>
+                  <div className="text-xs font-bold font-mono tabular-nums text-[#16A34A] mt-0.5">
+                    {formatFee(paymentTarget.da_thu)}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] text-[#64748B]">Còn nợ</div>
+                  <div className="text-xs font-bold font-mono tabular-nums text-[#DC2626] mt-0.5">
+                    {formatFee(Math.max(0, paymentTarget.tong_phi - paymentTarget.da_thu))}
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="text-xs font-medium text-[#334155]">
+                    Số tiền thu đợt này (VNĐ)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPaymentAddInput(
+                        formatFee(Math.max(0, paymentTarget.tong_phi - paymentTarget.da_thu))
+                      )
+                    }
+                    className="text-[11px] font-semibold text-[#16A34A] hover:underline"
+                  >
+                    Thu đủ phần còn lại
+                  </button>
+                </div>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={paymentAddInput}
+                  onChange={(e) => {
+                    const n = parseFee(e.target.value);
+                    setPaymentAddInput(n > 0 ? formatFee(n) : '');
+                  }}
+                  placeholder="Nhập số tiền khách vừa thanh toán"
+                  className="w-full px-3 py-2 text-sm font-mono font-semibold tabular-nums bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#16A34A]"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">
+                  Ngày thanh toán
+                </label>
+                <input
+                  type="date"
+                  value={paymentDate}
+                  onChange={(e) => setPaymentDate(e.target.value)}
+                  className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">
+                  Ghi chú thu tiền / hẹn trả
+                </label>
+                <input
+                  type="text"
+                  value={paymentNote}
+                  onChange={(e) => setPaymentNote(e.target.value)}
+                  placeholder="VD: CK Vietcombank đợt 1..."
+                  className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                />
+              </div>
+
+              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaymentTarget(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingPayment}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-lg disabled:opacity-60"
+                >
+                  <Banknote className="w-3.5 h-3.5" />
+                  <span>{isSavingPayment ? 'Đang lưu...' : 'Xác nhận thu tiền'}</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};

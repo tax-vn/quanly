@@ -10,6 +10,7 @@ import {
   Clock,
   Cloud,
   HardDrive,
+  KeyRound,
   MessageSquareText,
   Plus,
 } from 'lucide-react';
@@ -22,7 +23,16 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { JobDebtInfo, JobRecord, SuspensionRecord, ToastItem, ViewKey } from '../types';
+import {
+  AccountingClient,
+  JobDebtInfo,
+  JobRecord,
+  SuspensionRecord,
+  ToastItem,
+  TOKEN_WARNING_OPTIONS,
+  TokenWarningDays,
+  ViewKey,
+} from '../types';
 import {
   formatDateDisplay,
   formatFee,
@@ -34,6 +44,11 @@ import {
 } from '../utils/formatters';
 import { formatBytes } from '../utils/smtpDevApi';
 import { FirebaseStorageSummary } from '../utils/storageStats';
+import {
+  buildTokenRenewalMessage,
+  computeTokenExpiryAlert,
+  TokenExpiryAlert,
+} from '../utils/accountingHelpers';
 import {
   buildCustomerReminderMessage,
   buildRenewalJobDraft,
@@ -48,14 +63,18 @@ import { SuspensionStatsStatusFilter } from './SuspensionStatsView';
 interface DashboardViewProps {
   jobs: JobRecord[];
   suspensions: SuspensionRecord[];
+  accountingClients: AccountingClient[];
   storageStats: FirebaseStorageSummary;
   isLoading: boolean;
   warningDays: SuspensionWarningDays;
   onChangeWarningDays: (days: SuspensionWarningDays) => void;
+  tokenWarningDays: TokenWarningDays;
+  onChangeTokenWarningDays: (days: TokenWarningDays) => void;
   onNavigate: (view: ViewKey) => void;
   onNavigateUrgentJobs: () => void;
   onNavigateDebtJobs: () => void;
   onNavigateSuspensionAlerts: (filter?: SuspensionStatsStatusFilter) => void;
+  onNavigateTokenAlerts: () => void;
   onEditJob: (index: number) => void;
   onMarkJobDone: (index: number) => void;
   onOpenDebtPayment: (index: number) => void;
@@ -68,14 +87,18 @@ interface DashboardViewProps {
 export const DashboardView: React.FC<DashboardViewProps> = ({
   jobs,
   suspensions,
+  accountingClients,
   storageStats,
   isLoading,
   warningDays,
   onChangeWarningDays,
+  tokenWarningDays,
+  onChangeTokenWarningDays,
   onNavigate,
   onNavigateUrgentJobs,
   onNavigateDebtJobs,
   onNavigateSuspensionAlerts,
+  onNavigateTokenAlerts,
   onEditJob,
   onMarkJobDone,
   onOpenDebtPayment,
@@ -127,6 +150,56 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         'Đã sao chép tin nhắn nhắc khách hàng',
         'success',
         `${group.ten_cty}${group.fone ? ` · SĐT ${group.fone}` : ''}`
+      );
+      window.setTimeout(() => {
+        setCopiedReminderKey((prev) => (prev === key ? null : prev));
+      }, 2200);
+    });
+  };
+
+  const tokenExpiryStats = useMemo(() => {
+    const expired: Array<{ client: AccountingClient; alert: TokenExpiryAlert }> = [];
+    const expiringSoon: Array<{ client: AccountingClient; alert: TokenExpiryAlert }> = [];
+    let trackedCount = 0;
+
+    for (const client of accountingClients) {
+      const alert = computeTokenExpiryAlert(client.token_ngay_het_han, tokenWarningDays);
+      if (alert.level !== 'unknown') trackedCount += 1;
+      if (alert.level === 'expired') {
+        expired.push({ client, alert });
+      } else if (alert.level === 'expiring_soon') {
+        expiringSoon.push({ client, alert });
+      }
+    }
+
+    expired.sort(
+      (a, b) => (b.alert.daysUntilExpiry ?? -99999) - (a.alert.daysUntilExpiry ?? -99999)
+    );
+    expiringSoon.sort(
+      (a, b) => (a.alert.daysUntilExpiry ?? 9999) - (b.alert.daysUntilExpiry ?? 9999)
+    );
+
+    return {
+      totalClients: accountingClients.length,
+      trackedCount,
+      expiredCount: expired.length,
+      expiringSoonCount: expiringSoon.length,
+      items: [...expired, ...expiringSoon],
+    };
+  }, [accountingClients, tokenWarningDays]);
+
+  const handleCopyTokenReminder = (
+    client: AccountingClient,
+    alert: TokenExpiryAlert,
+    key: string
+  ) => {
+    const msg = buildTokenRenewalMessage(client, alert);
+    navigator.clipboard?.writeText(msg).then(() => {
+      setCopiedReminderKey(key);
+      onNotify(
+        'Đã sao chép tin nhắn nhắc gia hạn Chữ ký số (Token)',
+        'success',
+        `${client.ten_cty}${client.sdt ? ` · SĐT ${client.sdt}` : ''}`
       );
       window.setTimeout(() => {
         setCopiedReminderKey((prev) => (prev === key ? null : prev));
@@ -907,6 +980,204 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap"
                 >
                   <span>Xem toàn bộ {suspensionExpiryStats.items.length} doanh nghiệp cần liên hệ</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </>
+        )}
+      </div>
+
+      {/* USB Token (CKS) Expiry Alerts Panel */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div
+              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                tokenExpiryStats.expiredCount > 0
+                  ? 'bg-[#FFF1F2] text-[#DC2626]'
+                  : tokenExpiryStats.expiringSoonCount > 0
+                  ? 'bg-[#FEF3C7] text-[#B45309]'
+                  : 'bg-[#F0FDF4] text-[#15803D]'
+              }`}
+            >
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-[#0F172A]">
+                  Cảnh báo thời hạn Chữ ký số (Token) — Dịch vụ Kế toán
+                </h2>
+                {tokenExpiryStats.items.length > 0 && (
+                  <span className="text-xs font-mono font-semibold text-[#DC2626] tabular-nums whitespace-nowrap">
+                    ({tokenExpiryStats.items.length} Token)
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                {tokenExpiryStats.items.length > 0 ? (
+                  <>
+                    <span className="font-medium text-[#DC2626] tabular-nums">
+                      {tokenExpiryStats.expiredCount} đã hết hạn
+                    </span>
+                    <span className="mx-1.5 text-[#CBD5E1]">·</span>
+                    <span className="font-medium text-[#B45309] tabular-nums">
+                      {tokenExpiryStats.expiringSoonCount} sắp hết hạn trong {tokenWarningDays} ngày
+                    </span>
+                  </>
+                ) : tokenExpiryStats.totalClients === 0 ? (
+                  'Chưa có khách hàng trong kênh Dịch vụ Kế toán.'
+                ) : (
+                  `Không có Token nào hết hạn hoặc sắp hết hạn trong ${tokenWarningDays} ngày tới.`
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="inline-flex items-center gap-1 p-0.5 bg-[#F1F5F9] rounded-lg border border-[#E2E8F0]">
+              <span className="text-[11px] font-medium text-[#64748B] pl-2 pr-1 whitespace-nowrap">
+                Báo trước:
+              </span>
+              {TOKEN_WARNING_OPTIONS.map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => onChangeTokenWarningDays(days)}
+                  className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums ${
+                    tokenWarningDays === days
+                      ? 'bg-white text-[#0F172A] shadow-xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {days} ngày
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={onNavigateTokenAlerts}
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap shrink-0"
+            >
+              <span>Xem Thời hạn Token</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {tokenExpiryStats.items.length === 0 ? (
+          <div className="px-5 py-5 flex items-center gap-3 text-xs text-[#15803D] bg-[#F0FDF4]/50">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              {tokenExpiryStats.totalClients === 0
+                ? 'Thêm khách hàng kế toán hoặc nhập danh sách Excel để theo dõi thời hạn Chữ ký số (Token) tự động.'
+                : `Tất cả ${tokenExpiryStats.trackedCount}/${tokenExpiryStats.totalClients} Token đã nhập hạn đều còn an toàn (trên ${tokenWarningDays} ngày).`}
+            </span>
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                    <th className="py-2.5 px-4 whitespace-nowrap">MST</th>
+                    <th className="py-2.5 px-4">Doanh Nghiệp</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Nhà Cung Cấp / Nơi Giữ</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Ngày Hết Hạn</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Cảnh Báo</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao Tác</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F5F9]">
+                  {tokenExpiryStats.items.slice(0, 6).map(({ client, alert }) => {
+                    const isExpired = alert.level === 'expired';
+                    const copyKey = `dash-token-${client.docId || client.mst}`;
+                    const isCopied = copiedReminderKey === copyKey;
+                    return (
+                      <tr
+                        key={client.docId || client.mst}
+                        className={`transition-colors ${
+                          isExpired
+                            ? 'bg-[#FFF1F2]/35 hover:bg-[#FFF1F2]/60'
+                            : 'bg-[#FFFBEB]/40 hover:bg-[#FEF3C7]/45'
+                        }`}
+                      >
+                        <td className="py-3 px-4 font-mono text-xs font-semibold text-[#1D4ED8] whitespace-nowrap align-top">
+                          {client.mst}
+                        </td>
+                        <td className="py-3 px-4 align-top max-w-[280px]">
+                          <div className="text-xs font-semibold text-[#0F172A] leading-snug">
+                            {client.ten_cty}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                            {[
+                              client.ten_khach,
+                              client.sdt,
+                              client.nhan_vien ? `KT: ${client.nhan_vien}` : '',
+                            ]
+                              .filter(Boolean)
+                              .join(' · ') || '—'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
+                          <div className="text-xs font-medium text-[#334155]">
+                            {client.token_nha_cung_cap || 'Chưa rõ NCC'}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                            {client.token_noi_giu || 'Văn phòng giữ'}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap font-mono text-xs font-semibold text-[#0F172A] tabular-nums">
+                          {alert.expiryDateLabel || '—'}
+                        </td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
+                          <div
+                            className={`inline-flex items-center gap-1.5 text-xs font-semibold tabular-nums ${
+                              isExpired ? 'text-[#DC2626]' : 'text-[#B45309]'
+                            }`}
+                          >
+                            {isExpired ? (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <BellRing className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>{alert.shortLabel}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyTokenReminder(client, alert, copyKey)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-md transition-colors whitespace-nowrap shrink-0"
+                            title="Sao chép tin nhắn nhắc gia hạn Chữ ký số qua Zalo/SMS"
+                          >
+                            {isCopied ? (
+                              <Check className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                            ) : (
+                              <MessageSquareText className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                            )}
+                            <span>{isCopied ? 'Đã chép' : 'Chép tin nhắc'}</span>
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {tokenExpiryStats.items.length > 6 && (
+              <div className="px-5 py-3 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between gap-3">
+                <span className="text-xs text-[#64748B]">
+                  Đang hiển thị 6 / {tokenExpiryStats.items.length} Token cần gia hạn.
+                </span>
+                <button
+                  type="button"
+                  onClick={onNavigateTokenAlerts}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap"
+                >
+                  <span>Quản lý & gia hạn toàn bộ {tokenExpiryStats.items.length} Token</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>

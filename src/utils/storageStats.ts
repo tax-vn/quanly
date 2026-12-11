@@ -1,4 +1,7 @@
 import {
+  AccountingClient,
+  AccountingDebt,
+  AccountingTaxFiling,
   AllowedMember,
   AuditLogRecord,
   JobRecord,
@@ -27,6 +30,7 @@ export interface CollectionStorageStat {
     | 'savedEmails'
     | 'jobs'
     | 'suspensions'
+    | 'accounting'
     | 'auditLogs'
     | 'virtualMailboxes'
     | 'membersAndSettings';
@@ -64,6 +68,9 @@ export interface FirebaseStorageSummary {
 export interface StorageStatsInput {
   jobs: JobRecord[];
   suspensions: SuspensionRecord[];
+  accountingClients?: AccountingClient[];
+  accountingTaxFilings?: AccountingTaxFiling[];
+  accountingDebts?: AccountingDebt[];
   savedEmails: SavedEmailRecord[];
   virtualMailboxes: VirtualMailbox[];
   auditLogs: AuditLogRecord[];
@@ -93,6 +100,15 @@ export function computeFirebaseStorageStats(
     (sum, item) => sum + estimateDocBytes(item, 42),
     0
   );
+
+  const accClients = input.accountingClients || [];
+  const accFilings = input.accountingTaxFilings || [];
+  const accDebts = input.accountingDebts || [];
+  const accountingCount = accClients.length + accFilings.length + accDebts.length;
+  const accountingBytes =
+    accClients.reduce((sum, item) => sum + estimateDocBytes(item, 46), 0) +
+    accFilings.reduce((sum, item) => sum + estimateDocBytes(item, 52), 0) +
+    accDebts.reduce((sum, item) => sum + estimateDocBytes(item, 48), 0);
 
   const auditLogsBytes = input.auditLogs.reduce(
     (sum, item) => sum + estimateDocBytes(item, 36),
@@ -132,6 +148,15 @@ export function computeFirebaseStorageStats(
       bytes: jobsBytes,
       color: '#0284C7',
       targetView: 'jobs',
+    },
+    {
+      key: 'accounting',
+      label: 'Dịch vụ Kế toán',
+      description: 'Khách hàng kế toán, tài khoản web, kê khai & công nợ',
+      count: accountingCount,
+      bytes: accountingBytes,
+      color: '#0F766E',
+      targetView: 'accounting_clients',
     },
     {
       key: 'suspensions',

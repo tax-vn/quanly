@@ -9,6 +9,15 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import {
+  AccountingClient,
+  AccountingClientStatus,
+  AccountingDebt,
+  AccountingDebtStatus,
+  AccountingFilingCycle,
+  AccountingTaxFiling,
+  AccountingTaxItem,
+  AccountingWebAccount,
+  AccountingWebAccountGroup,
   AuditAction,
   AuditModule,
   JobProgress,
@@ -17,6 +26,9 @@ import {
   SavedEmailRecord,
   SmtpMessageSummary,
   SuspensionRecord,
+  TaxFilingPeriodType,
+  TaxFilingStatus,
+  TokenHolderType,
   VirtualMailbox,
 } from '../types';
 import {
@@ -32,6 +44,15 @@ import {
   mailboxAddressToDocId,
   savedEmailToDocId,
 } from './smtpDevApi';
+import {
+  accountingDebtDocId,
+  clientMstToDocId,
+  createWebAccountId,
+  mergeWebAccountsList,
+  normalizeMst,
+  ParsedExcelClientDraft,
+  taxFilingDocId,
+} from './accountingHelpers';
 
 function clampStr(value: unknown, maxLen: number): string {
   if (value === null || value === undefined) return '';
@@ -982,6 +1003,692 @@ export async function logSentEmailAudit(
     mst: clampStr(input.mailbox.prefix, 40),
     ten_cty: input.mailbox.companyName || input.mailbox.address,
     summary: `Gửi email từ ${input.mailbox.address} đến ${recipientPreview}${extra} — "${clampStr(input.subject, 120)}"${attInfo}`,
+  });
+}
+
+// =========================================================================
+// ACCOUNTING SERVICES CHANNEL (Clients, Token, Web Portals, Tax, Debts)
+// =========================================================================
+const VALID_WEB_GROUPS: AccountingWebAccountGroup[] = [
+  'Thuế điện tử',
+  'Hóa đơn điện tử',
+  'BHXH',
+  'Ngân hàng',
+  'Chữ ký số / Token',
+  'Khác',
+];
+
+const VALID_CLIENT_STATUSES: AccountingClientStatus[] = [
+  'Đang phục vụ',
+  'Tạm dừng',
+  'Ngừng dịch vụ',
+];
+
+const VALID_TOKEN_HOLDERS: TokenHolderType[] = [
+  'Văn phòng giữ',
+  'Khách hàng giữ',
+  'Khác',
+];
+
+const VALID_TAX_STATUSES: TaxFilingStatus[] = [
+  'chua_lam',
+  'dang_lam',
+  'cho_ky',
+  'da_nop',
+  'khong_phat_sinh',
+];
+
+function sanitizeWebAccounts(list: unknown): AccountingWebAccount[] {
+  if (!Array.isArray(list)) return [];
+  const result: AccountingWebAccount[] = [];
+  for (const raw of list) {
+    if (!raw || typeof raw !== 'object') continue;
+    const item = raw as Partial<AccountingWebAccount>;
+    const nhom: AccountingWebAccountGroup = VALID_WEB_GROUPS.includes(
+      item.nhom as AccountingWebAccountGroup
+    )
+      ? (item.nhom as AccountingWebAccountGroup)
+      : 'Khác';
+    result.push({
+      id: clampStr(item.id, 64) || createWebAccountId(),
+      nhom,
+      ten_trang: clampStr(item.ten_trang, 160),
+      url: clampStr(item.url, 500),
+      ten_dang_nhap: clampStr(item.ten_dang_nhap, 160),
+      mat_khau: clampStr(item.mat_khau, 200),
+      ma_pin: clampStr(item.ma_pin, 64),
+      ghi_chu: clampStr(item.ghi_chu, 500),
+    });
+    if (result.length >= 20) break;
+  }
+  return result;
+}
+
+function sanitizeCustomTaxTypes(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of list) {
+    const clean = clampStr(raw, 80);
+    if (!clean || seen.has(clean.toLowerCase())) continue;
+    seen.add(clean.toLowerCase());
+    result.push(clean);
+    if (result.length >= 10) break;
+  }
+  return result;
+}
+
+function sanitizeAccountingClientCore(entry: AccountingClient) {
+  const trangThai: AccountingClientStatus = VALID_CLIENT_STATUSES.includes(entry.trang_thai)
+    ? entry.trang_thai
+    : 'Đang phục vụ';
+  const kyKeKhai: AccountingFilingCycle = entry.ky_ke_khai === 'Tháng' ? 'Tháng' : 'Quý';
+  const chuKyPhi: AccountingFilingCycle = entry.chu_ky_phi === 'Tháng' ? 'Tháng' : 'Quý';
+  const tokenHolder: TokenHolderType = VALID_TOKEN_HOLDERS.includes(entry.token_noi_giu)
+    ? entry.token_noi_giu
+    : 'Văn phòng giữ';
+
+  return {
+    mst: clampStr(entry.mst, 40) || 'CHUA_CO_MST',
+    ten_cty: clampStr(entry.ten_cty, 300) || 'Chưa đặt tên',
+    ten_khach: clampStr(entry.ten_khach, 160),
+    sdt: clampStr(entry.sdt, 50),
+    email: clampStr(entry.email, 200),
+    dia_chi: clampStr(entry.dia_chi, 300),
+    nhan_vien: clampStr(entry.nhan_vien, 120),
+    trang_thai: trangThai,
+    ngay_bat_dau: clampStr(entry.ngay_bat_dau, 32),
+    ky_ke_khai: kyKeKhai,
+    chu_ky_phi: chuKyPhi,
+    phi_dich_vu: clampFee(entry.phi_dich_vu),
+    custom_tax_types: sanitizeCustomTaxTypes(entry.custom_tax_types),
+    ghi_chu: clampStr(entry.ghi_chu, 1000),
+    token_nha_cung_cap: clampStr(entry.token_nha_cung_cap, 120),
+    token_serial: clampStr(entry.token_serial, 120),
+    token_pin: clampStr(entry.token_pin, 64),
+    token_ngay_cap: clampStr(entry.token_ngay_cap, 32),
+    token_ngay_het_han: clampStr(entry.token_ngay_het_han, 32),
+    token_noi_giu: tokenHolder,
+    token_ghi_chu: clampStr(entry.token_ghi_chu, 500),
+    web_accounts: sanitizeWebAccounts(entry.web_accounts),
+  };
+}
+
+export async function createAccountingClientDoc(
+  user: User,
+  entry: AccountingClient,
+  existingClients: AccountingClient[]
+): Promise<string> {
+  const actor = getActorInfo(user);
+  const core = sanitizeAccountingClientCore(entry);
+  const nm = normalizeMst(core.mst);
+  const duplicate = existingClients.find((c) => normalizeMst(c.mst) === nm);
+  const docId = duplicate ? generateSafeId('acc') : clientMstToDocId(core.mst);
+  const path = `accountingClients/${docId}`;
+
+  try {
+    await setDoc(doc(db, 'accountingClients', docId), {
+      ...core,
+      createdByUid: actor.uid,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'create',
+    module: 'accounting',
+    mst: core.mst,
+    ten_cty: core.ten_cty,
+    summary: `Thêm khách hàng kế toán (kỳ ${core.ky_ke_khai}, phí ${formatFee(core.phi_dich_vu)} đ, ${core.web_accounts.length} TK web)`,
+  });
+
+  return docId;
+}
+
+export async function updateAccountingClientDoc(
+  user: User,
+  docId: string,
+  entry: AccountingClient
+): Promise<void> {
+  const actor = getActorInfo(user);
+  const core = sanitizeAccountingClientCore(entry);
+  const path = `accountingClients/${docId}`;
+
+  try {
+    await updateDoc(doc(db, 'accountingClients', docId), {
+      ...core,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'accounting',
+    mst: core.mst,
+    ten_cty: core.ten_cty,
+    summary: `Cập nhật hồ sơ khách hàng kế toán (${core.web_accounts.length} TK web${core.token_ngay_het_han ? `, hạn Token ${core.token_ngay_het_han}` : ''})`,
+  });
+}
+
+export async function quickRenewClientTokenDoc(
+  user: User,
+  client: AccountingClient,
+  input: {
+    token_nha_cung_cap: string;
+    token_serial: string;
+    token_pin: string;
+    token_ngay_cap: string;
+    token_ngay_het_han: string;
+    token_noi_giu: TokenHolderType;
+    token_ghi_chu: string;
+  }
+): Promise<void> {
+  if (!client.docId) return;
+  const actor = getActorInfo(user);
+  const path = `accountingClients/${client.docId}`;
+  const cleanHolder: TokenHolderType = VALID_TOKEN_HOLDERS.includes(input.token_noi_giu)
+    ? input.token_noi_giu
+    : 'Văn phòng giữ';
+  const cleanExpiry = clampStr(input.token_ngay_het_han, 32);
+
+  try {
+    await updateDoc(doc(db, 'accountingClients', client.docId), {
+      token_nha_cung_cap: clampStr(input.token_nha_cung_cap, 120),
+      token_serial: clampStr(input.token_serial, 120),
+      token_pin: clampStr(input.token_pin, 64),
+      token_ngay_cap: clampStr(input.token_ngay_cap, 32),
+      token_ngay_het_han: cleanExpiry,
+      token_noi_giu: cleanHolder,
+      token_ghi_chu: clampStr(input.token_ghi_chu, 500),
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'accounting',
+    mst: client.mst,
+    ten_cty: client.ten_cty,
+    summary: `Cập nhật / gia hạn Chữ ký số (Token) đến ${cleanExpiry || 'chưa rõ'}`,
+  });
+}
+
+export async function deleteAccountingClientDoc(
+  user: User,
+  client: AccountingClient
+): Promise<void> {
+  if (!client.docId) return;
+  const path = `accountingClients/${client.docId}`;
+  try {
+    await deleteDoc(doc(db, 'accountingClients', client.docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'accounting',
+    mst: client.mst,
+    ten_cty: client.ten_cty,
+    summary: 'Xóa khách hàng khỏi danh bạ Dịch vụ Kế toán',
+  });
+}
+
+export async function importAccountingClientsFromExcel(
+  user: User,
+  drafts: ParsedExcelClientDraft[],
+  existingClients: AccountingClient[],
+  webMergeMode: 'merge' | 'replace',
+  filename: string
+): Promise<{ created: number; updated: number }> {
+  if (drafts.length === 0) return { created: 0, updated: 0 };
+  const actor = getActorInfo(user);
+  const existingByMst = new Map<string, AccountingClient>();
+  existingClients.forEach((c) => {
+    const nm = normalizeMst(c.mst);
+    if (nm) existingByMst.set(nm, c);
+  });
+
+  let created = 0;
+  let updated = 0;
+  const CHUNK_SIZE = 350;
+
+  try {
+    for (let i = 0; i < drafts.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      drafts.slice(i, i + CHUNK_SIZE).forEach((draft) => {
+        const existing = existingByMst.get(draft.normalizedMst);
+        const mergedAccounts = existing
+          ? mergeWebAccountsList(
+              existing.web_accounts || [],
+              draft.web_accounts || [],
+              webMergeMode
+            )
+          : sanitizeWebAccounts(draft.web_accounts);
+
+        const core = sanitizeAccountingClientCore({
+          mst: draft.mst || existing?.mst || '',
+          ten_cty: draft.ten_cty || existing?.ten_cty || '',
+          ten_khach: draft.ten_khach || existing?.ten_khach || '',
+          sdt: draft.sdt || existing?.sdt || '',
+          email: draft.email || existing?.email || '',
+          dia_chi: draft.dia_chi || existing?.dia_chi || '',
+          nhan_vien: draft.nhan_vien || existing?.nhan_vien || '',
+          trang_thai: draft.trang_thai || existing?.trang_thai || 'Đang phục vụ',
+          ngay_bat_dau: draft.ngay_bat_dau || existing?.ngay_bat_dau || '',
+          ky_ke_khai: draft.ky_ke_khai || existing?.ky_ke_khai || 'Quý',
+          chu_ky_phi: draft.chu_ky_phi || existing?.chu_ky_phi || 'Quý',
+          phi_dich_vu:
+            draft.phi_dich_vu > 0 ? draft.phi_dich_vu : existing?.phi_dich_vu || 0,
+          custom_tax_types: existing?.custom_tax_types || [],
+          ghi_chu: draft.ghi_chu || existing?.ghi_chu || '',
+          token_nha_cung_cap:
+            draft.token_nha_cung_cap || existing?.token_nha_cung_cap || '',
+          token_serial: draft.token_serial || existing?.token_serial || '',
+          token_pin: draft.token_pin || existing?.token_pin || '',
+          token_ngay_cap: draft.token_ngay_cap || existing?.token_ngay_cap || '',
+          token_ngay_het_han:
+            draft.token_ngay_het_han || existing?.token_ngay_het_han || '',
+          token_noi_giu: draft.token_noi_giu || existing?.token_noi_giu || 'Văn phòng giữ',
+          token_ghi_chu: draft.token_ghi_chu || existing?.token_ghi_chu || '',
+          web_accounts: mergedAccounts,
+        });
+
+        if (existing?.docId) {
+          batch.update(doc(db, 'accountingClients', existing.docId), {
+            ...core,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            updatedAt: serverTimestamp(),
+          });
+          updated += 1;
+        } else {
+          const docId = clientMstToDocId(core.mst);
+          batch.set(doc(db, 'accountingClients', docId), {
+            ...core,
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          created += 1;
+        }
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'accountingClients');
+  }
+
+  await writeAuditLog(user, {
+    action: 'import',
+    module: 'accounting',
+    mst: '',
+    ten_cty: filename,
+    summary: `Nhập Excel khách hàng kế toán từ "${filename}": thêm mới ${created} DN, cập nhật ${updated} DN`,
+  });
+
+  return { created, updated };
+}
+
+// --- ACCOUNTING TAX FILINGS ---
+function sanitizeTaxItems(items: AccountingTaxItem[]): AccountingTaxItem[] {
+  const result: AccountingTaxItem[] = [];
+  const seen = new Set<string>();
+  for (const it of items) {
+    const code = clampStr(it.code, 60);
+    const label = clampStr(it.label, 120);
+    if (!code || !label || seen.has(code)) continue;
+    seen.add(code);
+    const status: TaxFilingStatus = VALID_TAX_STATUSES.includes(it.status)
+      ? it.status
+      : 'chua_lam';
+    result.push({
+      code,
+      label,
+      status,
+      ngay_nop: clampStr(it.ngay_nop, 32),
+      so_tien_thue: clampFee(it.so_tien_thue),
+      ghi_chu: clampStr(it.ghi_chu, 500),
+    });
+    if (result.length >= 20) break;
+  }
+  return result;
+}
+
+export async function upsertAccountingTaxFilingDoc(
+  user: User,
+  payload: {
+    client: AccountingClient;
+    periodType: TaxFilingPeriodType;
+    periodKey: string;
+    year: number;
+    periodNumber: number;
+    items: AccountingTaxItem[];
+    auditSummary?: string;
+  },
+  existingFiling?: AccountingTaxFiling | null
+): Promise<string> {
+  if (!payload.client.docId) return '';
+  const actor = getActorInfo(user);
+  const docId =
+    existingFiling?.docId || taxFilingDocId(payload.client.docId, payload.periodKey);
+  const path = `accountingTaxFilings/${docId}`;
+  const cleanItems = sanitizeTaxItems(payload.items);
+
+  try {
+    if (existingFiling?.docId) {
+      await updateDoc(doc(db, 'accountingTaxFilings', docId), {
+        mst: clampStr(payload.client.mst, 40) || 'CHUA_CO_MST',
+        ten_cty: clampStr(payload.client.ten_cty, 300) || 'Chưa đặt tên',
+        nhan_vien: clampStr(payload.client.nhan_vien, 120),
+        items: cleanItems,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'accountingTaxFilings', docId), {
+        clientId: payload.client.docId,
+        mst: clampStr(payload.client.mst, 40) || 'CHUA_CO_MST',
+        ten_cty: clampStr(payload.client.ten_cty, 300) || 'Chưa đặt tên',
+        periodType: payload.periodType,
+        periodKey: clampStr(payload.periodKey, 32),
+        year: Math.min(2100, Math.max(2000, Math.round(payload.year))),
+        periodNumber: Math.min(12, Math.max(0, Math.round(payload.periodNumber))),
+        nhan_vien: clampStr(payload.client.nhan_vien, 120),
+        items: cleanItems,
+        createdByUid: actor.uid,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existingFiling ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+
+  if (payload.auditSummary) {
+    await writeAuditLog(user, {
+      action: 'progress',
+      module: 'accounting',
+      mst: payload.client.mst,
+      ten_cty: payload.client.ten_cty,
+      summary: payload.auditSummary,
+    });
+  }
+
+  return docId;
+}
+
+// --- ACCOUNTING PERIODIC DEBTS ---
+function computeDebtStatus(tongPhi: number, daThu: number): AccountingDebtStatus {
+  if (tongPhi <= 0 || daThu >= tongPhi) return 'Đã thu đủ';
+  if (daThu > 0) return 'Thu một phần';
+  return 'Chưa thu';
+}
+
+export async function generateAccountingDebtsBatch(
+  user: User,
+  entries: Array<{
+    client: AccountingClient;
+    periodType: 'month' | 'quarter';
+    periodKey: string;
+    periodLabel: string;
+    han_thu: string;
+    phi_dinh_ky: number;
+    phi_phat_sinh?: number;
+    ghi_chu?: string;
+  }>,
+  periodLabel: string
+): Promise<number> {
+  if (entries.length === 0) return 0;
+  const actor = getActorInfo(user);
+  const CHUNK_SIZE = 350;
+
+  try {
+    for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      entries.slice(i, i + CHUNK_SIZE).forEach((item) => {
+        if (!item.client.docId) return;
+        const docId = accountingDebtDocId(item.client.docId, item.periodKey);
+        const phiDinhKy = clampFee(item.phi_dinh_ky);
+        const phiPhatSinh = clampFee(item.phi_phat_sinh || 0);
+        const tongPhi = clampFee(phiDinhKy + phiPhatSinh);
+        batch.set(doc(db, 'accountingDebts', docId), {
+          clientId: item.client.docId,
+          mst: clampStr(item.client.mst, 40) || 'CHUA_CO_MST',
+          ten_cty: clampStr(item.client.ten_cty, 300) || 'Chưa đặt tên',
+          ten_khach: clampStr(item.client.ten_khach, 160),
+          sdt: clampStr(item.client.sdt, 50),
+          nhan_vien: clampStr(item.client.nhan_vien, 120),
+          periodType: item.periodType,
+          periodKey: clampStr(item.periodKey, 32),
+          periodLabel: clampStr(item.periodLabel, 80),
+          han_thu: clampStr(item.han_thu, 32),
+          phi_dinh_ky: phiDinhKy,
+          phi_phat_sinh: phiPhatSinh,
+          tong_phi: tongPhi,
+          da_thu: 0,
+          ngay_thu: '',
+          trang_thai: computeDebtStatus(tongPhi, 0),
+          ghi_chu: clampStr(item.ghi_chu || '', 500),
+          createdByUid: actor.uid,
+          updatedByUid: actor.uid,
+          updatedByEmail: actor.email,
+          updatedByName: actor.name,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'accountingDebts');
+  }
+
+  await writeAuditLog(user, {
+    action: 'create',
+    module: 'accounting',
+    mst: '',
+    ten_cty: periodLabel,
+    summary: `Khởi tạo sổ công nợ kế toán kỳ ${periodLabel} cho ${entries.length} doanh nghiệp`,
+  });
+
+  return entries.length;
+}
+
+export async function saveAccountingDebtDoc(
+  user: User,
+  payload: {
+    client: AccountingClient;
+    periodType: 'month' | 'quarter';
+    periodKey: string;
+    periodLabel: string;
+    han_thu: string;
+    phi_dinh_ky: number;
+    phi_phat_sinh: number;
+    da_thu: number;
+    ngay_thu: string;
+    ghi_chu: string;
+  },
+  existingDebt?: AccountingDebt | null
+): Promise<string> {
+  if (!payload.client.docId) return '';
+  const actor = getActorInfo(user);
+  const phiDinhKy = clampFee(payload.phi_dinh_ky);
+  const phiPhatSinh = clampFee(payload.phi_phat_sinh);
+  const tongPhi = clampFee(phiDinhKy + phiPhatSinh);
+  const daThu = Math.min(tongPhi, clampFee(payload.da_thu));
+  const trangThai = computeDebtStatus(tongPhi, daThu);
+
+  const docId =
+    existingDebt?.docId || accountingDebtDocId(payload.client.docId, payload.periodKey);
+  const path = `accountingDebts/${docId}`;
+
+  try {
+    if (existingDebt?.docId) {
+      await updateDoc(doc(db, 'accountingDebts', docId), {
+        mst: clampStr(payload.client.mst, 40) || 'CHUA_CO_MST',
+        ten_cty: clampStr(payload.client.ten_cty, 300) || 'Chưa đặt tên',
+        ten_khach: clampStr(payload.client.ten_khach, 160),
+        sdt: clampStr(payload.client.sdt, 50),
+        nhan_vien: clampStr(payload.client.nhan_vien, 120),
+        periodLabel: clampStr(payload.periodLabel, 80),
+        han_thu: clampStr(payload.han_thu, 32),
+        phi_dinh_ky: phiDinhKy,
+        phi_phat_sinh: phiPhatSinh,
+        tong_phi: tongPhi,
+        da_thu: daThu,
+        ngay_thu: clampStr(payload.ngay_thu, 32),
+        trang_thai: trangThai,
+        ghi_chu: clampStr(payload.ghi_chu, 500),
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'accountingDebts', docId), {
+        clientId: payload.client.docId,
+        mst: clampStr(payload.client.mst, 40) || 'CHUA_CO_MST',
+        ten_cty: clampStr(payload.client.ten_cty, 300) || 'Chưa đặt tên',
+        ten_khach: clampStr(payload.client.ten_khach, 160),
+        sdt: clampStr(payload.client.sdt, 50),
+        nhan_vien: clampStr(payload.client.nhan_vien, 120),
+        periodType: payload.periodType,
+        periodKey: clampStr(payload.periodKey, 32),
+        periodLabel: clampStr(payload.periodLabel, 80),
+        han_thu: clampStr(payload.han_thu, 32),
+        phi_dinh_ky: phiDinhKy,
+        phi_phat_sinh: phiPhatSinh,
+        tong_phi: tongPhi,
+        da_thu: daThu,
+        ngay_thu: clampStr(payload.ngay_thu, 32),
+        trang_thai: trangThai,
+        ghi_chu: clampStr(payload.ghi_chu, 500),
+        createdByUid: actor.uid,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existingDebt ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+
+  await writeAuditLog(user, {
+    action: existingDebt ? 'update' : 'create',
+    module: 'accounting',
+    mst: payload.client.mst,
+    ten_cty: payload.client.ten_cty,
+    summary: existingDebt
+      ? `Cập nhật công nợ kế toán ${payload.periodLabel} (tổng ${formatFee(tongPhi)} đ)`
+      : `Tạo khoản công nợ kế toán ${payload.periodLabel} (${formatFee(tongPhi)} đ)`,
+  });
+
+  return docId;
+}
+
+export async function recordAccountingDebtPaymentDoc(
+  user: User,
+  debt: AccountingDebt,
+  input: {
+    da_thu: number;
+    ngay_thu: string;
+    ghi_chu: string;
+    addedAmount: number;
+  }
+): Promise<void> {
+  if (!debt.docId) return;
+  const actor = getActorInfo(user);
+  const path = `accountingDebts/${debt.docId}`;
+  const tongPhi = clampFee(debt.tong_phi);
+  const cleanPaid = Math.min(tongPhi, clampFee(input.da_thu));
+  const nextStatus = computeDebtStatus(tongPhi, cleanPaid);
+  const remaining = Math.max(0, tongPhi - cleanPaid);
+
+  try {
+    await updateDoc(doc(db, 'accountingDebts', debt.docId), {
+      da_thu: cleanPaid,
+      ngay_thu: clampStr(input.ngay_thu, 32),
+      trang_thai: nextStatus,
+      ghi_chu: clampStr(input.ghi_chu, 500),
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  const summary =
+    nextStatus === 'Đã thu đủ'
+      ? `Thu đủ công nợ kế toán ${debt.periodLabel} (+${formatFee(input.addedAmount)} đ, tổng ${formatFee(cleanPaid)} đ)`
+      : input.addedAmount > 0
+      ? `Thu một phần công nợ kế toán ${debt.periodLabel} +${formatFee(input.addedAmount)} đ (còn nợ ${formatFee(remaining)} đ)`
+      : `Cập nhật ghi chú công nợ kế toán ${debt.periodLabel}`;
+
+  await writeAuditLog(user, {
+    action: 'progress',
+    module: 'accounting',
+    mst: debt.mst,
+    ten_cty: debt.ten_cty,
+    summary,
+  });
+}
+
+export async function deleteAccountingDebtDoc(
+  user: User,
+  debt: AccountingDebt
+): Promise<void> {
+  if (!debt.docId) return;
+  const path = `accountingDebts/${debt.docId}`;
+  try {
+    await deleteDoc(doc(db, 'accountingDebts', debt.docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'accounting',
+    mst: debt.mst,
+    ten_cty: debt.ten_cty,
+    summary: `Xóa khoản công nợ kế toán ${debt.periodLabel}`,
   });
 }
 
