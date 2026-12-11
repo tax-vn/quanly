@@ -58,6 +58,7 @@ import {
 } from '../utils/googleDriveApi';
 import { formatBytes } from '../utils/smtpDevApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
+import { DriveBatchDownloadModal } from './DriveBatchDownloadModal';
 
 interface GoogleDriveViewProps {
   accessToken: string | null;
@@ -190,6 +191,9 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   const [shareTarget, setShareTarget] = useState<DriveFileItem | null>(null);
   const [sharingLink, setSharingLink] = useState(false);
 
+  const [batchDownloadTargets, setBatchDownloadTargets] = useState<DriveFileItem[]>([]);
+  const [isBatchDownloading, setIsBatchDownloading] = useState(false);
+
   const currentFolder = breadcrumbs[breadcrumbs.length - 1];
 
   const handleDriveError = useCallback(
@@ -264,6 +268,8 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
     setAppliedSearch('');
     setSelectedCompanyMst('');
     setSelectedIds(new Set());
+    setBatchDownloadTargets([]);
+    setIsBatchDownloading(false);
     setLoadError(null);
 
     if (!accessToken) {
@@ -859,16 +865,25 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
             </div>
 
             {selectedItems.length > 0 && (
-              <div className="flex items-center gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="font-medium text-[#334155]">
-                  Đã chọn <strong className="font-mono">{selectedItems.length}</strong> mục
+                  Đã chọn <strong className="font-mono tabular-nums">{selectedItems.length}</strong> mục
                 </span>
                 <button
                   type="button"
-                  onClick={() => setTrashTargets(selectedItems)}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] rounded-md transition-colors"
+                  disabled={isBatchDownloading}
+                  onClick={() => setBatchDownloadTargets(selectedItems)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  <Download className="w-3.5 h-3.5 shrink-0" />
+                  <span className="tabular-nums">Tải xuống ({selectedItems.length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTrashTargets(selectedItems)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#DC2626] bg-[#FEF2F2] hover:bg-[#FEE2E2] border border-[#FECACA] rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
                   <span>Chuyển vào thùng rác</span>
                 </button>
               </div>
@@ -1027,7 +1042,7 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
                           {!file.isFolder && (
                             <button
                               type="button"
-                              disabled={downloadingId === file.id}
+                              disabled={downloadingId === file.id || isBatchDownloading}
                               onClick={() => void handleDownload(file)}
                               title="Tải xuống máy tính"
                               className="p-1.5 text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md transition-colors disabled:opacity-50"
@@ -1539,6 +1554,17 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* MODAL 7: Batch Download (Sequential Per-File with Recursive Folder Scan) */}
+      <DriveBatchDownloadModal
+        isOpen={batchDownloadTargets.length > 0}
+        accessToken={accessToken}
+        selectedItems={batchDownloadTargets}
+        onClose={() => setBatchDownloadTargets([])}
+        onTokenExpired={onTokenExpired}
+        onNotify={onNotify}
+        onRunningChange={setIsBatchDownloading}
+      />
     </div>
   );
 };

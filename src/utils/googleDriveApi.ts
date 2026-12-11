@@ -23,6 +23,11 @@ export interface DriveFileItem {
   isAnyoneViewer: boolean;
 }
 
+export interface DriveResolvedDownloadFile {
+  file: DriveFileItem;
+  folderPath: string;
+}
+
 export interface DriveStorageQuota {
   limitBytes: number;
   usageBytes: number;
@@ -412,11 +417,149 @@ export async function enableAnyoneViewerSharing(
   };
 }
 
+export async function expandDriveItemsForDownload(
+  accessToken: string,
+  items: DriveFileItem[],
+  options?: {
+    signal?: AbortSignal;
+    maxFiles?: number;
+    maxDepth?: number;
+    onProgress?: (info: {
+      scannedFolders: number;
+      foundFiles: number;
+      currentFolderName: string;
+    }) => void;
+  }
+): Promise<{
+  files: DriveResolvedDownloadFile[];
+  truncated: boolean;
+  scannedFolders: number;
+}> {
+  const maxFiles = options?.maxFiles ?? 500;
+  const maxDepth = options?.maxDepth ?? 10;
+  const signal = options?.signal;
+
+  const resolved: DriveResolvedDownloadFile[] = [];
+  const seenFileIds = new Set<string>();
+  const visitedFolderIds = new Set<string>();
+  let truncated = false;
+  let scannedFolders = 0;
+
+  const checkAborted = () => {
+    if (signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError');
+    }
+  };
+
+  const scanFolder = async (folder: DriveFileItem, pathPrefix: string, depth: number) => {
+    checkAborted();
+    if (depth > maxDepth || visitedFolderIds.has(folder.id)) return;
+    visitedFolderIds.add(folder.id);
+    scannedFolders += 1;
+
+    const currentPath = pathPrefix ? `${pathPrefix} / ${folder.name}` : folder.name;
+    options?.onProgress?.({
+      scannedFolders,
+      foundFiles: resolved.length,
+      currentFolderName: currentPath,
+    });
+
+    const subfolders: DriveFileItem[] = [];
+    let pageToken: string | null = null;
+
+    do {
+      checkAborted();
+      const q = [
+        'trashed = false',
+        `'${escapeDriveQueryValue(folder.id)}' in parents`,
+      ].join(' and ');
+
+      const params = new URLSearchParams({
+        q,
+        fields:
+          'nextPageToken,files(id,name,mimeType,size,modifiedTime,createdTime,webViewLink,webContentLink,iconLink,parents,owners(displayName,emailAddress),shared,permissions(id,type,role))',
+        orderBy: 'folder,name',
+        pageSize: '100',
+        supportsAllDrives: 'true',
+        includeItemsFromAllDrives: 'true',
+      });
+      if (pageToken) {
+        params.set('pageToken', pageToken);
+      }
+
+      const res = await driveFetch(
+        accessToken,
+        `https://www.googleapis.com/drive/v3/files?${params.toString()}`,
+        { signal }
+      );
+      const data = (await res.json()) as {
+        files?: RawDriveFile[];
+        nextPageToken?: string;
+      };
+
+      const batch = (data.files || []).map(mapRawDriveFile);
+      for (const child of batch) {
+        if (child.isFolder) {
+          subfolders.push(child);
+        } else {
+          if (resolved.length >= maxFiles) {
+            truncated = true;
+            break;
+          }
+          if (!seenFileIds.has(child.id)) {
+            seenFileIds.add(child.id);
+            resolved.push({ file: child, folderPath: currentPath });
+          }
+        }
+      }
+
+      options?.onProgress?.({
+        scannedFolders,
+        foundFiles: resolved.length,
+        currentFolderName: currentPath,
+      });
+
+      if (truncated) break;
+      pageToken = data.nextPageToken || null;
+    } while (pageToken);
+
+    if (!truncated && depth < maxDepth) {
+      for (const sub of subfolders) {
+        if (truncated) break;
+        await scanFolder(sub, currentPath, depth + 1);
+      }
+    }
+  };
+
+  for (const item of items) {
+    checkAborted();
+    if (item.isFolder) {
+      if (!truncated) {
+        await scanFolder(item, '', 0);
+      }
+    } else {
+      if (resolved.length >= maxFiles) {
+        truncated = true;
+        break;
+      }
+      if (!seenFileIds.has(item.id)) {
+        seenFileIds.add(item.id);
+        resolved.push({ file: item, folderPath: '' });
+      }
+    }
+  }
+
+  return { files: resolved, truncated, scannedFolders };
+}
+
 export async function downloadDriveFile(
   accessToken: string,
-  file: DriveFileItem
+  file: DriveFileItem,
+  options?: { signal?: AbortSignal }
 ): Promise<void> {
-  let url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}?alt=media`;
+  let url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+    file.id
+  )}?alt=media&supportsAllDrives=true`;
   let downloadName = file.name;
 
   // Google Workspace native docs must be exported rather than fetched via alt=media
@@ -442,8 +585,12 @@ export async function downloadDriveFile(
     if (!downloadName.toLowerCase().endsWith('.pdf')) downloadName += '.pdf';
   }
 
-  const res = await driveFetch(accessToken, url);
+  const res = await driveFetch(accessToken, url, { signal: options?.signal });
   const blob = await res.blob();
+  if (options?.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError');
+  }
+
   const objectUrl = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = objectUrl;
@@ -451,7 +598,7 @@ export async function downloadDriveFile(
   document.body.appendChild(a);
   a.click();
   a.remove();
-  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1500);
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 4000);
 }
 
 export function getDriveFileTypeLabel(mimeType: string): string {
