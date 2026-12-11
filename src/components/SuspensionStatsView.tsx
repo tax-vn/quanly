@@ -1,0 +1,948 @@
+import React, { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
+  CalendarClock,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Copy,
+  ExternalLink,
+  FileSpreadsheet,
+  FolderOpen,
+  Link2,
+  Pencil,
+  RotateCcw,
+  Search,
+} from 'lucide-react';
+import { JobRecord, ToastItem } from '../types';
+import {
+  formatDateDisplay,
+  formatFee,
+  removeVietnameseTones,
+} from '../utils/formatters';
+import {
+  buildSuspensionCompanySummaries,
+  extractSuspensionJobs,
+  SuspensionCompanySummary,
+} from '../utils/suspensionStats';
+import { exportSuspensionReportToExcel } from '../utils/exportUtils';
+
+type StatusFilter = 'all' | 'active' | 'two_years' | 'unknown_period' | 'missing_link';
+type SortField = 'totalDays' | 'jobCount' | 'mst' | 'ten_cty' | 'latestEnd';
+type SortDir = 'asc' | 'desc';
+
+interface SuspensionStatsViewProps {
+  jobs: JobRecord[];
+  isLoading: boolean;
+  onEditJob: (originalIndex: number) => void;
+  onNavigateJobs: () => void;
+  onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
+}
+
+const STATUS_FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
+  { value: 'all', label: 'Tất cả' },
+  { value: 'active', label: 'Đang tạm ngưng' },
+  { value: 'two_years', label: 'Từ 2 năm trở lên' },
+  { value: 'unknown_period', label: 'Chưa rõ ngày' },
+  { value: 'missing_link', label: 'Thiếu link hồ sơ' },
+];
+
+function getSourceShortLabel(source: 'noi_dung' | 'ghi_chu' | 'both' | 'none'): string {
+  switch (source) {
+    case 'noi_dung':
+      return 'Nội dung CV';
+    case 'ghi_chu':
+      return 'Ghi chú';
+    case 'both':
+      return 'Nội dung & Ghi chú';
+    default:
+      return '';
+  }
+}
+
+export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
+  jobs,
+  isLoading,
+  onEditJob,
+  onNavigateJobs,
+  onNotify,
+}) => {
+  const [search, setSearch] = useState('');
+  const [profileTypeFilter, setProfileTypeFilter] = useState('all');
+  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [sortField, setSortField] = useState<SortField>('totalDays');
+  const [sortDir, setSortDir] = useState<SortDir>('desc');
+  const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+
+  const allSuspensionJobs = useMemo(() => extractSuspensionJobs(jobs), [jobs]);
+
+  const profileTypeOptions = useMemo(() => {
+    const map = new Map<string, number>();
+    allSuspensionJobs.forEach((item) => {
+      const label = item.job.loai_hs?.trim() || 'Tạm ngưng';
+      map.set(label, (map.get(label) || 0) + 1);
+    });
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0], 'vi'));
+  }, [allSuspensionJobs]);
+
+  const jobsByProfileType = useMemo(() => {
+    if (profileTypeFilter === 'all') return allSuspensionJobs;
+    return allSuspensionJobs.filter(
+      (item) => (item.job.loai_hs?.trim() || 'Tạm ngưng') === profileTypeFilter
+    );
+  }, [allSuspensionJobs, profileTypeFilter]);
+
+  const allCompanySummaries = useMemo(
+    () => buildSuspensionCompanySummaries(jobsByProfileType),
+    [jobsByProfileType]
+  );
+
+  const filteredSummaries = useMemo(() => {
+    const query = removeVietnameseTones(search.trim().toLowerCase());
+
+    const filtered = allCompanySummaries.filter((group) => {
+      if (statusFilter === 'active' && group.timelineStatus !== 'active') return false;
+      if (statusFilter === 'two_years' && !group.isTwoYearsOrMore) return false;
+      if (statusFilter === 'unknown_period' && !group.hasUnknownPeriod) return false;
+      if (statusFilter === 'missing_link' && !group.hasMissingLinks) return false;
+
+      if (query) {
+        const haystack = [
+          group.mst,
+          group.ten_cty,
+          group.ten_khach,
+          group.fone,
+          group.periodsSummaryLabel,
+          group.totalDurationLabel,
+          ...group.jobs.flatMap((j) => [
+            j.job.loai_hs,
+            j.job.noi_dung,
+            j.job.ghi_chu,
+            j.period.periodLabel,
+          ]),
+        ].join(' ');
+        if (!removeVietnameseTones(haystack.toLowerCase()).includes(query)) {
+          return false;
+        }
+      }
+      return true;
+    });
+
+    const sorted = [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (sortField === 'totalDays') {
+        cmp = a.totalDays - b.totalDays;
+        if (cmp === 0) cmp = a.ten_cty.localeCompare(b.ten_cty, 'vi');
+      } else if (sortField === 'jobCount') {
+        cmp = a.jobCount - b.jobCount;
+      } else if (sortField === 'mst') {
+        cmp = (a.mst || '').localeCompare(b.mst || '', 'vi', { numeric: true });
+      } else if (sortField === 'ten_cty') {
+        cmp = a.ten_cty.localeCompare(b.ten_cty, 'vi');
+      } else if (sortField === 'latestEnd') {
+        const ta = a.latestEnd?.getTime() ?? 0;
+        const tb = b.latestEnd?.getTime() ?? 0;
+        cmp = ta - tb;
+      }
+      return sortDir === 'asc' ? cmp : -cmp;
+    });
+
+    return sorted;
+  }, [allCompanySummaries, search, statusFilter, sortField, sortDir]);
+
+  const kpis = useMemo(() => {
+    const totalCompanies = filteredSummaries.length;
+    const totalJobs = filteredSummaries.reduce((sum, g) => sum + g.jobCount, 0);
+    const jobsWithLinks = filteredSummaries.reduce(
+      (sum, g) => sum + g.jobs.filter((j) => j.links.length > 0).length,
+      0
+    );
+    const twoYearsOrMore = filteredSummaries.filter((g) => g.isTwoYearsOrMore).length;
+    const activeNow = filteredSummaries.filter((g) => g.timelineStatus === 'active').length;
+    const unknownPeriodCompanies = filteredSummaries.filter((g) => g.hasUnknownPeriod).length;
+    const yearEstimateCompanies = filteredSummaries.filter((g) => g.hasYearEstimate).length;
+    const totalFee = filteredSummaries.reduce((sum, g) => sum + g.totalFee, 0);
+    return {
+      totalCompanies,
+      totalJobs,
+      jobsWithLinks,
+      twoYearsOrMore,
+      activeNow,
+      unknownPeriodCompanies,
+      yearEstimateCompanies,
+      totalFee,
+    };
+  }, [filteredSummaries]);
+
+  const hasActiveFilters =
+    Boolean(search.trim()) || profileTypeFilter !== 'all' || statusFilter !== 'all';
+
+  const getGroupKey = (group: SuspensionCompanySummary, index: number) =>
+    group.mst ? `mst:${group.mst}` : `no-mst:${index}:${group.ten_cty}`;
+
+  const allExpanded =
+    filteredSummaries.length > 0 &&
+    filteredSummaries.every((g, idx) => expandedKeys.has(getGroupKey(g, idx)));
+
+  const toggleExpand = (key: string) => {
+    setExpandedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+  };
+
+  const toggleExpandAll = () => {
+    if (allExpanded) {
+      setExpandedKeys(new Set());
+    } else {
+      setExpandedKeys(new Set(filteredSummaries.map((g, idx) => getGroupKey(g, idx))));
+    }
+  };
+
+  const toggleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(field === 'totalDays' || field === 'jobCount' || field === 'latestEnd' ? 'desc' : 'asc');
+    }
+  };
+
+  const renderSortIcon = (field: SortField) => {
+    if (sortField !== field) {
+      return <ArrowUpDown className="w-3.5 h-3.5 text-[#94A3B8] shrink-0" />;
+    }
+    return sortDir === 'asc' ? (
+      <ArrowUp className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+    ) : (
+      <ArrowDown className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+    );
+  };
+
+  const handleCopyUrl = (url: string, label?: string) => {
+    navigator.clipboard?.writeText(url).then(() => {
+      setCopiedUrl(url);
+      onNotify('Đã sao chép link tải hồ sơ', 'success', label || url);
+      window.setTimeout(() => {
+        setCopiedUrl((prev) => (prev === url ? null : prev));
+      }, 2000);
+    });
+  };
+
+  const handleExportAll = () => {
+    if (filteredSummaries.length === 0) {
+      onNotify('Chưa có dữ liệu tạm ngưng để kết xuất', 'warning');
+      return;
+    }
+    exportSuspensionReportToExcel(filteredSummaries);
+    onNotify(
+      'Đã kết xuất báo cáo Excel 2 sheet',
+      'success',
+      `${filteredSummaries.length} doanh nghiệp · ${kpis.totalJobs} đợt tạm ngưng kèm link tải file.`
+    );
+  };
+
+  const handleExportSingleCompany = (group: SuspensionCompanySummary) => {
+    exportSuspensionReportToExcel([group], { singleMst: group.mst || undefined });
+    onNotify(
+      `Đã kết xuất báo cáo tạm ngưng MST ${group.mst || '(Chưa có MST)'}`,
+      'success',
+      `${group.ten_cty} · ${group.jobCount} đợt tạm ngưng`
+    );
+  };
+
+  const resetFilters = () => {
+    setSearch('');
+    setProfileTypeFilter('all');
+    setStatusFilter('all');
+  };
+
+  const renderTimelineStatusText = (group: SuspensionCompanySummary) => {
+    if (group.timelineStatus === 'active') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#D97706]">
+          <Clock className="w-3 h-3 shrink-0" />
+          <span>{group.timelineStatusLabel}</span>
+        </span>
+      );
+    }
+    if (group.timelineStatus === 'upcoming') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#1D4ED8]">
+          <CalendarClock className="w-3 h-3 shrink-0" />
+          <span>{group.timelineStatusLabel}</span>
+        </span>
+      );
+    }
+    if (group.timelineStatus === 'ended') {
+      return (
+        <span className="text-[11.5px] text-[#64748B]">{group.timelineStatusLabel}</span>
+      );
+    }
+    return (
+      <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#D97706]">
+        <AlertTriangle className="w-3 h-3 shrink-0" />
+        <span>{group.timelineStatusLabel}</span>
+      </span>
+    );
+  };
+
+  return (
+    <div className="space-y-4">
+      {/* KPI Summary Strip */}
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
+          <div className="text-xs font-medium text-[#64748B]">Doanh nghiệp tạm ngưng</div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#0F172A]">
+              {kpis.totalCompanies}
+            </span>
+            <span className="text-xs text-[#64748B]">MST</span>
+          </div>
+          <div className="text-[11.5px] text-[#64748B] tabular-nums">
+            {hasActiveFilters
+              ? `Đang lọc từ ${allCompanySummaries.length} MST`
+              : `Tổng hợp từ Công việc & Khách hàng`}
+          </div>
+        </div>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
+          <div className="text-xs font-medium text-[#64748B]">Tổng đợt hồ sơ tạm ngưng</div>
+          <div className="flex items-baseline gap-2">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#1D4ED8]">
+              {kpis.totalJobs}
+            </span>
+            <span className="text-xs text-[#64748B]">hồ sơ</span>
+          </div>
+          <div className="text-[11.5px] text-[#64748B] tabular-nums">
+            <span className="text-[#16A34A] font-medium">{kpis.jobsWithLinks}</span>/{kpis.totalJobs} hồ sơ đã gắn link tải
+          </div>
+        </div>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
+          <div className="text-xs font-medium text-[#64748B]">Tạm ngưng từ 2 năm trở lên</div>
+          <div className="flex items-baseline gap-2">
+            <span
+              className={`text-2xl font-bold font-mono tabular-nums ${
+                kpis.twoYearsOrMore > 0 ? 'text-[#DC2626]' : 'text-[#0F172A]'
+              }`}
+            >
+              {kpis.twoYearsOrMore}
+            </span>
+            <span className="text-xs text-[#64748B]">doanh nghiệp</span>
+          </div>
+          <div className="text-[11.5px] text-[#64748B] tabular-nums">
+            Hiện đang tạm ngưng: <strong className="text-[#334155] font-medium">{kpis.activeNow}</strong> DN
+          </div>
+        </div>
+
+        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
+          <div className="text-xs font-medium text-[#64748B]">Cần kiểm tra thời gian</div>
+          <div className="flex items-baseline gap-2">
+            <span
+              className={`text-2xl font-bold font-mono tabular-nums ${
+                kpis.unknownPeriodCompanies > 0 ? 'text-[#D97706]' : 'text-[#16A34A]'
+              }`}
+            >
+              {kpis.unknownPeriodCompanies}
+            </span>
+            <span className="text-xs text-[#64748B]">DN chưa rõ ngày</span>
+          </div>
+          <div className="text-[11.5px] text-[#64748B] tabular-nums">
+            Ước tính theo năm: <strong className="text-[#334155] font-medium">{kpis.yearEstimateCompanies}</strong> DN
+          </div>
+        </div>
+      </div>
+
+      {/* Main Analytics Table Card */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
+        {/* Toolbar */}
+        <div className="p-4 border-b border-[#E2E8F0] space-y-3">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Tìm MST, tên công ty, khách hàng, nội dung, ghi chú..."
+                className="w-full pl-9 pr-3 py-2 text-[13px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15 transition-all"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {profileTypeOptions.length > 1 && (
+                <select
+                  value={profileTypeFilter}
+                  onChange={(e) => setProfileTypeFilter(e.target.value)}
+                  aria-label="Lọc theo loại hồ sơ tạm ngưng"
+                  className="px-3 py-2 text-xs font-medium bg-white border border-[#E2E8F0] rounded-lg text-[#334155] focus:outline-none focus:border-[#1D4ED8] max-w-[220px]"
+                >
+                  <option value="all">
+                    Tất cả loại tạm ngưng ({allSuspensionJobs.length})
+                  </option>
+                  {profileTypeOptions.map(([label, count]) => (
+                    <option key={label} value={label}>
+                      {label} ({count})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {filteredSummaries.length > 0 && (
+                <button
+                  type="button"
+                  onClick={toggleExpandAll}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                >
+                  {allExpanded ? (
+                    <>
+                      <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                      <span>Thu gọn tất cả</span>
+                    </>
+                  ) : (
+                    <>
+                      <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                      <span>Mở rộng tất cả</span>
+                    </>
+                  )}
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={filteredSummaries.length === 0}
+                onClick={handleExportAll}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                <span>Kết xuất báo cáo Excel</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Interactive Status Filter Row */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+              {STATUS_FILTER_OPTIONS.map((opt) => {
+                const active = statusFilter === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    onClick={() => setStatusFilter(opt.value)}
+                    className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      active
+                        ? 'bg-white text-[#1D4ED8] font-semibold shadow-xs border border-[#E2E8F0]'
+                        : 'text-[#475569] hover:text-[#0F172A] font-medium'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                <span>Xóa bộ lọc</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Table Body */}
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead>
+              <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-[#64748B] tracking-wide">
+                <th className="py-2.5 pl-4 pr-1 w-9" aria-label="Mở rộng" />
+                <th className="py-2.5 px-3 whitespace-nowrap">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('mst')}
+                    className="inline-flex items-center gap-1 hover:text-[#0F172A] uppercase"
+                  >
+                    <span>Mã số thuế</span>
+                    {renderSortIcon('mst')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 min-w-[230px]">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('ten_cty')}
+                    className="inline-flex items-center gap-1 hover:text-[#0F172A] uppercase"
+                  >
+                    <span>Doanh nghiệp</span>
+                    {renderSortIcon('ten_cty')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 whitespace-nowrap text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('jobCount')}
+                    className="inline-flex items-center gap-1 hover:text-[#0F172A] uppercase ml-auto"
+                  >
+                    <span>Số đợt</span>
+                    {renderSortIcon('jobCount')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 min-w-[230px]">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('latestEnd')}
+                    className="inline-flex items-center gap-1 hover:text-[#0F172A] uppercase"
+                  >
+                    <span>Các giai đoạn tạm ngưng</span>
+                    {renderSortIcon('latestEnd')}
+                  </button>
+                </th>
+                <th className="py-2.5 px-3 whitespace-nowrap text-right">
+                  <button
+                    type="button"
+                    onClick={() => toggleSort('totalDays')}
+                    className="inline-flex items-center gap-1 hover:text-[#0F172A] uppercase ml-auto"
+                  >
+                    <span>Tổng thời gian</span>
+                    {renderSortIcon('totalDays')}
+                  </button>
+                </th>
+                <th className="py-2.5 pl-3 pr-4 whitespace-nowrap text-right uppercase">
+                  Link hồ sơ & Xuất
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#F1F5F9] text-[13px]">
+              {isLoading ? (
+                Array.from({ length: 6 }).map((_, idx) => (
+                  <tr key={`sk-${idx}`} className="animate-pulse">
+                    <td className="py-3.5 pl-4 pr-1">
+                      <div className="w-4 h-4 bg-[#E2E8F0] rounded" />
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <div className="w-24 h-4 bg-[#E2E8F0] rounded" />
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <div className="w-56 h-4 bg-[#E2E8F0] rounded mb-1.5" />
+                      <div className="w-32 h-3 bg-[#F1F5F9] rounded" />
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <div className="w-8 h-4 bg-[#E2E8F0] rounded ml-auto" />
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <div className="w-44 h-4 bg-[#E2E8F0] rounded mb-1.5" />
+                      <div className="w-28 h-3 bg-[#F1F5F9] rounded" />
+                    </td>
+                    <td className="py-3.5 px-3">
+                      <div className="w-20 h-4 bg-[#E2E8F0] rounded ml-auto" />
+                    </td>
+                    <td className="py-3.5 pl-3 pr-4">
+                      <div className="w-24 h-6 bg-[#E2E8F0] rounded ml-auto" />
+                    </td>
+                  </tr>
+                ))
+              ) : allSuspensionJobs.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-16 px-4 text-center">
+                    <FolderOpen className="w-9 h-9 text-[#CBD5E1] mx-auto mb-3" />
+                    <p className="text-sm font-semibold text-[#0F172A]">
+                      Chưa tìm thấy hồ sơ tạm ngưng nào trong Công việc & Khách hàng
+                    </p>
+                    <p className="text-xs text-[#64748B] max-w-md mx-auto mt-1.5 leading-relaxed">
+                      Hệ thống tự động lọc các công việc có cột <strong>Loại hồ sơ</strong> chứa từ khóa &ldquo;Tạm ngưng&rdquo; (ví dụ: Tạm ngưng, Gia hạn tạm ngưng, Tạm ngưng kinh doanh).
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onNavigateJobs}
+                      className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <span>Mở Công việc & Khách hàng</span>
+                    </button>
+                  </td>
+                </tr>
+              ) : filteredSummaries.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-14 px-4 text-center space-y-2">
+                    <p className="text-xs font-semibold text-[#334155]">
+                      Không có doanh nghiệp nào phù hợp với bộ lọc hiện tại
+                    </p>
+                    <button
+                      type="button"
+                      onClick={resetFilters}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      <span>Xóa bộ lọc</span>
+                    </button>
+                  </td>
+                </tr>
+              ) : (
+                filteredSummaries.map((group, idx) => {
+                  const key = getGroupKey(group, idx);
+                  const isExpanded = expandedKeys.has(key);
+                  return (
+                    <React.Fragment key={key}>
+                      <tr
+                        onClick={() => toggleExpand(key)}
+                        className={`cursor-pointer transition-colors ${
+                          isExpanded ? 'bg-[#EFF6FF]/45' : 'hover:bg-[#F8FAFC]'
+                        }`}
+                      >
+                        <td className="py-3 pl-4 pr-1 align-top">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleExpand(key);
+                            }}
+                            aria-label={isExpanded ? 'Thu gọn chi tiết' : 'Mở rộng chi tiết'}
+                            className="p-0.5 text-[#64748B] hover:text-[#1D4ED8] rounded"
+                          >
+                            {isExpanded ? (
+                              <ChevronDown className="w-4 h-4" />
+                            ) : (
+                              <ChevronRight className="w-4 h-4" />
+                            )}
+                          </button>
+                        </td>
+
+                        <td className="py-3 px-3 align-top whitespace-nowrap">
+                          <div className="font-mono tabular-nums font-semibold text-[#1D4ED8]">
+                            {group.mst || '—'}
+                          </div>
+                          {group.profileTypes.length > 0 && (
+                            <div className="text-[11px] text-[#64748B] mt-0.5 truncate max-w-[140px]" title={group.profileTypes.join(', ')}>
+                              {group.profileTypes.join(' · ')}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 align-top max-w-[300px]">
+                          <div className="font-medium text-[#0F172A] leading-snug">
+                            {group.ten_cty}
+                          </div>
+                          {(group.ten_khach || group.fone) && (
+                            <div className="text-[11.5px] text-[#64748B] mt-0.5 flex flex-wrap items-center gap-x-1.5">
+                              {group.ten_khach && <span>{group.ten_khach}</span>}
+                              {group.ten_khach && group.fone && (
+                                <span aria-hidden="true">·</span>
+                              )}
+                              {group.fone && (
+                                <span className="font-mono tabular-nums">{group.fone}</span>
+                              )}
+                            </div>
+                          )}
+                        </td>
+
+                        <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                          <span className="font-mono tabular-nums font-semibold text-[#0F172A]">
+                            {group.jobCount}
+                          </span>
+                          <span className="text-xs text-[#64748B] ml-1">đợt</span>
+                        </td>
+
+                        <td className="py-3 px-3 align-top">
+                          <div className="font-mono tabular-nums text-[12.5px] text-[#0F172A] leading-snug">
+                            {group.periodsSummaryLabel}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            {renderTimelineStatusText(group)}
+                            {group.hasYearEstimate && (
+                              <>
+                                <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                                <span className="text-[11px] text-[#D97706]">
+                                  Có ước tính theo năm
+                                </span>
+                              </>
+                            )}
+                            {group.hasUnknownPeriod && (
+                              <>
+                                <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                                <span className="text-[11px] text-[#D97706]">
+                                  Có đợt chưa rõ ngày
+                                </span>
+                              </>
+                            )}
+                          </div>
+                        </td>
+
+                        <td className="py-3 px-3 align-top text-right whitespace-nowrap">
+                          <div
+                            className={`font-semibold tabular-nums ${
+                              group.isTwoYearsOrMore
+                                ? 'text-[#DC2626]'
+                                : group.totalDays > 0
+                                ? 'text-[#0F172A]'
+                                : 'text-[#D97706]'
+                            }`}
+                          >
+                            {group.totalDurationLabel}
+                          </div>
+                          {group.totalDays > 0 && (
+                            <div className="text-[11.5px] font-mono tabular-nums text-[#64748B] mt-0.5">
+                              {group.totalDays.toLocaleString('vi-VN')} ngày
+                            </div>
+                          )}
+                          {group.isTwoYearsOrMore && (
+                            <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-[#DC2626] mt-0.5">
+                              <AlertTriangle className="w-3 h-3 shrink-0" />
+                              <span>Đạt/vượt 2 năm</span>
+                            </div>
+                          )}
+                        </td>
+
+                        <td
+                          className="py-3 pl-3 pr-4 align-top text-right whitespace-nowrap"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {group.allLinks.length === 0 ? (
+                              <span className="text-xs text-[#94A3B8] mr-1">Chưa có link</span>
+                            ) : group.allLinks.length === 1 ? (
+                              <a
+                                href={group.allLinks[0].url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                title={group.allLinks[0].label || group.allLinks[0].url}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-md transition-colors whitespace-nowrap shrink-0"
+                              >
+                                <ExternalLink className="w-3 h-3 shrink-0" />
+                                <span>Tải hồ sơ</span>
+                              </a>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => toggleExpand(key)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-md transition-colors whitespace-nowrap shrink-0"
+                              >
+                                <Link2 className="w-3 h-3 shrink-0" />
+                                <span className="tabular-nums">{group.allLinks.length} link</span>
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleExportSingleCompany(group)}
+                              title={`Kết xuất báo cáo Excel riêng cho MST ${group.mst || group.ten_cty}`}
+                              className="p-1.5 text-[#475569] hover:text-[#15803D] hover:bg-[#F0FDF4] rounded-md transition-colors"
+                            >
+                              <FileSpreadsheet className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+
+                      {/* Expanded Per-Period Detail Panel */}
+                      {isExpanded && (
+                        <tr className="bg-[#F8FAFC]/80">
+                          <td colSpan={7} className="px-4 py-3 sm:px-6 border-t border-[#E2E8F0]">
+                            <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                              <div className="text-xs text-[#334155]">
+                                <span className="font-semibold text-[#0F172A]">
+                                  Chi tiết {group.jobCount} đợt tạm ngưng
+                                </span>
+                                <span className="text-[#CBD5E1] mx-2" aria-hidden="true">·</span>
+                                <span className="tabular-nums">
+                                  Tổng phí:{' '}
+                                  <strong className="font-mono text-[#0F172A]">
+                                    {formatFee(group.totalFee)} VNĐ
+                                  </strong>
+                                </span>
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleExportSingleCompany(group)}
+                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-md transition-colors whitespace-nowrap shrink-0"
+                              >
+                                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                                <span>Xuất Excel DN này</span>
+                              </button>
+                            </div>
+
+                            <div className="overflow-x-auto bg-white border border-[#E2E8F0] rounded-lg">
+                              <table className="w-full text-left border-collapse text-xs">
+                                <thead>
+                                  <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-[#64748B]">
+                                    <th className="py-2 px-3 whitespace-nowrap">Đợt / Loại HS</th>
+                                    <th className="py-2 px-3 min-w-[200px]">Nội dung công việc</th>
+                                    <th className="py-2 px-3 min-w-[160px]">Ghi chú</th>
+                                    <th className="py-2 px-3 whitespace-nowrap">Thời gian trích xuất</th>
+                                    <th className="py-2 px-3 whitespace-nowrap text-right">Thời lượng</th>
+                                    <th className="py-2 px-3 whitespace-nowrap">Tiến độ · Ngày</th>
+                                    <th className="py-2 px-3 min-w-[180px]">Link tải file hồ sơ</th>
+                                    <th className="py-2 px-3 text-right whitespace-nowrap">Sửa</th>
+                                  </tr>
+                                </thead>
+                                <tbody className="divide-y divide-[#F1F5F9]">
+                                  {group.jobs.map((item, jIdx) => {
+                                    const sourceLabel = getSourceShortLabel(item.period.source);
+                                    return (
+                                      <tr key={item.job.docId || item.originalIndex} className="hover:bg-[#F8FAFC]/70">
+                                        <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                                          <div className="font-mono tabular-nums font-semibold text-[#0F172A]">
+                                            Đợt {jIdx + 1}
+                                          </div>
+                                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                                            {item.job.loai_hs || 'Tạm ngưng'}
+                                          </div>
+                                        </td>
+
+                                        <td className="py-2.5 px-3 align-top text-[#0F172A]">
+                                          {item.job.noi_dung?.trim() || (
+                                            <span className="text-[#94A3B8]">—</span>
+                                          )}
+                                        </td>
+
+                                        <td className="py-2.5 px-3 align-top text-[#475569]">
+                                          {item.job.ghi_chu?.trim() || (
+                                            <span className="text-[#94A3B8]">—</span>
+                                          )}
+                                        </td>
+
+                                        <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                                          <div
+                                            className={`font-mono tabular-nums font-medium ${
+                                              item.period.precision === 'unknown'
+                                                ? 'text-[#D97706]'
+                                                : 'text-[#0F172A]'
+                                            }`}
+                                          >
+                                            {item.period.periodLabel}
+                                          </div>
+                                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                                            {item.period.precisionLabel}
+                                            {sourceLabel ? ` · ${sourceLabel}` : ''}
+                                          </div>
+                                        </td>
+
+                                        <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
+                                          <div className="font-medium text-[#0F172A] tabular-nums">
+                                            {item.period.durationLabel}
+                                          </div>
+                                          {item.period.totalDays > 0 && (
+                                            <div className="text-[11px] font-mono tabular-nums text-[#64748B] mt-0.5">
+                                              {item.period.totalDays.toLocaleString('vi-VN')} ngày
+                                            </div>
+                                          )}
+                                        </td>
+
+                                        <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                                          <div className="font-medium text-[#334155]">
+                                            {item.progress}
+                                          </div>
+                                          <div className="text-[11px] font-mono tabular-nums text-[#64748B] mt-0.5">
+                                            {formatDateDisplay(item.job.ngay_nhan) || '—'}
+                                            {item.job.ngay_kt
+                                              ? ` → ${formatDateDisplay(item.job.ngay_kt)}`
+                                              : ''}
+                                          </div>
+                                        </td>
+
+                                        <td className="py-2.5 px-3 align-top">
+                                          {item.links.length === 0 ? (
+                                            <span className="text-[#94A3B8]">Chưa gắn link</span>
+                                          ) : (
+                                            <div className="space-y-1">
+                                              {item.links.map((link, lIdx) => (
+                                                <div
+                                                  key={`${link.url}-${lIdx}`}
+                                                  className="flex items-center gap-1.5"
+                                                >
+                                                  <a
+                                                    href={link.url}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    title={link.url}
+                                                    className="inline-flex items-center gap-1 text-[#1D4ED8] hover:text-[#1E40AF] hover:underline font-medium truncate max-w-[200px]"
+                                                  >
+                                                    <ExternalLink className="w-3 h-3 shrink-0" />
+                                                    <span className="truncate">
+                                                      {link.label || `Tải hồ sơ ${item.links.length > 1 ? lIdx + 1 : ''}`.trim()}
+                                                    </span>
+                                                  </a>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleCopyUrl(link.url, link.label)}
+                                                    title="Sao chép đường dẫn"
+                                                    className="p-1 text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded shrink-0"
+                                                  >
+                                                    {copiedUrl === link.url ? (
+                                                      <Check className="w-3 h-3 text-[#16A34A]" />
+                                                    ) : (
+                                                      <Copy className="w-3 h-3" />
+                                                    )}
+                                                  </button>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          )}
+                                        </td>
+
+                                        <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
+                                          <button
+                                            type="button"
+                                            onClick={() => onEditJob(item.originalIndex)}
+                                            title="Chỉnh sửa hồ sơ công việc này để bổ sung ngày hoặc link"
+                                            className="inline-flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium text-[#334155] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded transition-colors whitespace-nowrap"
+                                          >
+                                            <Pencil className="w-3 h-3 shrink-0" />
+                                            <span>Sửa</span>
+                                          </button>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })}
+                                </tbody>
+                              </table>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Footer Summary Bar */}
+        {!isLoading && filteredSummaries.length > 0 && (
+          <div className="px-4 py-3 border-t border-[#E2E8F0] bg-[#F8FAFC] flex flex-wrap items-center justify-between gap-2 text-xs text-[#475569]">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span>
+                Hiển thị <strong className="font-mono tabular-nums text-[#0F172A]">{kpis.totalCompanies}</strong> MST
+              </span>
+              <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+              <span>
+                <strong className="font-mono tabular-nums text-[#0F172A]">{kpis.totalJobs}</strong> đợt tạm ngưng
+              </span>
+              <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+              <span>
+                Tổng phí:{' '}
+                <strong className="font-mono tabular-nums text-[#1D4ED8]">
+                  {formatFee(kpis.totalFee)} VNĐ
+                </strong>
+              </span>
+            </div>
+            <div className="text-[11.5px] text-[#64748B]">
+              Các khoảng ngày trùng nhau trong cùng 1 MST được tự động gộp khi tính tổng thời gian.
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

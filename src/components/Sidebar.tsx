@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BarChart3,
   Briefcase,
   Building2,
   Clock,
@@ -20,6 +21,7 @@ interface SidebarProps {
   onSelectView: (view: ViewKey) => void;
   jobsCount: number;
   suspensionsCount: number;
+  suspensionStatsCount: number;
   mailboxesCount: number;
   urgentDeadlinesCount: number;
   auditLogsCount: number;
@@ -38,6 +40,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectView,
   jobsCount,
   suspensionsCount,
+  suspensionStatsCount,
   mailboxesCount,
   urgentDeadlinesCount,
   auditLogsCount,
@@ -92,6 +95,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'Công ty Tạm ngưng',
       icon: <Building2 className="w-[18px] h-[18px] shrink-0" />,
       count: suspensionsCount,
+    },
+    {
+      key: 'suspension_stats',
+      label: 'Thống kê Tạm ngưng',
+      icon: <BarChart3 className="w-[18px] h-[18px] shrink-0" />,
+      count: suspensionStatsCount,
     },
     {
       key: 'mail',

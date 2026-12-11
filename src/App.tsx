@@ -70,10 +70,15 @@ import {
 import { formatFee, getDeadlineInfo, isDebtProgress } from './utils/formatters';
 import { formatBytes } from './utils/smtpDevApi';
 import { computeFirebaseStorageStats } from './utils/storageStats';
+import {
+  buildSuspensionCompanySummaries,
+  extractSuspensionJobs,
+} from './utils/suspensionStats';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { DeadlineFilterValue, JobsView } from './components/JobsView';
 import { SuspensionsView } from './components/SuspensionsView';
+import { SuspensionStatsView } from './components/SuspensionStatsView';
 import { VirtualMailView } from './components/VirtualMailView';
 import { GoogleDriveView } from './components/GoogleDriveView';
 import { AuditLogsView } from './components/AuditLogsView';
@@ -718,6 +723,11 @@ export default function App() {
     [jobs]
   );
 
+  const suspensionStatsMstCount = useMemo(
+    () => buildSuspensionCompanySummaries(extractSuspensionJobs(jobs)).length,
+    [jobs]
+  );
+
   // CRUD Handlers — Jobs
   const handleSaveJob = async (entry: JobRecord) => {
     if (!user) return;
@@ -1315,6 +1325,9 @@ export default function App() {
         setSuspensionModalOpen(true);
       },
     },
+    suspension_stats: {
+      title: 'Thống kê Tạm ngưng',
+    },
     mail: {
       title: 'Mail ảo',
     },
@@ -1338,6 +1351,7 @@ export default function App() {
         onSelectView={setActiveView}
         jobsCount={jobs.length}
         suspensionsCount={suspensions.length}
+        suspensionStatsCount={suspensionStatsMstCount}
         mailboxesCount={virtualMailboxes.length}
         urgentDeadlinesCount={urgentDeadlinesCount}
         auditLogsCount={auditLogs.length}
@@ -1487,6 +1501,20 @@ export default function App() {
               onDelete={handleDeleteSuspension}
               onImportFile={handleImportSuspensionsFile}
               onExportNotify={(label) => pushToast(label, 'success')}
+            />
+          )}
+
+          {activeView === 'suspension_stats' && (
+            <SuspensionStatsView
+              jobs={jobs}
+              isLoading={isLoadingData}
+              onEditJob={(idx) => {
+                setDuplicatingJobIndex(null);
+                setEditingJobIndex(idx);
+                setJobModalOpen(true);
+              }}
+              onNavigateJobs={() => setActiveView('jobs')}
+              onNotify={pushToast}
             />
           )}
 
