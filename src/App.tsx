@@ -73,12 +73,16 @@ import { computeFirebaseStorageStats } from './utils/storageStats';
 import {
   buildSuspensionCompanySummaries,
   extractSuspensionJobs,
+  SuspensionWarningDays,
 } from './utils/suspensionStats';
 import { Sidebar } from './components/Sidebar';
 import { DashboardView } from './components/DashboardView';
 import { DeadlineFilterValue, JobsView } from './components/JobsView';
 import { SuspensionsView } from './components/SuspensionsView';
-import { SuspensionStatsView } from './components/SuspensionStatsView';
+import {
+  SuspensionStatsStatusFilter,
+  SuspensionStatsView,
+} from './components/SuspensionStatsView';
 import { VirtualMailView } from './components/VirtualMailView';
 import { GoogleDriveView } from './components/GoogleDriveView';
 import { AuditLogsView } from './components/AuditLogsView';
@@ -96,6 +100,19 @@ function tsToMs(val: unknown): number {
     return (val as { toMillis: () => number }).toMillis();
   }
   return Date.now();
+}
+
+const SUSPENSION_WARNING_STORAGE_KEY = 'hsdn_suspension_warning_days';
+
+function loadSavedSuspensionWarningDays(): SuspensionWarningDays {
+  try {
+    const raw = window.localStorage.getItem(SUSPENSION_WARNING_STORAGE_KEY);
+    if (raw === '60') return 60;
+    if (raw === '90') return 90;
+  } catch {
+    // Ignore storage errors
+  }
+  return 30;
 }
 
 export default function App() {
@@ -130,11 +147,16 @@ export default function App() {
     useState<DeadlineFilterValue>('all');
   const [pendingJobProgressFilter, setPendingJobProgressFilter] =
     useState<string>('all');
+  const [suspensionWarningDays, setSuspensionWarningDays] =
+    useState<SuspensionWarningDays>(loadSavedSuspensionWarningDays);
+  const [pendingSuspensionFilter, setPendingSuspensionFilter] =
+    useState<SuspensionStatsStatusFilter>('all');
 
   // Modals
   const [jobModalOpen, setJobModalOpen] = useState(false);
   const [editingJobIndex, setEditingJobIndex] = useState<number | null>(null);
   const [duplicatingJobIndex, setDuplicatingJobIndex] = useState<number | null>(null);
+  const [renewalJobDraft, setRenewalJobDraft] = useState<JobRecord | null>(null);
   const [debtPaymentJobIndex, setDebtPaymentJobIndex] = useState<number | null>(null);
 
   const [suspensionModalOpen, setSuspensionModalOpen] = useState(false);
@@ -169,6 +191,25 @@ export default function App() {
 
   const closeDialog = useCallback(() => {
     setDialog((prev) => ({ ...prev, isOpen: false }));
+  }, []);
+
+  const handleChangeSuspensionWarningDays = useCallback(
+    (days: SuspensionWarningDays) => {
+      setSuspensionWarningDays(days);
+      try {
+        window.localStorage.setItem(SUSPENSION_WARNING_STORAGE_KEY, String(days));
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    []
+  );
+
+  const handleOpenRenewalJob = useCallback((draft: JobRecord) => {
+    setEditingJobIndex(null);
+    setDuplicatingJobIndex(null);
+    setRenewalJobDraft(draft);
+    setJobModalOpen(true);
   }, []);
 
   // 1. Subscribe to Firebase Auth state
@@ -723,10 +764,16 @@ export default function App() {
     [jobs]
   );
 
-  const suspensionStatsMstCount = useMemo(
-    () => buildSuspensionCompanySummaries(extractSuspensionJobs(jobs)).length,
-    [jobs]
-  );
+  const suspensionStatsOverview = useMemo(() => {
+    const summaries = buildSuspensionCompanySummaries(
+      extractSuspensionJobs(jobs),
+      suspensionWarningDays
+    );
+    return {
+      mstCount: summaries.length,
+      alertsCount: summaries.filter((g) => g.expiryAlert.needsContact).length,
+    };
+  }, [jobs, suspensionWarningDays]);
 
   // CRUD Handlers — Jobs
   const handleSaveJob = async (entry: JobRecord) => {
@@ -734,8 +781,11 @@ export default function App() {
     setJobModalOpen(false);
     const target = editingJobIndex !== null ? jobs[editingJobIndex] : null;
     const wasDuplicate = editingJobIndex === null && duplicatingJobIndex !== null;
+    const wasRenewal =
+      editingJobIndex === null && duplicatingJobIndex === null && renewalJobDraft !== null;
     setEditingJobIndex(null);
     setDuplicatingJobIndex(null);
+    setRenewalJobDraft(null);
 
     try {
       if (target?.docId) {
@@ -744,7 +794,11 @@ export default function App() {
       } else {
         await createJobDoc(user, entry);
         pushToast(
-          wasDuplicate ? 'Đã nhân bản hồ sơ mới' : 'Đã thêm hồ sơ mới',
+          wasRenewal
+            ? 'Đã tạo hồ sơ gia hạn tạm ngưng'
+            : wasDuplicate
+            ? 'Đã nhân bản hồ sơ mới'
+            : 'Đã thêm hồ sơ mới',
           'success',
           `MST ${entry.mst} · ${entry.ten_cty}`
         );
@@ -1305,6 +1359,7 @@ export default function App() {
       onPrimary: () => {
         setEditingJobIndex(null);
         setDuplicatingJobIndex(null);
+        setRenewalJobDraft(null);
         setJobModalOpen(true);
       },
     },
@@ -1314,6 +1369,7 @@ export default function App() {
       onPrimary: () => {
         setEditingJobIndex(null);
         setDuplicatingJobIndex(null);
+        setRenewalJobDraft(null);
         setJobModalOpen(true);
       },
     },
@@ -1351,7 +1407,8 @@ export default function App() {
         onSelectView={setActiveView}
         jobsCount={jobs.length}
         suspensionsCount={suspensions.length}
-        suspensionStatsCount={suspensionStatsMstCount}
+        suspensionStatsCount={suspensionStatsOverview.mstCount}
+        suspensionAlertsCount={suspensionStatsOverview.alertsCount}
         mailboxesCount={virtualMailboxes.length}
         urgentDeadlinesCount={urgentDeadlinesCount}
         auditLogsCount={auditLogs.length}
@@ -1423,6 +1480,8 @@ export default function App() {
               suspensions={suspensions}
               storageStats={firebaseStorageStats}
               isLoading={isLoadingData}
+              warningDays={suspensionWarningDays}
+              onChangeWarningDays={handleChangeSuspensionWarningDays}
               onNavigate={setActiveView}
               onNavigateUrgentJobs={() => {
                 setPendingJobDeadlineFilter('urgent');
@@ -1434,22 +1493,30 @@ export default function App() {
                 setPendingJobProgressFilter('__debt__');
                 setActiveView('jobs');
               }}
+              onNavigateSuspensionAlerts={(filter = 'needs_contact') => {
+                setPendingSuspensionFilter(filter);
+                setActiveView('suspension_stats');
+              }}
               onEditJob={(idx) => {
                 setDuplicatingJobIndex(null);
+                setRenewalJobDraft(null);
                 setEditingJobIndex(idx);
                 setJobModalOpen(true);
               }}
               onMarkJobDone={(idx) => handleInlineProgressChange(idx, 'Hoàn thành')}
               onOpenDebtPayment={(idx) => setDebtPaymentJobIndex(idx)}
+              onCreateRenewalJob={handleOpenRenewalJob}
               onOpenNewJob={() => {
                 setEditingJobIndex(null);
                 setDuplicatingJobIndex(null);
+                setRenewalJobDraft(null);
                 setJobModalOpen(true);
               }}
               onOpenNewSuspension={() => {
                 setEditingSuspensionIndex(null);
                 setSuspensionModalOpen(true);
               }}
+              onNotify={pushToast}
             />
           )}
 
@@ -1466,15 +1533,18 @@ export default function App() {
               onAdd={() => {
                 setEditingJobIndex(null);
                 setDuplicatingJobIndex(null);
+                setRenewalJobDraft(null);
                 setJobModalOpen(true);
               }}
               onEdit={(idx) => {
                 setDuplicatingJobIndex(null);
+                setRenewalJobDraft(null);
                 setEditingJobIndex(idx);
                 setJobModalOpen(true);
               }}
               onDuplicate={(idx) => {
                 setEditingJobIndex(null);
+                setRenewalJobDraft(null);
                 setDuplicatingJobIndex(idx);
                 setJobModalOpen(true);
               }}
@@ -1508,11 +1578,17 @@ export default function App() {
             <SuspensionStatsView
               jobs={jobs}
               isLoading={isLoadingData}
+              warningDays={suspensionWarningDays}
+              onChangeWarningDays={handleChangeSuspensionWarningDays}
+              initialStatusFilter={pendingSuspensionFilter}
+              onConsumeInitialFilter={() => setPendingSuspensionFilter('all')}
               onEditJob={(idx) => {
                 setDuplicatingJobIndex(null);
+                setRenewalJobDraft(null);
                 setEditingJobIndex(idx);
                 setJobModalOpen(true);
               }}
+              onCreateRenewalJob={handleOpenRenewalJob}
               onNavigateJobs={() => setActiveView('jobs')}
               onNotify={pushToast}
             />
@@ -1581,7 +1657,9 @@ export default function App() {
         isOpen={jobModalOpen}
         editingJob={editingJobIndex !== null ? jobs[editingJobIndex] ?? null : null}
         duplicatingJob={
-          duplicatingJobIndex !== null ? jobs[duplicatingJobIndex] ?? null : null
+          duplicatingJobIndex !== null
+            ? jobs[duplicatingJobIndex] ?? null
+            : renewalJobDraft
         }
         companyDirectory={companyDirectory}
         staffSuggestions={staffSuggestions}
@@ -1596,6 +1674,7 @@ export default function App() {
           setJobModalOpen(false);
           setEditingJobIndex(null);
           setDuplicatingJobIndex(null);
+          setRenewalJobDraft(null);
         }}
         onSave={handleSaveJob}
       />

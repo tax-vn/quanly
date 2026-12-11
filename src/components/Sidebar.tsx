@@ -22,6 +22,7 @@ interface SidebarProps {
   jobsCount: number;
   suspensionsCount: number;
   suspensionStatsCount: number;
+  suspensionAlertsCount: number;
   mailboxesCount: number;
   urgentDeadlinesCount: number;
   auditLogsCount: number;
@@ -41,6 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   jobsCount,
   suspensionsCount,
   suspensionStatsCount,
+  suspensionAlertsCount,
   mailboxesCount,
   urgentDeadlinesCount,
   auditLogsCount,
@@ -77,6 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     icon: React.ReactNode;
     count?: number;
     alertCount?: number;
+    alertSuffix?: string;
   }> = [
     {
       key: 'dashboard',
@@ -100,7 +103,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
       key: 'suspension_stats',
       label: 'Thống kê Tạm ngưng',
       icon: <BarChart3 className="w-[18px] h-[18px] shrink-0" />,
-      count: suspensionStatsCount,
+      count: suspensionAlertsCount > 0 ? undefined : suspensionStatsCount,
+      alertCount: suspensionAlertsCount > 0 ? suspensionAlertsCount : undefined,
+      alertSuffix: 'cần LH',
     },
     {
       key: 'mail',
@@ -150,6 +155,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     icon: React.ReactNode;
     count?: number;
     alertCount?: number;
+    alertSuffix?: string;
   }) => {
     const isActive = activeView === item.key;
     return (
@@ -177,8 +183,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </span>
         )}
         {typeof item.alertCount === 'number' && (
-          <span className="font-mono tabular-nums text-xs font-semibold text-[#DC2626] shrink-0">
-            {item.alertCount} gấp
+          <span className="font-mono tabular-nums text-xs font-semibold text-[#DC2626] shrink-0 whitespace-nowrap">
+            {item.alertCount} {item.alertSuffix || 'gấp'}
           </span>
         )}
       </button>

@@ -300,6 +300,8 @@ export function exportSuspensionReportToExcel(
   // --- SHEET 1: TỔNG HỢP THEO MÃ SỐ THUẾ ---
   const summaryRows: Array<Record<string, string | number>> = summaries.map((group, idx) => {
     const warnings: string[] = [];
+    if (group.expiryAlert.level === 'expired') warnings.push(`Cần LH: ${group.expiryAlert.label}`);
+    if (group.expiryAlert.level === 'expiring_soon') warnings.push(`Cần LH: ${group.expiryAlert.label}`);
     if (group.isTwoYearsOrMore) warnings.push('Liên tục đạt/vượt mốc 2 năm');
     if (group.isNonContinuous) warnings.push(`Không liên tục (${group.chains.length} chuỗi)`);
     if (group.hasUnknownPeriod) warnings.push('Có đợt chưa rõ thời gian');
@@ -331,6 +333,7 @@ export function exportSuspensionReportToExcel(
       'Chuỗi Liên Tục Dài Nhất': group.longestContinuousDurationLabel,
       'Số Ngày Liên Tục Dài Nhất': group.longestContinuousDays,
       'Tình Trạng Hiện Tại': group.timelineStatusLabel,
+      'Cảnh Báo Hết Hạn': group.expiryAlert.label,
       'Tổng Phí (VNĐ)': group.totalFee,
       'Link Hồ Sơ Mới Nhất': latestLinkDisplay,
       'Tất Cả Link Tải File': allLinksText,
@@ -353,6 +356,7 @@ export function exportSuspensionReportToExcel(
     'Chuỗi Liên Tục Dài Nhất': '',
     'Số Ngày Liên Tục Dài Nhất': '',
     'Tình Trạng Hiện Tại': '',
+    'Cảnh Báo Hết Hạn': '',
     'Tổng Phí (VNĐ)': totalFee,
     'Link Hồ Sơ Mới Nhất': '',
     'Tất Cả Link Tải File': '',
@@ -375,14 +379,15 @@ export function exportSuspensionReportToExcel(
     { wch: 22 },
     { wch: 20 },
     { wch: 22 },
+    { wch: 24 },
     { wch: 16 },
     { wch: 42 },
     { wch: 46 },
-    { wch: 36 },
+    { wch: 38 },
   ];
 
-  // Attach clickable hyperlinks to column 15 ('Link Hồ Sơ Mới Nhất')
-  const SUMMARY_LINK_COL = 15;
+  // Attach clickable hyperlinks to column 16 ('Link Hồ Sơ Mới Nhất')
+  const SUMMARY_LINK_COL = 16;
   summaries.forEach((group, idx) => {
     if (!group.latestLink?.url) return;
     const cellAddr = XLSX.utils.encode_cell({ r: idx + 1, c: SUMMARY_LINK_COL });

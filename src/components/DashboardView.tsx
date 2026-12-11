@@ -3,10 +3,14 @@ import {
   AlertCircle,
   ArrowRight,
   Banknote,
+  BellRing,
+  CalendarPlus,
+  Check,
   CheckCircle2,
   Clock,
   Cloud,
   HardDrive,
+  MessageSquareText,
   Plus,
 } from 'lucide-react';
 import {
@@ -18,7 +22,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts';
-import { JobDebtInfo, JobRecord, SuspensionRecord, ViewKey } from '../types';
+import { JobDebtInfo, JobRecord, SuspensionRecord, ToastItem, ViewKey } from '../types';
 import {
   formatDateDisplay,
   formatFee,
@@ -30,20 +34,35 @@ import {
 } from '../utils/formatters';
 import { formatBytes } from '../utils/smtpDevApi';
 import { FirebaseStorageSummary } from '../utils/storageStats';
+import {
+  buildCustomerReminderMessage,
+  buildRenewalJobDraft,
+  buildSuspensionCompanySummaries,
+  extractSuspensionJobs,
+  SUSPENSION_WARNING_OPTIONS,
+  SuspensionCompanySummary,
+  SuspensionWarningDays,
+} from '../utils/suspensionStats';
+import { SuspensionStatsStatusFilter } from './SuspensionStatsView';
 
 interface DashboardViewProps {
   jobs: JobRecord[];
   suspensions: SuspensionRecord[];
   storageStats: FirebaseStorageSummary;
   isLoading: boolean;
+  warningDays: SuspensionWarningDays;
+  onChangeWarningDays: (days: SuspensionWarningDays) => void;
   onNavigate: (view: ViewKey) => void;
   onNavigateUrgentJobs: () => void;
   onNavigateDebtJobs: () => void;
+  onNavigateSuspensionAlerts: (filter?: SuspensionStatsStatusFilter) => void;
   onEditJob: (index: number) => void;
   onMarkJobDone: (index: number) => void;
   onOpenDebtPayment: (index: number) => void;
+  onCreateRenewalJob: (draft: JobRecord) => void;
   onOpenNewJob: () => void;
   onOpenNewSuspension: () => void;
+  onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
@@ -51,19 +70,69 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   suspensions,
   storageStats,
   isLoading,
+  warningDays,
+  onChangeWarningDays,
   onNavigate,
   onNavigateUrgentJobs,
   onNavigateDebtJobs,
+  onNavigateSuspensionAlerts,
   onEditJob,
   onMarkJobDone,
   onOpenDebtPayment,
+  onCreateRenewalJob,
   onOpenNewJob,
   onOpenNewSuspension,
+  onNotify,
 }) => {
   const [chartMetric, setChartMetric] = useState<'revenue' | 'count'>('revenue');
   const [breakdownTab, setBreakdownTab] = useState<'profileType' | 'suspensionStatus'>(
     'profileType'
   );
+  const [copiedReminderKey, setCopiedReminderKey] = useState<string | null>(null);
+
+  const suspensionExpiryStats = useMemo(() => {
+    const summaries = buildSuspensionCompanySummaries(
+      extractSuspensionJobs(jobs),
+      warningDays
+    );
+    const expiringSoon: SuspensionCompanySummary[] = [];
+    const expired: SuspensionCompanySummary[] = [];
+    for (const group of summaries) {
+      if (group.expiryAlert.level === 'expiring_soon') expiringSoon.push(group);
+      else if (group.expiryAlert.level === 'expired') expired.push(group);
+    }
+    // Expiring soon: soonest first (0, 5, 20 days left)
+    expiringSoon.sort(
+      (a, b) =>
+        (a.expiryAlert.daysUntilEnd ?? 9999) - (b.expiryAlert.daysUntilEnd ?? 9999)
+    );
+    // Expired: most recently expired first (-1, -15, -345)
+    expired.sort(
+      (a, b) =>
+        (b.expiryAlert.daysUntilEnd ?? -99999) - (a.expiryAlert.daysUntilEnd ?? -99999)
+    );
+    return {
+      totalCompanies: summaries.length,
+      expiringSoonCount: expiringSoon.length,
+      expiredCount: expired.length,
+      items: [...expiringSoon, ...expired],
+    };
+  }, [jobs, warningDays]);
+
+  const handleCopySuspensionReminder = (group: SuspensionCompanySummary, key: string) => {
+    const msg = buildCustomerReminderMessage(group);
+    navigator.clipboard?.writeText(msg).then(() => {
+      setCopiedReminderKey(key);
+      onNotify(
+        'Đã sao chép tin nhắn nhắc khách hàng',
+        'success',
+        `${group.ten_cty}${group.fone ? ` · SĐT ${group.fone}` : ''}`
+      );
+      window.setTimeout(() => {
+        setCopiedReminderKey((prev) => (prev === key ? null : prev));
+      }, 2200);
+    });
+  };
 
   const stats = useMemo(() => {
     const jobsRevenue = jobs.reduce((sum, j) => sum + parseFee(j.phi), 0);
@@ -623,6 +692,226 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </tfoot>
             </table>
           </div>
+        )}
+      </div>
+
+      {/* Suspension Expiry & Overdue Contact Alerts Panel */}
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <div
+              className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 mt-0.5 ${
+                suspensionExpiryStats.items.length > 0
+                  ? 'bg-[#FEF3C7] text-[#B45309]'
+                  : 'bg-[#F0FDF4] text-[#15803D]'
+              }`}
+            >
+              <BellRing className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold text-[#0F172A]">
+                  Cảnh báo hết hạn tạm ngưng — Cần liên hệ khách hàng
+                </h2>
+                {suspensionExpiryStats.items.length > 0 && (
+                  <span className="text-xs font-mono font-semibold text-[#DC2626] tabular-nums whitespace-nowrap">
+                    ({suspensionExpiryStats.items.length} DN)
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#64748B] mt-0.5">
+                {suspensionExpiryStats.items.length > 0 ? (
+                  <>
+                    <span className="font-medium text-[#B45309] tabular-nums">
+                      {suspensionExpiryStats.expiringSoonCount} sắp hết hạn trong {warningDays} ngày
+                    </span>
+                    <span className="mx-1.5 text-[#CBD5E1]">·</span>
+                    <span className="font-medium text-[#DC2626] tabular-nums">
+                      {suspensionExpiryStats.expiredCount} đã quá hạn tạm ngưng
+                    </span>
+                  </>
+                ) : (
+                  `Không có doanh nghiệp nào sắp hết hạn trong ${warningDays} ngày tới hoặc đang quá hạn tạm ngưng.`
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-3 shrink-0">
+            <div className="inline-flex items-center gap-1 p-0.5 bg-[#F1F5F9] rounded-lg border border-[#E2E8F0]">
+              <span className="text-[11px] font-medium text-[#64748B] pl-2 pr-1 whitespace-nowrap">
+                Báo trước:
+              </span>
+              {SUSPENSION_WARNING_OPTIONS.map((days) => (
+                <button
+                  key={days}
+                  type="button"
+                  onClick={() => onChangeWarningDays(days)}
+                  className={`px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap tabular-nums ${
+                    warningDays === days
+                      ? 'bg-white text-[#0F172A] shadow-xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  {days} ngày
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                onNavigateSuspensionAlerts(
+                  suspensionExpiryStats.items.length > 0 ? 'needs_contact' : 'all'
+                )
+              }
+              className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap shrink-0"
+            >
+              <span>Xem Thống kê Tạm ngưng</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+
+        {suspensionExpiryStats.items.length === 0 ? (
+          <div className="px-5 py-6 flex items-center gap-3 text-xs text-[#15803D] bg-[#F0FDF4]/50">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              Tất cả {suspensionExpiryStats.totalCompanies} doanh nghiệp tạm ngưng hiện đều còn thời hạn an toàn (trên {warningDays} ngày).
+            </span>
+          </div>
+        ) : (
+          <>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                    <th className="py-2.5 px-4 whitespace-nowrap">MST</th>
+                    <th className="py-2.5 px-4">Doanh Nghiệp</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Khách Hàng / SĐT</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Ngày Hết Hạn</th>
+                    <th className="py-2.5 px-4 whitespace-nowrap">Cảnh Báo</th>
+                    <th className="py-2.5 px-4 text-right whitespace-nowrap">Liên Hệ Nhanh</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1F5F9]">
+                  {suspensionExpiryStats.items.slice(0, 8).map((group) => {
+                    const isExpired = group.expiryAlert.level === 'expired';
+                    const copyKey = `dash-remind-${group.mst}`;
+                    const isCopied = copiedReminderKey === copyKey;
+                    return (
+                      <tr
+                        key={group.mst}
+                        className={`transition-colors ${
+                          isExpired
+                            ? 'bg-[#FFF1F2]/35 hover:bg-[#FFF1F2]/60'
+                            : 'bg-[#FFFBEB]/40 hover:bg-[#FEF3C7]/45'
+                        }`}
+                      >
+                        <td className="py-3 px-4 font-mono text-xs font-semibold text-[#1D4ED8] whitespace-nowrap align-top">
+                          {group.mst}
+                        </td>
+                        <td className="py-3 px-4 align-top max-w-[280px]">
+                          <div className="text-xs font-semibold text-[#0F172A] leading-snug">
+                            {group.ten_cty || 'Chưa có tên công ty'}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            <span className="tabular-nums">
+                              Tổng: {group.totalDurationLabel} ({group.jobCount} đợt)
+                            </span>
+                            {group.isNonContinuous && (
+                              <span className="text-[#0369A1] font-medium">
+                                · Không liên tục
+                              </span>
+                            )}
+                            {group.isTwoYearsOrMore && (
+                              <span className="text-[#DC2626] font-medium">
+                                · Chuỗi ≥ 2 năm
+                              </span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
+                          <div className="text-xs font-medium text-[#334155]">
+                            {group.ten_khach || '—'}
+                          </div>
+                          {group.fone && (
+                            <div className="text-[11px] font-mono text-[#64748B] tabular-nums mt-0.5">
+                              {group.fone}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
+                          <div className="text-xs font-mono font-semibold text-[#0F172A] tabular-nums">
+                            {group.expiryAlert.endDateLabel || '—'}
+                          </div>
+                          <div className="text-[11px] text-[#64748B] mt-0.5">
+                            {group.periodsSummaryLabel.split(';').pop()?.trim() || ''}
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top whitespace-nowrap">
+                          <div
+                            className={`inline-flex items-center gap-1.5 text-xs font-semibold tabular-nums ${
+                              isExpired ? 'text-[#DC2626]' : 'text-[#B45309]'
+                            }`}
+                          >
+                            {isExpired ? (
+                              <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <BellRing className="w-3.5 h-3.5 shrink-0" />
+                            )}
+                            <span>{group.expiryAlert.shortLabel}</span>
+                          </div>
+                        </td>
+                        <td className="py-3 px-4 align-top text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleCopySuspensionReminder(group, copyKey)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-md transition-colors whitespace-nowrap shrink-0"
+                              title="Sao chép nội dung tin nhắn nhắc khách hàng qua Zalo/SMS"
+                            >
+                              {isCopied ? (
+                                <Check className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                              ) : (
+                                <MessageSquareText className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                              )}
+                              <span>{isCopied ? 'Đã chép' : 'Chép tin nhắc'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onCreateRenewalJob(buildRenewalJobDraft(group))}
+                              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap shrink-0"
+                              title="Tạo nhanh hồ sơ gia hạn tạm ngưng cho chu kỳ tiếp theo"
+                            >
+                              <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                              <span>Tạo gia hạn</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {suspensionExpiryStats.items.length > 8 && (
+              <div className="px-5 py-3 bg-[#F8FAFC] border-t border-[#E2E8F0] flex items-center justify-between gap-3">
+                <span className="text-xs text-[#64748B]">
+                  Đang hiển thị 8 / {suspensionExpiryStats.items.length} doanh nghiệp ưu tiên cần liên hệ.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => onNavigateSuspensionAlerts('needs_contact')}
+                  className="inline-flex items-center gap-1 text-xs font-semibold text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap"
+                >
+                  <span>Xem toàn bộ {suspensionExpiryStats.items.length} doanh nghiệp cần liên hệ</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 

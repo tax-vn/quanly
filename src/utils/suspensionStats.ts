@@ -2,6 +2,7 @@ import { JobLinkItem, JobProgress, JobRecord } from '../types';
 import {
   getEffectiveProgress,
   getJobLinks,
+  getTodayIsoDate,
   isSafeHttpUrl,
   parseDateToLocal,
   parseFee,
@@ -16,6 +17,19 @@ export type SuspensionPeriodPrecision =
   | 'unknown';
 
 export type SuspensionTimelineStatus = 'active' | 'upcoming' | 'ended' | 'unknown';
+export type SuspensionWarningDays = 30 | 60 | 90;
+export const SUSPENSION_WARNING_OPTIONS: SuspensionWarningDays[] = [30, 60, 90];
+export type SuspensionExpiryLevel = 'expired' | 'expiring_soon' | 'ok' | 'unknown';
+
+export interface SuspensionExpiryAlert {
+  level: SuspensionExpiryLevel;
+  daysUntilEnd: number | null;
+  endDate: Date | null;
+  endDateLabel: string;
+  label: string;
+  shortLabel: string;
+  needsContact: boolean;
+}
 
 export interface DateInterval {
   start: Date;
@@ -106,6 +120,7 @@ export interface SuspensionCompanySummary {
   latestEnd: Date | null;
   timelineStatus: SuspensionTimelineStatus;
   timelineStatusLabel: string;
+  expiryAlert: SuspensionExpiryAlert;
   totalFee: number;
   allLinks: Array<JobLinkItem & { jobIndex: number; periodLabel: string }>;
   latestLink: JobLinkItem | null;
@@ -657,8 +672,174 @@ export function extractSuspensionJobs(jobs: JobRecord[]): SuspensionJobItem[] {
   return result;
 }
 
+export function computeSuspensionExpiryAlert(
+  latestEnd: Date | null,
+  warningDays: SuspensionWarningDays = 30
+): SuspensionExpiryAlert {
+  if (!latestEnd) {
+    return {
+      level: 'unknown',
+      daysUntilEnd: null,
+      endDate: null,
+      endDateLabel: '',
+      label: 'Chưa rõ mốc ngày',
+      shortLabel: 'Chưa rõ ngày',
+      needsContact: false,
+    };
+  }
+
+  const now = new Date();
+  const todayStamp = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  const endStamp = toUtcDayStamp(latestEnd);
+  const daysUntilEnd = Math.round((endStamp - todayStamp) / MS_PER_DAY);
+  const endDateLabel = formatShortDate(latestEnd);
+
+  if (daysUntilEnd < 0) {
+    const overdueDays = Math.abs(daysUntilEnd);
+    return {
+      level: 'expired',
+      daysUntilEnd,
+      endDate: latestEnd,
+      endDateLabel,
+      label: `Quá hạn ${overdueDays.toLocaleString('vi-VN')} ngày`,
+      shortLabel: `Quá hạn ${overdueDays.toLocaleString('vi-VN')} ngày`,
+      needsContact: true,
+    };
+  }
+
+  if (daysUntilEnd === 0) {
+    return {
+      level: 'expiring_soon',
+      daysUntilEnd: 0,
+      endDate: latestEnd,
+      endDateLabel,
+      label: 'Hết hạn hôm nay',
+      shortLabel: 'Hết hạn hôm nay',
+      needsContact: true,
+    };
+  }
+
+  if (daysUntilEnd <= warningDays) {
+    return {
+      level: 'expiring_soon',
+      daysUntilEnd,
+      endDate: latestEnd,
+      endDateLabel,
+      label: `Còn ${daysUntilEnd} ngày hết hạn`,
+      shortLabel: `Còn ${daysUntilEnd} ngày`,
+      needsContact: true,
+    };
+  }
+
+  return {
+    level: 'ok',
+    daysUntilEnd,
+    endDate: latestEnd,
+    endDateLabel,
+    label: `Còn ${daysUntilEnd.toLocaleString('vi-VN')} ngày`,
+    shortLabel: `Còn ${daysUntilEnd.toLocaleString('vi-VN')} ngày`,
+    needsContact: false,
+  };
+}
+
+export function buildCustomerReminderMessage(group: SuspensionCompanySummary): string {
+  const greeting = group.ten_khach
+    ? `Kính gửi Anh/Chị ${group.ten_khach},`
+    : 'Kính gửi Quý khách hàng,';
+  const companyRef = `${group.ten_cty}${group.mst ? ` (MST: ${group.mst})` : ''}`;
+  const alert = group.expiryAlert;
+
+  let statusLine = '';
+  if (alert.level === 'expired') {
+    statusLine = `Hồ sơ tạm ngưng kinh doanh của ${companyRef} đã hết hạn vào ngày ${alert.endDateLabel} (đã quá hạn ${Math.abs(
+      alert.daysUntilEnd ?? 0
+    ).toLocaleString('vi-VN')} ngày).`;
+  } else if (alert.level === 'expiring_soon' && alert.daysUntilEnd === 0) {
+    statusLine = `Hồ sơ tạm ngưng kinh doanh của ${companyRef} sẽ hết hạn vào hôm nay (${alert.endDateLabel}).`;
+  } else if (alert.level === 'expiring_soon') {
+    statusLine = `Hồ sơ tạm ngưng kinh doanh của ${companyRef} sắp hết hạn vào ngày ${alert.endDateLabel} (còn ${alert.daysUntilEnd} ngày).`;
+  } else if (alert.endDateLabel) {
+    statusLine = `Hồ sơ tạm ngưng kinh doanh của ${companyRef} hiện có thời hạn đến hết ngày ${alert.endDateLabel}.`;
+  } else {
+    statusLine = `Bên em xin trao đổi về thời hạn tạm ngưng kinh doanh của ${companyRef}.`;
+  }
+
+  const durationLine =
+    group.totalDays > 0
+      ? `Tổng thời gian đã tạm ngưng: ${group.totalDurationLabel}${
+          group.isNonContinuous
+            ? ` (không liên tục, chuỗi liên tục dài nhất: ${group.longestContinuousDurationLabel})`
+            : ''
+        }.`
+      : '';
+
+  const twoYearNote = group.isTwoYearsOrMore
+    ? 'Lưu ý: Doanh nghiệp đã tạm ngưng liên tục từ 2 năm trở lên, Anh/Chị vui lòng trao đổi sớm để bên em tư vấn phương án phù hợp quy định.'
+    : '';
+
+  const closing =
+    'Anh/Chị vui lòng phản hồi sớm để bên em hỗ trợ làm thủ tục gia hạn tạm ngưng hoặc chuẩn bị hoạt động trở lại kịp thời hạn nhé. Trân trọng!';
+
+  return [greeting, statusLine, durationLine, twoYearNote, closing]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function buildRenewalJobDraft(group: SuspensionCompanySummary): JobRecord {
+  const latestJob = group.jobs[group.jobs.length - 1]?.job;
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+
+  let nextStart = today;
+  if (group.latestEnd) {
+    const daysUntilEnd = group.expiryAlert.daysUntilEnd ?? -999;
+    // Continue seamlessly from latestEnd + 1 day if expiring soon or recently expired (<= 30 days)
+    if (daysUntilEnd >= -30) {
+      nextStart = new Date(
+        group.latestEnd.getFullYear(),
+        group.latestEnd.getMonth(),
+        group.latestEnd.getDate() + 1
+      );
+    }
+  }
+
+  const nextEnd = new Date(
+    nextStart.getFullYear() + 1,
+    nextStart.getMonth(),
+    nextStart.getDate() - 1
+  );
+
+  const rangeStr = `${formatShortDate(nextStart)}-${formatShortDate(nextEnd)}`;
+  const isFullCalendarYear =
+    nextStart.getMonth() === 0 &&
+    nextStart.getDate() === 1 &&
+    nextEnd.getMonth() === 11 &&
+    nextEnd.getDate() === 31 &&
+    nextStart.getFullYear() === nextEnd.getFullYear();
+
+  return {
+    mst: group.mst,
+    ten_cty: group.ten_cty,
+    ten_khach: group.ten_khach,
+    fone: group.fone,
+    nhan_vien: latestJob?.nhan_vien || '',
+    loai_hs: latestJob?.loai_hs?.trim() || 'Tạm ngưng',
+    phi: latestJob?.phi ?? '',
+    ngay_nhan: getTodayIsoDate(),
+    ngay_kt: '',
+    noi_dung: isFullCalendarYear
+      ? `Gia hạn tạm ngưng ${nextStart.getFullYear()}`
+      : `Gia hạn tạm ngưng ${rangeStr}`,
+    ghi_chu: rangeStr,
+    tien_do: 'Chưa bắt đầu',
+    link_hs: '',
+    links_hs: [],
+  };
+}
+
 export function buildSuspensionCompanySummaries(
-  suspensionJobs: SuspensionJobItem[]
+  suspensionJobs: SuspensionJobItem[],
+  warningDays: SuspensionWarningDays = 30
 ): SuspensionCompanySummary[] {
   const groups = new Map<string, SuspensionJobItem[]>();
 
@@ -931,6 +1112,7 @@ export function buildSuspensionCompanySummaries(
         : null;
 
     const timeline = getTimelineStatus(mergedIntervals);
+    const expiryAlert = computeSuspensionExpiryAlert(latestEnd, warningDays);
     // Warning strictly evaluates longest continuous suspension chain >= 2 years
     const isTwoYearsOrMore =
       longestContinuousYears >= 2 || longestContinuousDays >= 730;
@@ -962,6 +1144,7 @@ export function buildSuspensionCompanySummaries(
       latestEnd,
       timelineStatus: timeline.status,
       timelineStatusLabel: timeline.label,
+      expiryAlert,
       totalFee,
       allLinks,
       latestLink,

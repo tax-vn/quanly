@@ -1,10 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertCircle,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpDown,
+  BellRing,
   CalendarClock,
+  CalendarPlus,
   Check,
   ChevronDown,
   ChevronRight,
@@ -14,6 +17,7 @@ import {
   FileSpreadsheet,
   FolderOpen,
   Link2,
+  MessageSquareText,
   Pencil,
   PlayCircle,
   RotateCcw,
@@ -27,38 +31,41 @@ import {
   removeVietnameseTones,
 } from '../utils/formatters';
 import {
+  buildCustomerReminderMessage,
+  buildRenewalJobDraft,
   buildSuspensionCompanySummaries,
   extractSuspensionJobs,
+  SUSPENSION_WARNING_OPTIONS,
   SuspensionCompanySummary,
+  SuspensionWarningDays,
 } from '../utils/suspensionStats';
 import { exportSuspensionReportToExcel } from '../utils/exportUtils';
 
-type StatusFilter =
+export type SuspensionStatsStatusFilter =
   | 'all'
-  | 'active'
+  | 'needs_contact'
+  | 'expiring_soon'
+  | 'expired'
   | 'non_continuous'
   | 'two_years'
   | 'unknown_period'
   | 'missing_link';
+
 type SortField = 'totalDays' | 'jobCount' | 'mst' | 'ten_cty' | 'latestEnd';
 type SortDir = 'asc' | 'desc';
 
 interface SuspensionStatsViewProps {
   jobs: JobRecord[];
   isLoading: boolean;
+  warningDays: SuspensionWarningDays;
+  onChangeWarningDays: (days: SuspensionWarningDays) => void;
+  initialStatusFilter?: SuspensionStatsStatusFilter;
+  onConsumeInitialFilter?: () => void;
   onEditJob: (originalIndex: number) => void;
+  onCreateRenewalJob: (draft: JobRecord) => void;
   onNavigateJobs: () => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
-
-const STATUS_FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
-  { value: 'all', label: 'Tất cả' },
-  { value: 'active', label: 'Đang tạm ngưng' },
-  { value: 'non_continuous', label: 'Không liên tục' },
-  { value: 'two_years', label: 'Liên tục ≥ 2 năm' },
-  { value: 'unknown_period', label: 'Chưa rõ ngày' },
-  { value: 'missing_link', label: 'Thiếu link hồ sơ' },
-];
 
 function getSourceShortLabel(source: 'noi_dung' | 'ghi_chu' | 'both' | 'none'): string {
   switch (source) {
@@ -76,17 +83,38 @@ function getSourceShortLabel(source: 'noi_dung' | 'ghi_chu' | 'both' | 'none'): 
 export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   jobs,
   isLoading,
+  warningDays,
+  onChangeWarningDays,
+  initialStatusFilter,
+  onConsumeInitialFilter,
   onEditJob,
+  onCreateRenewalJob,
   onNavigateJobs,
   onNotify,
 }) => {
   const [search, setSearch] = useState('');
   const [profileTypeFilter, setProfileTypeFilter] = useState('all');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [statusFilter, setStatusFilter] = useState<SuspensionStatsStatusFilter>('all');
   const [sortField, setSortField] = useState<SortField>('totalDays');
   const [sortDir, setSortDir] = useState<SortDir>('desc');
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [copiedReminderKey, setCopiedReminderKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialStatusFilter && initialStatusFilter !== 'all') {
+      setStatusFilter(initialStatusFilter);
+      if (
+        initialStatusFilter === 'needs_contact' ||
+        initialStatusFilter === 'expiring_soon' ||
+        initialStatusFilter === 'expired'
+      ) {
+        setSortField('latestEnd');
+        setSortDir('asc');
+      }
+      onConsumeInitialFilter?.();
+    }
+  }, [initialStatusFilter, onConsumeInitialFilter]);
 
   const allSuspensionJobs = useMemo(() => extractSuspensionJobs(jobs), [jobs]);
 
@@ -107,15 +135,39 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   }, [allSuspensionJobs, profileTypeFilter]);
 
   const allCompanySummaries = useMemo(
-    () => buildSuspensionCompanySummaries(jobsByProfileType),
-    [jobsByProfileType]
+    () => buildSuspensionCompanySummaries(jobsByProfileType, warningDays),
+    [jobsByProfileType, warningDays]
   );
+
+  const globalCounts = useMemo(() => {
+    let expiringSoon = 0;
+    let expired = 0;
+    let nonContinuous = 0;
+    let twoYears = 0;
+    for (const g of allCompanySummaries) {
+      if (g.expiryAlert.level === 'expiring_soon') expiringSoon++;
+      if (g.expiryAlert.level === 'expired') expired++;
+      if (g.isNonContinuous) nonContinuous++;
+      if (g.isTwoYearsOrMore) twoYears++;
+    }
+    return {
+      expiringSoon,
+      expired,
+      needsContact: expiringSoon + expired,
+      nonContinuous,
+      twoYears,
+    };
+  }, [allCompanySummaries]);
 
   const filteredSummaries = useMemo(() => {
     const query = removeVietnameseTones(search.trim().toLowerCase());
 
     const filtered = allCompanySummaries.filter((group) => {
-      if (statusFilter === 'active' && group.timelineStatus !== 'active') return false;
+      if (statusFilter === 'needs_contact' && !group.expiryAlert.needsContact) return false;
+      if (statusFilter === 'expiring_soon' && group.expiryAlert.level !== 'expiring_soon') {
+        return false;
+      }
+      if (statusFilter === 'expired' && group.expiryAlert.level !== 'expired') return false;
       if (statusFilter === 'non_continuous' && !group.isNonContinuous) return false;
       if (statusFilter === 'two_years' && !group.isTwoYearsOrMore) return false;
       if (statusFilter === 'unknown_period' && !group.hasUnknownPeriod) return false;
@@ -132,6 +184,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
           group.gapsSummaryLabel,
           group.totalDurationLabel,
           group.longestContinuousDurationLabel,
+          group.expiryAlert.label,
           ...group.jobs.flatMap((j) => [
             j.job.loai_hs,
             j.job.noi_dung,
@@ -158,8 +211,8 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
       } else if (sortField === 'ten_cty') {
         cmp = a.ten_cty.localeCompare(b.ten_cty, 'vi');
       } else if (sortField === 'latestEnd') {
-        const ta = a.latestEnd?.getTime() ?? 0;
-        const tb = b.latestEnd?.getTime() ?? 0;
+        const ta = a.latestEnd?.getTime() ?? Number.MAX_SAFE_INTEGER;
+        const tb = b.latestEnd?.getTime() ?? Number.MAX_SAFE_INTEGER;
         cmp = ta - tb;
       }
       return sortDir === 'asc' ? cmp : -cmp;
@@ -175,21 +228,24 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
       (sum, g) => sum + g.jobs.filter((j) => j.links.length > 0).length,
       0
     );
+    const expiringSoon = filteredSummaries.filter(
+      (g) => g.expiryAlert.level === 'expiring_soon'
+    ).length;
+    const expired = filteredSummaries.filter((g) => g.expiryAlert.level === 'expired').length;
     const twoYearsOrMore = filteredSummaries.filter((g) => g.isTwoYearsOrMore).length;
     const nonContinuousCount = filteredSummaries.filter((g) => g.isNonContinuous).length;
-    const activeNow = filteredSummaries.filter((g) => g.timelineStatus === 'active').length;
     const unknownPeriodCompanies = filteredSummaries.filter((g) => g.hasUnknownPeriod).length;
-    const yearEstimateCompanies = filteredSummaries.filter((g) => g.hasYearEstimate).length;
     const totalFee = filteredSummaries.reduce((sum, g) => sum + g.totalFee, 0);
     return {
       totalCompanies,
       totalJobs,
       jobsWithLinks,
+      expiringSoon,
+      expired,
+      needsContact: expiringSoon + expired,
       twoYearsOrMore,
       nonContinuousCount,
-      activeNow,
       unknownPeriodCompanies,
-      yearEstimateCompanies,
       totalFee,
     };
   }, [filteredSummaries]);
@@ -226,7 +282,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
       setSortDir((prev) => (prev === 'asc' ? 'desc' : 'asc'));
     } else {
       setSortField(field);
-      setSortDir(field === 'totalDays' || field === 'jobCount' || field === 'latestEnd' ? 'desc' : 'asc');
+      setSortDir(field === 'totalDays' || field === 'jobCount' ? 'desc' : 'asc');
     }
   };
 
@@ -249,6 +305,26 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
         setCopiedUrl((prev) => (prev === url ? null : prev));
       }, 2000);
     });
+  };
+
+  const handleCopyReminder = (group: SuspensionCompanySummary, key: string) => {
+    const message = buildCustomerReminderMessage(group);
+    navigator.clipboard?.writeText(message).then(() => {
+      setCopiedReminderKey(key);
+      onNotify(
+        'Đã sao chép tin nhắn nhắc khách hàng',
+        'success',
+        `${group.ten_cty}${group.fone ? ` · SĐT ${group.fone}` : ''}`
+      );
+      window.setTimeout(() => {
+        setCopiedReminderKey((prev) => (prev === key ? null : prev));
+      }, 2200);
+    });
+  };
+
+  const handleCreateRenewal = (group: SuspensionCompanySummary) => {
+    const draft = buildRenewalJobDraft(group);
+    onCreateRenewalJob(draft);
   };
 
   const handleExportAll = () => {
@@ -279,15 +355,73 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
     setStatusFilter('all');
   };
 
-  const renderTimelineStatusText = (group: SuspensionCompanySummary) => {
-    if (group.timelineStatus === 'active') {
+  const statusFilterOptions: Array<{
+    value: SuspensionStatsStatusFilter;
+    label: string;
+    count?: number;
+    tone?: 'danger' | 'warning';
+  }> = [
+    { value: 'all', label: 'Tất cả' },
+    {
+      value: 'needs_contact',
+      label: 'Cần liên hệ',
+      count: globalCounts.needsContact,
+      tone: globalCounts.expired > 0 ? 'danger' : 'warning',
+    },
+    {
+      value: 'expiring_soon',
+      label: `Sắp hết hạn (${warningDays}ng)`,
+      count: globalCounts.expiringSoon,
+      tone: 'warning',
+    },
+    {
+      value: 'expired',
+      label: 'Quá hạn',
+      count: globalCounts.expired,
+      tone: 'danger',
+    },
+    { value: 'non_continuous', label: 'Không liên tục', count: globalCounts.nonContinuous },
+    { value: 'two_years', label: 'Liên tục ≥ 2 năm', count: globalCounts.twoYears },
+    { value: 'unknown_period', label: 'Chưa rõ ngày' },
+    { value: 'missing_link', label: 'Thiếu link' },
+  ];
+
+  const renderExpiryAndTimelineStatus = (group: SuspensionCompanySummary) => {
+    const alert = group.expiryAlert;
+
+    if (alert.level === 'expired') {
       return (
-        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#D97706]">
-          <Clock className="w-3 h-3 shrink-0" />
-          <span>{group.timelineStatusLabel}</span>
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#DC2626]">
+          <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+          <span className="tabular-nums">
+            {alert.label} (hết {alert.endDateLabel}) · Cần liên hệ khách
+          </span>
         </span>
       );
     }
+
+    if (alert.level === 'expiring_soon') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[#D97706]">
+          <BellRing className="w-3.5 h-3.5 shrink-0" />
+          <span className="tabular-nums">
+            {alert.label} ({alert.endDateLabel}) · Cần liên hệ khách
+          </span>
+        </span>
+      );
+    }
+
+    if (group.timelineStatus === 'active') {
+      return (
+        <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#16A34A]">
+          <Clock className="w-3 h-3 shrink-0" />
+          <span>
+            Đang tạm ngưng ({alert.label})
+          </span>
+        </span>
+      );
+    }
+
     if (group.timelineStatus === 'upcoming') {
       return (
         <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#1D4ED8]">
@@ -296,11 +430,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
         </span>
       );
     }
-    if (group.timelineStatus === 'ended') {
-      return (
-        <span className="text-[11.5px] text-[#64748B]">{group.timelineStatusLabel}</span>
-      );
-    }
+
     return (
       <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#D97706]">
         <AlertTriangle className="w-3 h-3 shrink-0" />
@@ -328,18 +458,53 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
           </div>
         </div>
 
-        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
-          <div className="text-xs font-medium text-[#64748B]">Tổng đợt hồ sơ tạm ngưng</div>
-          <div className="flex items-baseline gap-2">
-            <span className="text-2xl font-bold font-mono tabular-nums text-[#1D4ED8]">
-              {kpis.totalJobs}
+        <button
+          type="button"
+          onClick={() => {
+            setStatusFilter(statusFilter === 'needs_contact' ? 'all' : 'needs_contact');
+            setSortField('latestEnd');
+            setSortDir('asc');
+          }}
+          className={`text-left rounded-xl p-4 space-y-1 border transition-colors ${
+            globalCounts.needsContact > 0
+              ? 'bg-[#FFFBEB]/60 border-[#FDE68A] hover:border-[#F59E0B]'
+              : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
+          <div className="text-xs font-medium text-[#64748B] flex items-center justify-between gap-2">
+            <span className={globalCounts.needsContact > 0 ? 'text-[#B45309] font-semibold' : ''}>
+              Cần liên hệ khách hàng
             </span>
-            <span className="text-xs text-[#64748B]">hồ sơ</span>
+            <BellRing
+              className={`w-3.5 h-3.5 shrink-0 ${
+                globalCounts.expired > 0
+                  ? 'text-[#DC2626]'
+                  : globalCounts.expiringSoon > 0
+                  ? 'text-[#D97706]'
+                  : 'text-[#94A3B8]'
+              }`}
+            />
+          </div>
+          <div className="flex items-baseline gap-2">
+            <span
+              className={`text-2xl font-bold font-mono tabular-nums ${
+                globalCounts.expired > 0
+                  ? 'text-[#DC2626]'
+                  : globalCounts.expiringSoon > 0
+                  ? 'text-[#D97706]'
+                  : 'text-[#16A34A]'
+              }`}
+            >
+              {globalCounts.needsContact}
+            </span>
+            <span className="text-xs text-[#64748B]">DN (ngưỡng {warningDays} ngày)</span>
           </div>
           <div className="text-[11.5px] text-[#64748B] tabular-nums">
-            <span className="text-[#16A34A] font-medium">{kpis.jobsWithLinks}</span>/{kpis.totalJobs} hồ sơ đã gắn link tải
+            Sắp hết hạn: <strong className="text-[#D97706] font-semibold">{globalCounts.expiringSoon}</strong>
+            <span className="text-[#CBD5E1] mx-1.5" aria-hidden="true">·</span>
+            Quá hạn: <strong className="text-[#DC2626] font-semibold">{globalCounts.expired}</strong>
           </div>
-        </div>
+        </button>
 
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
           <div className="text-xs font-medium text-[#64748B]">Liên tục từ 2 năm trở lên</div>
@@ -356,24 +521,20 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
           <div className="text-[11.5px] text-[#64748B] tabular-nums">
             Không liên tục: <strong className="text-[#4338CA] font-medium">{kpis.nonContinuousCount}</strong> DN
             <span className="text-[#CBD5E1] mx-1.5" aria-hidden="true">·</span>
-            Đang tạm ngưng: <strong className="text-[#334155] font-medium">{kpis.activeNow}</strong>
+            Chưa rõ ngày: <strong className="text-[#334155] font-medium">{kpis.unknownPeriodCompanies}</strong>
           </div>
         </div>
 
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
-          <div className="text-xs font-medium text-[#64748B]">Cần kiểm tra thời gian</div>
+          <div className="text-xs font-medium text-[#64748B]">Tổng đợt hồ sơ tạm ngưng</div>
           <div className="flex items-baseline gap-2">
-            <span
-              className={`text-2xl font-bold font-mono tabular-nums ${
-                kpis.unknownPeriodCompanies > 0 ? 'text-[#D97706]' : 'text-[#16A34A]'
-              }`}
-            >
-              {kpis.unknownPeriodCompanies}
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#1D4ED8]">
+              {kpis.totalJobs}
             </span>
-            <span className="text-xs text-[#64748B]">DN chưa rõ ngày</span>
+            <span className="text-xs text-[#64748B]">hồ sơ</span>
           </div>
           <div className="text-[11.5px] text-[#64748B] tabular-nums">
-            Ước tính theo năm: <strong className="text-[#334155] font-medium">{kpis.yearEstimateCompanies}</strong> DN
+            <span className="text-[#16A34A] font-medium">{kpis.jobsWithLinks}</span>/{kpis.totalJobs} hồ sơ đã gắn link tải
           </div>
         </div>
       </div>
@@ -395,12 +556,35 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {/* Quick 30 / 60 / 90 day warning threshold selector */}
+              <div className="inline-flex items-center gap-1.5 px-2 py-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+                <span className="text-[11.5px] font-medium text-[#64748B] pl-1 whitespace-nowrap">
+                  Cảnh báo trước:
+                </span>
+                <div className="inline-flex items-center gap-0.5">
+                  {SUSPENSION_WARNING_OPTIONS.map((days) => (
+                    <button
+                      key={days}
+                      type="button"
+                      onClick={() => onChangeWarningDays(days)}
+                      className={`px-2 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 tabular-nums ${
+                        warningDays === days
+                          ? 'bg-white text-[#1D4ED8] font-semibold shadow-xs border border-[#E2E8F0]'
+                          : 'text-[#475569] hover:text-[#0F172A] font-medium'
+                      }`}
+                    >
+                      {days} ngày
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {profileTypeOptions.length > 1 && (
                 <select
                   value={profileTypeFilter}
                   onChange={(e) => setProfileTypeFilter(e.target.value)}
                   aria-label="Lọc theo loại hồ sơ tạm ngưng"
-                  className="px-3 py-2 text-xs font-medium bg-white border border-[#E2E8F0] rounded-lg text-[#334155] focus:outline-none focus:border-[#1D4ED8] max-w-[220px]"
+                  className="px-3 py-2 text-xs font-medium bg-white border border-[#E2E8F0] rounded-lg text-[#334155] focus:outline-none focus:border-[#1D4ED8] max-w-[200px]"
                 >
                   <option value="all">
                     Tất cả loại tạm ngưng ({allSuspensionJobs.length})
@@ -422,12 +606,12 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                   {allExpanded ? (
                     <>
                       <ChevronDown className="w-3.5 h-3.5 shrink-0" />
-                      <span>Thu gọn tất cả</span>
+                      <span>Thu gọn</span>
                     </>
                   ) : (
                     <>
                       <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-                      <span>Mở rộng tất cả</span>
+                      <span>Mở rộng</span>
                     </>
                   )}
                 </button>
@@ -448,20 +632,35 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
           {/* Interactive Status Filter Row */}
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1 p-1 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
-              {STATUS_FILTER_OPTIONS.map((opt) => {
+              {statusFilterOptions.map((opt) => {
                 const active = statusFilter === opt.value;
                 return (
                   <button
                     key={opt.value}
                     type="button"
                     onClick={() => setStatusFilter(opt.value)}
-                    className={`px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md transition-colors whitespace-nowrap shrink-0 ${
                       active
                         ? 'bg-white text-[#1D4ED8] font-semibold shadow-xs border border-[#E2E8F0]'
                         : 'text-[#475569] hover:text-[#0F172A] font-medium'
                     }`}
                   >
-                    {opt.label}
+                    <span>{opt.label}</span>
+                    {typeof opt.count === 'number' && opt.count > 0 && (
+                      <span
+                        className={`font-mono tabular-nums text-[11px] font-semibold ${
+                          active
+                            ? 'text-[#1D4ED8]'
+                            : opt.tone === 'danger'
+                            ? 'text-[#DC2626]'
+                            : opt.tone === 'warning'
+                            ? 'text-[#D97706]'
+                            : 'text-[#64748B]'
+                        }`}
+                      >
+                        {opt.count}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -496,7 +695,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                     {renderSortIcon('mst')}
                   </button>
                 </th>
-                <th className="py-2.5 px-3 min-w-[230px]">
+                <th className="py-2.5 px-3 min-w-[220px]">
                   <button
                     type="button"
                     onClick={() => toggleSort('ten_cty')}
@@ -516,13 +715,13 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                     {renderSortIcon('jobCount')}
                   </button>
                 </th>
-                <th className="py-2.5 px-3 min-w-[230px]">
+                <th className="py-2.5 px-3 min-w-[260px]">
                   <button
                     type="button"
                     onClick={() => toggleSort('latestEnd')}
                     className="inline-flex items-center gap-1 hover:text-[#0F172A] uppercase"
                   >
-                    <span>Các giai đoạn tạm ngưng</span>
+                    <span>Các giai đoạn & Cảnh báo hạn</span>
                     {renderSortIcon('latestEnd')}
                   </button>
                 </th>
@@ -537,7 +736,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                   </button>
                 </th>
                 <th className="py-2.5 pl-3 pr-4 whitespace-nowrap text-right uppercase">
-                  Link hồ sơ & Xuất
+                  Liên hệ · Link · Xuất
                 </th>
               </tr>
             </thead>
@@ -566,7 +765,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                       <div className="w-20 h-4 bg-[#E2E8F0] rounded ml-auto" />
                     </td>
                     <td className="py-3.5 pl-3 pr-4">
-                      <div className="w-24 h-6 bg-[#E2E8F0] rounded ml-auto" />
+                      <div className="w-28 h-6 bg-[#E2E8F0] rounded ml-auto" />
                     </td>
                   </tr>
                 ))
@@ -609,13 +808,19 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                 filteredSummaries.map((group, idx) => {
                   const key = getGroupKey(group, idx);
                   const isExpanded = expandedKeys.has(key);
+                  const rowToneClass = isExpanded
+                    ? 'bg-[#EFF6FF]/45'
+                    : group.expiryAlert.level === 'expired'
+                    ? 'bg-[#FFF1F2]/40 hover:bg-[#FFF1F2]/70'
+                    : group.expiryAlert.level === 'expiring_soon'
+                    ? 'bg-[#FFFBEB]/45 hover:bg-[#FFFBEB]/80'
+                    : 'hover:bg-[#F8FAFC]';
+
                   return (
                     <React.Fragment key={key}>
                       <tr
                         onClick={() => toggleExpand(key)}
-                        className={`cursor-pointer transition-colors ${
-                          isExpanded ? 'bg-[#EFF6FF]/45' : 'hover:bg-[#F8FAFC]'
-                        }`}
+                        className={`cursor-pointer transition-colors ${rowToneClass}`}
                       >
                         <td className="py-3 pl-4 pr-1 align-top">
                           <button
@@ -640,13 +845,16 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                             {group.mst || '—'}
                           </div>
                           {group.profileTypes.length > 0 && (
-                            <div className="text-[11px] text-[#64748B] mt-0.5 truncate max-w-[140px]" title={group.profileTypes.join(', ')}>
+                            <div
+                              className="text-[11px] text-[#64748B] mt-0.5 truncate max-w-[140px]"
+                              title={group.profileTypes.join(', ')}
+                            >
                               {group.profileTypes.join(' · ')}
                             </div>
                           )}
                         </td>
 
-                        <td className="py-3 px-3 align-top max-w-[300px]">
+                        <td className="py-3 px-3 align-top max-w-[290px]">
                           <div className="font-medium text-[#0F172A] leading-snug">
                             {group.ten_cty}
                           </div>
@@ -657,7 +865,9 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                 <span aria-hidden="true">·</span>
                               )}
                               {group.fone && (
-                                <span className="font-mono tabular-nums">{group.fone}</span>
+                                <span className="font-mono tabular-nums text-[#334155] font-medium">
+                                  {group.fone}
+                                </span>
                               )}
                             </div>
                           )}
@@ -699,8 +909,9 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                               {group.periodsSummaryLabel}
                             </div>
                           )}
+
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            {renderTimelineStatusText(group)}
+                            {renderExpiryAndTimelineStatus(group)}
                             {group.isNonContinuous ? (
                               <>
                                 <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
@@ -777,25 +988,54 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                           className="py-3 pl-3 pr-4 align-top text-right whitespace-nowrap"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {group.expiryAlert.needsContact && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyReminder(group, key)}
+                                  title="Sao chép mẫu tin nhắn nhắc khách hàng qua Zalo/SMS"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  {copiedReminderKey === key ? (
+                                    <Check className="w-3 h-3 text-[#16A34A] shrink-0" />
+                                  ) : (
+                                    <MessageSquareText className="w-3 h-3 shrink-0" />
+                                  )}
+                                  <span>{copiedReminderKey === key ? 'Đã chép' : 'Nhắc khách'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCreateRenewal(group)}
+                                  title="Tạo nhanh hồ sơ gia hạn tạm ngưng cho chu kỳ tiếp theo"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <CalendarPlus className="w-3 h-3 shrink-0" />
+                                  <span>Gia hạn</span>
+                                </button>
+                              </>
+                            )}
+
                             {group.allLinks.length === 0 ? (
-                              <span className="text-xs text-[#94A3B8] mr-1">Chưa có link</span>
+                              !group.expiryAlert.needsContact && (
+                                <span className="text-xs text-[#94A3B8] mr-1">Chưa có link</span>
+                              )
                             ) : group.allLinks.length === 1 ? (
                               <a
                                 href={group.allLinks[0].url}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 title={group.allLinks[0].label || group.allLinks[0].url}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-md transition-colors whitespace-nowrap shrink-0"
                               >
                                 <ExternalLink className="w-3 h-3 shrink-0" />
-                                <span>Tải hồ sơ</span>
+                                <span>Tải HS</span>
                               </a>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => toggleExpand(key)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded-md transition-colors whitespace-nowrap shrink-0"
                               >
                                 <Link2 className="w-3 h-3 shrink-0" />
                                 <span className="tabular-nums">{group.allLinks.length} link</span>
@@ -842,14 +1082,38 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                   </strong>
                                 </span>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() => handleExportSingleCompany(group)}
-                                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-md transition-colors whitespace-nowrap shrink-0"
-                              >
-                                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
-                                <span>Xuất Excel DN này</span>
-                              </button>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyReminder(group, key)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  {copiedReminderKey === key ? (
+                                    <Check className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                                  ) : (
+                                    <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                                  )}
+                                  <span>
+                                    {copiedReminderKey === key ? 'Đã chép tin nhắn' : 'Chép tin nhắc khách'}
+                                  </span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCreateRenewal(group)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Tạo hồ sơ gia hạn</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleExportSingleCompany(group)}
+                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                >
+                                  <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />
+                                  <span>Xuất Excel DN này</span>
+                                </button>
+                              </div>
                             </div>
 
                             <div className="overflow-x-auto bg-white border border-[#E2E8F0] rounded-lg">
@@ -913,109 +1177,109 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                             </div>
                                           </td>
 
-                                        <td className="py-2.5 px-3 align-top text-[#0F172A]">
-                                          {item.job.noi_dung?.trim() || (
-                                            <span className="text-[#94A3B8]">—</span>
-                                          )}
-                                        </td>
+                                          <td className="py-2.5 px-3 align-top text-[#0F172A]">
+                                            {item.job.noi_dung?.trim() || (
+                                              <span className="text-[#94A3B8]">—</span>
+                                            )}
+                                          </td>
 
-                                        <td className="py-2.5 px-3 align-top text-[#475569]">
-                                          {item.job.ghi_chu?.trim() || (
-                                            <span className="text-[#94A3B8]">—</span>
-                                          )}
-                                        </td>
+                                          <td className="py-2.5 px-3 align-top text-[#475569]">
+                                            {item.job.ghi_chu?.trim() || (
+                                              <span className="text-[#94A3B8]">—</span>
+                                            )}
+                                          </td>
 
-                                        <td className="py-2.5 px-3 align-top whitespace-nowrap">
-                                          <div
-                                            className={`font-mono tabular-nums font-medium ${
-                                              item.period.precision === 'unknown'
-                                                ? 'text-[#D97706]'
-                                                : 'text-[#0F172A]'
-                                            }`}
-                                          >
-                                            {item.period.periodLabel}
-                                          </div>
-                                          <div className="text-[11px] text-[#64748B] mt-0.5">
-                                            {item.period.precisionLabel}
-                                            {sourceLabel ? ` · ${sourceLabel}` : ''}
-                                          </div>
-                                        </td>
+                                          <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                                            <div
+                                              className={`font-mono tabular-nums font-medium ${
+                                                item.period.precision === 'unknown'
+                                                  ? 'text-[#D97706]'
+                                                  : 'text-[#0F172A]'
+                                              }`}
+                                            >
+                                              {item.period.periodLabel}
+                                            </div>
+                                            <div className="text-[11px] text-[#64748B] mt-0.5">
+                                              {item.period.precisionLabel}
+                                              {sourceLabel ? ` · ${sourceLabel}` : ''}
+                                            </div>
+                                          </td>
 
-                                        <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
-                                          <div className="font-medium text-[#0F172A] tabular-nums">
-                                            {item.period.durationLabel}
-                                          </div>
-                                          {item.period.totalDays > 0 && (
+                                          <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
+                                            <div className="font-medium text-[#0F172A] tabular-nums">
+                                              {item.period.durationLabel}
+                                            </div>
+                                            {item.period.totalDays > 0 && (
+                                              <div className="text-[11px] font-mono tabular-nums text-[#64748B] mt-0.5">
+                                                {item.period.totalDays.toLocaleString('vi-VN')} ngày
+                                              </div>
+                                            )}
+                                          </td>
+
+                                          <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                                            <div className="font-medium text-[#334155]">
+                                              {item.progress}
+                                            </div>
                                             <div className="text-[11px] font-mono tabular-nums text-[#64748B] mt-0.5">
-                                              {item.period.totalDays.toLocaleString('vi-VN')} ngày
+                                              {formatDateDisplay(item.job.ngay_nhan) || '—'}
+                                              {item.job.ngay_kt
+                                                ? ` → ${formatDateDisplay(item.job.ngay_kt)}`
+                                                : ''}
                                             </div>
-                                          )}
-                                        </td>
+                                          </td>
 
-                                        <td className="py-2.5 px-3 align-top whitespace-nowrap">
-                                          <div className="font-medium text-[#334155]">
-                                            {item.progress}
-                                          </div>
-                                          <div className="text-[11px] font-mono tabular-nums text-[#64748B] mt-0.5">
-                                            {formatDateDisplay(item.job.ngay_nhan) || '—'}
-                                            {item.job.ngay_kt
-                                              ? ` → ${formatDateDisplay(item.job.ngay_kt)}`
-                                              : ''}
-                                          </div>
-                                        </td>
-
-                                        <td className="py-2.5 px-3 align-top">
-                                          {item.links.length === 0 ? (
-                                            <span className="text-[#94A3B8]">Chưa gắn link</span>
-                                          ) : (
-                                            <div className="space-y-1">
-                                              {item.links.map((link, lIdx) => (
-                                                <div
-                                                  key={`${link.url}-${lIdx}`}
-                                                  className="flex items-center gap-1.5"
-                                                >
-                                                  <a
-                                                    href={link.url}
-                                                    target="_blank"
-                                                    rel="noopener noreferrer"
-                                                    title={link.url}
-                                                    className="inline-flex items-center gap-1 text-[#1D4ED8] hover:text-[#1E40AF] hover:underline font-medium truncate max-w-[200px]"
+                                          <td className="py-2.5 px-3 align-top">
+                                            {item.links.length === 0 ? (
+                                              <span className="text-[#94A3B8]">Chưa gắn link</span>
+                                            ) : (
+                                              <div className="space-y-1">
+                                                {item.links.map((link, lIdx) => (
+                                                  <div
+                                                    key={`${link.url}-${lIdx}`}
+                                                    className="flex items-center gap-1.5"
                                                   >
-                                                    <ExternalLink className="w-3 h-3 shrink-0" />
-                                                    <span className="truncate">
-                                                      {link.label || `Tải hồ sơ ${item.links.length > 1 ? lIdx + 1 : ''}`.trim()}
-                                                    </span>
-                                                  </a>
-                                                  <button
-                                                    type="button"
-                                                    onClick={() => handleCopyUrl(link.url, link.label)}
-                                                    title="Sao chép đường dẫn"
-                                                    className="p-1 text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded shrink-0"
-                                                  >
-                                                    {copiedUrl === link.url ? (
-                                                      <Check className="w-3 h-3 text-[#16A34A]" />
-                                                    ) : (
-                                                      <Copy className="w-3 h-3" />
-                                                    )}
-                                                  </button>
-                                                </div>
-                                              ))}
-                                            </div>
-                                          )}
-                                        </td>
+                                                    <a
+                                                      href={link.url}
+                                                      target="_blank"
+                                                      rel="noopener noreferrer"
+                                                      title={link.url}
+                                                      className="inline-flex items-center gap-1 text-[#1D4ED8] hover:text-[#1E40AF] hover:underline font-medium truncate max-w-[200px]"
+                                                    >
+                                                      <ExternalLink className="w-3 h-3 shrink-0" />
+                                                      <span className="truncate">
+                                                        {link.label || `Tải hồ sơ ${item.links.length > 1 ? lIdx + 1 : ''}`.trim()}
+                                                      </span>
+                                                    </a>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() => handleCopyUrl(link.url, link.label)}
+                                                      title="Sao chép đường dẫn"
+                                                      className="p-1 text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded shrink-0"
+                                                    >
+                                                      {copiedUrl === link.url ? (
+                                                        <Check className="w-3 h-3 text-[#16A34A]" />
+                                                      ) : (
+                                                        <Copy className="w-3 h-3" />
+                                                      )}
+                                                    </button>
+                                                  </div>
+                                                ))}
+                                              </div>
+                                            )}
+                                          </td>
 
-                                        <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
-                                          <button
-                                            type="button"
-                                            onClick={() => onEditJob(item.originalIndex)}
-                                            title="Chỉnh sửa hồ sơ công việc này để bổ sung ngày hoặc link"
-                                            className="inline-flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium text-[#334155] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded transition-colors whitespace-nowrap"
-                                          >
-                                            <Pencil className="w-3 h-3 shrink-0" />
-                                            <span>Sửa</span>
-                                          </button>
-                                        </td>
-                                      </tr>
+                                          <td className="py-2.5 px-3 align-top text-right whitespace-nowrap">
+                                            <button
+                                              type="button"
+                                              onClick={() => onEditJob(item.originalIndex)}
+                                              title="Chỉnh sửa hồ sơ công việc này để bổ sung ngày hoặc link"
+                                              className="inline-flex items-center gap-1 px-2 py-1 text-[11.5px] font-medium text-[#334155] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded transition-colors whitespace-nowrap"
+                                            >
+                                              <Pencil className="w-3 h-3 shrink-0" />
+                                              <span>Sửa</span>
+                                            </button>
+                                          </td>
+                                        </tr>
                                       </React.Fragment>
                                     );
                                   })}
@@ -1053,7 +1317,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
               </span>
             </div>
             <div className="text-[11.5px] text-[#64748B]">
-              Mốc cảnh báo 2 năm tính theo chuỗi liên tục dài nhất; các đợt nối liền hoặc trùng ngày tự động gộp vào cùng chuỗi.
+              Cảnh báo hết hạn đang đặt ngưỡng {warningDays} ngày; mốc 2 năm tính theo chuỗi liên tục dài nhất.
             </div>
           </div>
         )}
