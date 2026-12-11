@@ -15,8 +15,10 @@ import {
   FolderOpen,
   Link2,
   Pencil,
+  PlayCircle,
   RotateCcw,
   Search,
+  Split,
 } from 'lucide-react';
 import { JobRecord, ToastItem } from '../types';
 import {
@@ -31,7 +33,13 @@ import {
 } from '../utils/suspensionStats';
 import { exportSuspensionReportToExcel } from '../utils/exportUtils';
 
-type StatusFilter = 'all' | 'active' | 'two_years' | 'unknown_period' | 'missing_link';
+type StatusFilter =
+  | 'all'
+  | 'active'
+  | 'non_continuous'
+  | 'two_years'
+  | 'unknown_period'
+  | 'missing_link';
 type SortField = 'totalDays' | 'jobCount' | 'mst' | 'ten_cty' | 'latestEnd';
 type SortDir = 'asc' | 'desc';
 
@@ -46,7 +54,8 @@ interface SuspensionStatsViewProps {
 const STATUS_FILTER_OPTIONS: Array<{ value: StatusFilter; label: string }> = [
   { value: 'all', label: 'Tất cả' },
   { value: 'active', label: 'Đang tạm ngưng' },
-  { value: 'two_years', label: 'Từ 2 năm trở lên' },
+  { value: 'non_continuous', label: 'Không liên tục' },
+  { value: 'two_years', label: 'Liên tục ≥ 2 năm' },
   { value: 'unknown_period', label: 'Chưa rõ ngày' },
   { value: 'missing_link', label: 'Thiếu link hồ sơ' },
 ];
@@ -107,6 +116,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
 
     const filtered = allCompanySummaries.filter((group) => {
       if (statusFilter === 'active' && group.timelineStatus !== 'active') return false;
+      if (statusFilter === 'non_continuous' && !group.isNonContinuous) return false;
       if (statusFilter === 'two_years' && !group.isTwoYearsOrMore) return false;
       if (statusFilter === 'unknown_period' && !group.hasUnknownPeriod) return false;
       if (statusFilter === 'missing_link' && !group.hasMissingLinks) return false;
@@ -117,8 +127,11 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
           group.ten_cty,
           group.ten_khach,
           group.fone,
+          group.continuityLabel,
           group.periodsSummaryLabel,
+          group.gapsSummaryLabel,
           group.totalDurationLabel,
+          group.longestContinuousDurationLabel,
           ...group.jobs.flatMap((j) => [
             j.job.loai_hs,
             j.job.noi_dung,
@@ -163,6 +176,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
       0
     );
     const twoYearsOrMore = filteredSummaries.filter((g) => g.isTwoYearsOrMore).length;
+    const nonContinuousCount = filteredSummaries.filter((g) => g.isNonContinuous).length;
     const activeNow = filteredSummaries.filter((g) => g.timelineStatus === 'active').length;
     const unknownPeriodCompanies = filteredSummaries.filter((g) => g.hasUnknownPeriod).length;
     const yearEstimateCompanies = filteredSummaries.filter((g) => g.hasYearEstimate).length;
@@ -172,6 +186,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
       totalJobs,
       jobsWithLinks,
       twoYearsOrMore,
+      nonContinuousCount,
       activeNow,
       unknownPeriodCompanies,
       yearEstimateCompanies,
@@ -327,7 +342,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
         </div>
 
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
-          <div className="text-xs font-medium text-[#64748B]">Tạm ngưng từ 2 năm trở lên</div>
+          <div className="text-xs font-medium text-[#64748B]">Liên tục từ 2 năm trở lên</div>
           <div className="flex items-baseline gap-2">
             <span
               className={`text-2xl font-bold font-mono tabular-nums ${
@@ -339,7 +354,9 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
             <span className="text-xs text-[#64748B]">doanh nghiệp</span>
           </div>
           <div className="text-[11.5px] text-[#64748B] tabular-nums">
-            Hiện đang tạm ngưng: <strong className="text-[#334155] font-medium">{kpis.activeNow}</strong> DN
+            Không liên tục: <strong className="text-[#4338CA] font-medium">{kpis.nonContinuousCount}</strong> DN
+            <span className="text-[#CBD5E1] mx-1.5" aria-hidden="true">·</span>
+            Đang tạm ngưng: <strong className="text-[#334155] font-medium">{kpis.activeNow}</strong>
           </div>
         </div>
 
@@ -654,11 +671,52 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                         </td>
 
                         <td className="py-3 px-3 align-top">
-                          <div className="font-mono tabular-nums text-[12.5px] text-[#0F172A] leading-snug">
-                            {group.periodsSummaryLabel}
-                          </div>
+                          {group.isNonContinuous ? (
+                            <div className="space-y-0.5">
+                              {group.chains.map((chain) => (
+                                <div
+                                  key={chain.chainIndex}
+                                  className="flex flex-wrap items-baseline gap-x-1.5 text-[12.5px] leading-snug"
+                                >
+                                  <span className="text-[11px] font-semibold text-[#64748B] whitespace-nowrap">
+                                    Chuỗi {chain.chainIndex}:
+                                  </span>
+                                  <span className="font-mono tabular-nums text-[#0F172A]">
+                                    {chain.periodLabel}
+                                  </span>
+                                  <span
+                                    className={`text-[11.5px] font-medium tabular-nums ${
+                                      chain.isTwoYearsOrMore ? 'text-[#DC2626]' : 'text-[#475569]'
+                                    }`}
+                                  >
+                                    ({chain.durationLabel})
+                                  </span>
+                                </div>
+                              ))}
+                            </div>
+                          ) : (
+                            <div className="font-mono tabular-nums text-[12.5px] text-[#0F172A] leading-snug">
+                              {group.periodsSummaryLabel}
+                            </div>
+                          )}
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                             {renderTimelineStatusText(group)}
+                            {group.isNonContinuous ? (
+                              <>
+                                <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-1 text-[11.5px] font-medium text-[#4338CA]">
+                                  <Split className="w-3 h-3 shrink-0" />
+                                  <span>
+                                    Không liên tục ({group.chains.length} chuỗi · gián đoạn {group.gaps.length} lần)
+                                  </span>
+                                </span>
+                              </>
+                            ) : group.chains.length === 1 ? (
+                              <>
+                                <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                                <span className="text-[11px] text-[#64748B]">Liên tục</span>
+                              </>
+                            ) : null}
                             {group.hasYearEstimate && (
                               <>
                                 <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
@@ -693,12 +751,24 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                           {group.totalDays > 0 && (
                             <div className="text-[11.5px] font-mono tabular-nums text-[#64748B] mt-0.5">
                               {group.totalDays.toLocaleString('vi-VN')} ngày
+                              {group.isNonContinuous ? ' (lũy kế)' : ''}
+                            </div>
+                          )}
+                          {group.isNonContinuous && group.longestContinuousDays > 0 && (
+                            <div
+                              className={`text-[11px] tabular-nums mt-0.5 ${
+                                group.isTwoYearsOrMore
+                                  ? 'text-[#DC2626] font-medium'
+                                  : 'text-[#334155]'
+                              }`}
+                            >
+                              Liên tục dài nhất: <strong>{group.longestContinuousDurationLabel}</strong>
                             </div>
                           )}
                           {group.isTwoYearsOrMore && (
                             <div className="inline-flex items-center justify-end gap-1 text-[11px] font-medium text-[#DC2626] mt-0.5">
                               <AlertTriangle className="w-3 h-3 shrink-0" />
-                              <span>Đạt/vượt 2 năm</span>
+                              <span>Liên tục ≥ 2 năm</span>
                             </div>
                           )}
                         </td>
@@ -749,10 +819,21 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                         <tr className="bg-[#F8FAFC]/80">
                           <td colSpan={7} className="px-4 py-3 sm:px-6 border-t border-[#E2E8F0]">
                             <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
-                              <div className="text-xs text-[#334155]">
+                              <div className="text-xs text-[#334155] flex flex-wrap items-center gap-y-1">
                                 <span className="font-semibold text-[#0F172A]">
                                   Chi tiết {group.jobCount} đợt tạm ngưng
                                 </span>
+                                <span className="text-[#CBD5E1] mx-2" aria-hidden="true">·</span>
+                                {group.isNonContinuous ? (
+                                  <span className="inline-flex items-center gap-1 font-medium text-[#4338CA]">
+                                    <Split className="w-3.5 h-3.5 shrink-0" />
+                                    <span>
+                                      Không liên tục ({group.chains.length} chuỗi · liên tục dài nhất {group.longestContinuousDurationLabel})
+                                    </span>
+                                  </span>
+                                ) : (
+                                  <span className="text-[#475569]">{group.continuityLabel}</span>
+                                )}
                                 <span className="text-[#CBD5E1] mx-2" aria-hidden="true">·</span>
                                 <span className="tabular-nums">
                                   Tổng phí:{' '}
@@ -775,7 +856,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                               <table className="w-full text-left border-collapse text-xs">
                                 <thead>
                                   <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-[#64748B]">
-                                    <th className="py-2 px-3 whitespace-nowrap">Đợt / Loại HS</th>
+                                    <th className="py-2 px-3 whitespace-nowrap">Đợt / Chuỗi</th>
                                     <th className="py-2 px-3 min-w-[200px]">Nội dung công việc</th>
                                     <th className="py-2 px-3 min-w-[160px]">Ghi chú</th>
                                     <th className="py-2 px-3 whitespace-nowrap">Thời gian trích xuất</th>
@@ -789,15 +870,48 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                   {group.jobs.map((item, jIdx) => {
                                     const sourceLabel = getSourceShortLabel(item.period.source);
                                     return (
-                                      <tr key={item.job.docId || item.originalIndex} className="hover:bg-[#F8FAFC]/70">
-                                        <td className="py-2.5 px-3 align-top whitespace-nowrap">
-                                          <div className="font-mono tabular-nums font-semibold text-[#0F172A]">
-                                            Đợt {jIdx + 1}
-                                          </div>
-                                          <div className="text-[11px] text-[#64748B] mt-0.5">
-                                            {item.job.loai_hs || 'Tạm ngưng'}
-                                          </div>
-                                        </td>
+                                      <React.Fragment key={item.job.docId || item.originalIndex}>
+                                        {item.gapBefore && (
+                                          <tr className="bg-[#F0FDF4] border-y border-[#BBF7D0]">
+                                            <td colSpan={8} className="py-2 px-3">
+                                              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[#15803D]">
+                                                <PlayCircle className="w-3.5 h-3.5 shrink-0" />
+                                                <span className="font-semibold">
+                                                  Hoạt động trở lại (gián đoạn):
+                                                </span>
+                                                <span className="font-mono tabular-nums font-medium">
+                                                  {item.gapBefore.periodLabel}
+                                                </span>
+                                                <span className="text-[#86EFAC]" aria-hidden="true">·</span>
+                                                <span className="font-semibold tabular-nums">
+                                                  {item.gapBefore.durationLabel}
+                                                </span>
+                                                <span className="font-mono tabular-nums text-[#166534]">
+                                                  ({item.gapBefore.days.toLocaleString('vi-VN')} ngày)
+                                                </span>
+                                              </div>
+                                            </td>
+                                          </tr>
+                                        )}
+                                        <tr className="hover:bg-[#F8FAFC]/70">
+                                          <td className="py-2.5 px-3 align-top whitespace-nowrap">
+                                            <div className="flex items-center gap-1.5">
+                                              <span className="font-mono tabular-nums font-semibold text-[#0F172A]">
+                                                Đợt {jIdx + 1}
+                                              </span>
+                                              {group.isNonContinuous && item.chainIndex && (
+                                                <>
+                                                  <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
+                                                  <span className="text-[11px] font-semibold text-[#4338CA]">
+                                                    Chuỗi {item.chainIndex}
+                                                  </span>
+                                                </>
+                                              )}
+                                            </div>
+                                            <div className="text-[11px] text-[#64748B] mt-0.5">
+                                              {item.job.loai_hs || 'Tạm ngưng'}
+                                            </div>
+                                          </td>
 
                                         <td className="py-2.5 px-3 align-top text-[#0F172A]">
                                           {item.job.noi_dung?.trim() || (
@@ -902,6 +1016,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                           </button>
                                         </td>
                                       </tr>
+                                      </React.Fragment>
                                     );
                                   })}
                                 </tbody>
@@ -938,7 +1053,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
               </span>
             </div>
             <div className="text-[11.5px] text-[#64748B]">
-              Các khoảng ngày trùng nhau trong cùng 1 MST được tự động gộp khi tính tổng thời gian.
+              Mốc cảnh báo 2 năm tính theo chuỗi liên tục dài nhất; các đợt nối liền hoặc trùng ngày tự động gộp vào cùng chuỗi.
             </div>
           </div>
         )}

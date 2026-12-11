@@ -23,6 +23,32 @@ export interface DateInterval {
   days: number;
 }
 
+export interface SuspensionChain {
+  chainIndex: number;
+  start: Date;
+  end: Date;
+  days: number;
+  years: number;
+  months: number;
+  remainingDays: number;
+  periodLabel: string;
+  durationLabel: string;
+  isTwoYearsOrMore: boolean;
+  isCurrentActive: boolean;
+}
+
+export interface SuspensionActivityGap {
+  start: Date;
+  end: Date;
+  days: number;
+  years: number;
+  months: number;
+  remainingDays: number;
+  periodLabel: string;
+  durationLabel: string;
+  summaryLabel: string;
+}
+
 export interface ParsedSuspensionPeriod {
   precision: SuspensionPeriodPrecision;
   source: 'noi_dung' | 'ghi_chu' | 'both' | 'none';
@@ -48,6 +74,9 @@ export interface SuspensionJobItem {
   fee: number;
   links: JobLinkItem[];
   period: ParsedSuspensionPeriod;
+  chainIndex?: number;
+  gapBefore?: SuspensionActivityGap | null;
+  relationToPrevLabel?: string;
 }
 
 export interface SuspensionCompanySummary {
@@ -58,6 +87,15 @@ export interface SuspensionCompanySummary {
   jobs: SuspensionJobItem[];
   jobCount: number;
   mergedIntervals: DateInterval[];
+  chains: SuspensionChain[];
+  gaps: SuspensionActivityGap[];
+  isNonContinuous: boolean;
+  continuityLabel: string;
+  gapsSummaryLabel: string;
+  longestContinuousDays: number;
+  longestContinuousYears: number;
+  longestContinuousDurationLabel: string;
+  longestContinuousChain: SuspensionChain | null;
   totalDays: number;
   totalYears: number;
   totalMonths: number;
@@ -697,6 +735,131 @@ export function buildSuspensionCompanySummaries(
     }
 
     const mergedIntervals = mergeDateIntervals(allIntervals);
+    const now = new Date();
+    const todayStamp = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+
+    // Build continuous chains from merged intervals
+    const chains: SuspensionChain[] = mergedIntervals.map((iv, idx) => {
+      const cal = decomposeIntervalCalendar(iv.start, iv.end);
+      const durationLabel = formatVietnameseDuration(cal.years, cal.months, cal.days, iv.days);
+      const isTwoYears = cal.years >= 2 || iv.days >= 730;
+      const isCurrentActive =
+        todayStamp >= toUtcDayStamp(iv.start) && todayStamp <= toUtcDayStamp(iv.end);
+      return {
+        chainIndex: idx + 1,
+        start: iv.start,
+        end: iv.end,
+        days: iv.days,
+        years: cal.years,
+        months: cal.months,
+        remainingDays: cal.days,
+        periodLabel: `${formatShortDate(iv.start)} – ${formatShortDate(iv.end)}`,
+        durationLabel,
+        isTwoYearsOrMore: isTwoYears,
+        isCurrentActive,
+      };
+    });
+
+    // Build active-operation gaps between consecutive chains
+    const gaps: SuspensionActivityGap[] = [];
+    for (let i = 1; i < chains.length; i++) {
+      const prevEnd = chains[i - 1].end;
+      const nextStart = chains[i].start;
+      const gapStart = new Date(prevEnd.getFullYear(), prevEnd.getMonth(), prevEnd.getDate() + 1);
+      const gapEnd = new Date(nextStart.getFullYear(), nextStart.getMonth(), nextStart.getDate() - 1);
+      if (toUtcDayStamp(gapStart) <= toUtcDayStamp(gapEnd)) {
+        const gapDays = diffInclusiveDays(gapStart, gapEnd);
+        const cal = decomposeIntervalCalendar(gapStart, gapEnd);
+        const durationLabel = formatVietnameseDuration(cal.years, cal.months, cal.days, gapDays);
+        const periodLabel = `${formatShortDate(gapStart)} – ${formatShortDate(gapEnd)}`;
+        gaps.push({
+          start: gapStart,
+          end: gapEnd,
+          days: gapDays,
+          years: cal.years,
+          months: cal.months,
+          remainingDays: cal.days,
+          periodLabel,
+          durationLabel,
+          summaryLabel: `${periodLabel} (${durationLabel})`,
+        });
+      }
+    }
+
+    // Annotate each job with its chain index and exact gap before it
+    let runningMaxEnd: Date | null = null;
+    let hasDatedBefore = false;
+    const annotatedJobs: SuspensionJobItem[] = sortedItems.map((item) => {
+      const itemStart = item.period.earliestStart;
+      const itemEnd = item.period.latestEnd;
+
+      if (!itemStart || !itemEnd) {
+        return {
+          ...item,
+          chainIndex: undefined,
+          gapBefore: null,
+          relationToPrevLabel: 'Chưa rõ mốc ngày',
+        };
+      }
+
+      const startStamp = toUtcDayStamp(itemStart);
+      const endStamp = toUtcDayStamp(itemEnd);
+
+      // Find which continuous chain contains this job's start date
+      const matchedChain = chains.find(
+        (c) => startStamp >= toUtcDayStamp(c.start) && startStamp <= toUtcDayStamp(c.end)
+      );
+
+      let gapBefore: SuspensionActivityGap | null = null;
+      let relationToPrevLabel = 'Đợt đầu tiên';
+
+      if (hasDatedBefore && runningMaxEnd) {
+        const prevEndStamp = toUtcDayStamp(runningMaxEnd);
+        if (startStamp > prevEndStamp + MS_PER_DAY) {
+          const gapStart = new Date(
+            runningMaxEnd.getFullYear(),
+            runningMaxEnd.getMonth(),
+            runningMaxEnd.getDate() + 1
+          );
+          const gapEnd = new Date(
+            itemStart.getFullYear(),
+            itemStart.getMonth(),
+            itemStart.getDate() - 1
+          );
+          const gapDays = diffInclusiveDays(gapStart, gapEnd);
+          const cal = decomposeIntervalCalendar(gapStart, gapEnd);
+          const durationLabel = formatVietnameseDuration(cal.years, cal.months, cal.days, gapDays);
+          const periodLabel = `${formatShortDate(gapStart)} – ${formatShortDate(gapEnd)}`;
+          gapBefore = {
+            start: gapStart,
+            end: gapEnd,
+            days: gapDays,
+            years: cal.years,
+            months: cal.months,
+            remainingDays: cal.days,
+            periodLabel,
+            durationLabel,
+            summaryLabel: `${periodLabel} (${durationLabel})`,
+          };
+          relationToPrevLabel = `Gián đoạn ${durationLabel} (${periodLabel})`;
+        } else {
+          relationToPrevLabel = 'Liên tiếp';
+        }
+      }
+
+      hasDatedBefore = true;
+      if (!runningMaxEnd || endStamp > toUtcDayStamp(runningMaxEnd)) {
+        runningMaxEnd = itemEnd;
+      }
+
+      return {
+        ...item,
+        chainIndex: matchedChain?.chainIndex,
+        gapBefore,
+        relationToPrevLabel,
+      };
+    });
+
     const totals = sumCalendarComponents(
       mergedIntervals,
       extraYears,
@@ -710,15 +873,56 @@ export function buildSuspensionCompanySummaries(
       totals.totalDays
     );
 
+    const isNonContinuous = chains.length > 1;
+    const continuityLabel =
+      chains.length > 1
+        ? `Không liên tục (${chains.length} chuỗi)`
+        : chains.length === 1
+        ? 'Liên tục'
+        : 'Chưa rõ mốc ngày';
+
+    // Longest continuous chain (or fallback to longest single duration-only job)
+    let longestContinuousChain: SuspensionChain | null = null;
+    for (const c of chains) {
+      if (!longestContinuousChain || c.days > longestContinuousChain.days) {
+        longestContinuousChain = c;
+      }
+    }
+
+    let longestContinuousDays = longestContinuousChain?.days ?? 0;
+    let longestContinuousYears = longestContinuousChain?.years ?? 0;
+    let longestContinuousDurationLabel = longestContinuousChain?.durationLabel ?? 'Chưa rõ';
+
+    if (!longestContinuousChain) {
+      let bestDurationItem: SuspensionJobItem | null = null;
+      for (const item of annotatedJobs) {
+        if (
+          item.period.totalDays > 0 &&
+          (!bestDurationItem || item.period.totalDays > bestDurationItem.period.totalDays)
+        ) {
+          bestDurationItem = item;
+        }
+      }
+      if (bestDurationItem) {
+        longestContinuousDays = bestDurationItem.period.totalDays;
+        longestContinuousYears = bestDurationItem.period.years;
+        longestContinuousDurationLabel = bestDurationItem.period.durationLabel;
+      }
+    }
+
     const periodsSummaryLabel =
-      mergedIntervals.length > 0
-        ? mergedIntervals
-            .map((iv) => `${formatShortDate(iv.start)} – ${formatShortDate(iv.end)}`)
+      chains.length > 1
+        ? chains
+            .map((c) => `Chuỗi ${c.chainIndex}: ${c.periodLabel} (${c.durationLabel})`)
             .join('; ')
+        : chains.length === 1
+        ? chains[0].periodLabel
         : sortedItems
             .map((i) => i.period.periodLabel)
             .filter((lbl) => lbl && lbl !== 'Chưa rõ thời gian')
             .join('; ') || 'Chưa rõ thời gian';
+
+    const gapsSummaryLabel = gaps.map((g) => g.summaryLabel).join('; ');
 
     const earliestStart = mergedIntervals.length > 0 ? mergedIntervals[0].start : null;
     const latestEnd =
@@ -727,17 +931,27 @@ export function buildSuspensionCompanySummaries(
         : null;
 
     const timeline = getTimelineStatus(mergedIntervals);
+    // Warning strictly evaluates longest continuous suspension chain >= 2 years
     const isTwoYearsOrMore =
-      totals.years >= 2 || totals.totalDays >= 730;
+      longestContinuousYears >= 2 || longestContinuousDays >= 730;
 
     summaries.push({
       mst: mstKey.startsWith('KHONG-MST-') ? '' : mstKey,
       ten_cty: tenCty || '(Chưa rõ tên công ty)',
       ten_khach: tenKhach,
       fone,
-      jobs: sortedItems,
-      jobCount: sortedItems.length,
+      jobs: annotatedJobs,
+      jobCount: annotatedJobs.length,
       mergedIntervals,
+      chains,
+      gaps,
+      isNonContinuous,
+      continuityLabel,
+      gapsSummaryLabel,
+      longestContinuousDays,
+      longestContinuousYears,
+      longestContinuousDurationLabel,
+      longestContinuousChain,
       totalDays: totals.totalDays,
       totalYears: totals.years,
       totalMonths: totals.months,
@@ -751,7 +965,7 @@ export function buildSuspensionCompanySummaries(
       totalFee,
       allLinks,
       latestLink,
-      hasMissingLinks: sortedItems.some((item) => item.links.length === 0),
+      hasMissingLinks: annotatedJobs.some((item) => item.links.length === 0),
       hasUnknownPeriod,
       hasYearEstimate,
       isTwoYearsOrMore,

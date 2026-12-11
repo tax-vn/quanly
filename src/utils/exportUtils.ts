@@ -300,7 +300,8 @@ export function exportSuspensionReportToExcel(
   // --- SHEET 1: TỔNG HỢP THEO MÃ SỐ THUẾ ---
   const summaryRows: Array<Record<string, string | number>> = summaries.map((group, idx) => {
     const warnings: string[] = [];
-    if (group.isTwoYearsOrMore) warnings.push('Đạt/vượt mốc 2 năm');
+    if (group.isTwoYearsOrMore) warnings.push('Liên tục đạt/vượt mốc 2 năm');
+    if (group.isNonContinuous) warnings.push(`Không liên tục (${group.chains.length} chuỗi)`);
     if (group.hasUnknownPeriod) warnings.push('Có đợt chưa rõ thời gian');
     if (group.hasYearEstimate) warnings.push('Có đợt ước tính theo năm');
     if (group.hasMissingLinks) warnings.push('Có hồ sơ chưa gắn link');
@@ -322,9 +323,13 @@ export function exportSuspensionReportToExcel(
       'Khách Hàng': group.ten_khach || '',
       'Số Điện Thoại': group.fone || '',
       'Số Đợt Tạm Ngưng': group.jobCount,
+      'Tính Liên Tục': group.continuityLabel,
       'Các Giai Đoạn Tạm Ngưng': group.periodsSummaryLabel,
-      'Tổng Thời Gian Đã Tạm Ngưng': group.totalDurationLabel,
-      'Tổng Số Ngày': group.totalDays,
+      'Các Khoảng Hoạt Động Xen Giữa': group.gapsSummaryLabel || '—',
+      'Tổng Thời Gian Lũy Kế': group.totalDurationLabel,
+      'Tổng Số Ngày Lũy Kế': group.totalDays,
+      'Chuỗi Liên Tục Dài Nhất': group.longestContinuousDurationLabel,
+      'Số Ngày Liên Tục Dài Nhất': group.longestContinuousDays,
       'Tình Trạng Hiện Tại': group.timelineStatusLabel,
       'Tổng Phí (VNĐ)': group.totalFee,
       'Link Hồ Sơ Mới Nhất': latestLinkDisplay,
@@ -340,9 +345,13 @@ export function exportSuspensionReportToExcel(
     'Khách Hàng': '',
     'Số Điện Thoại': '',
     'Số Đợt Tạm Ngưng': totalPeriods,
+    'Tính Liên Tục': '',
     'Các Giai Đoạn Tạm Ngưng': '',
-    'Tổng Thời Gian Đã Tạm Ngưng': '',
-    'Tổng Số Ngày': totalDaysSum,
+    'Các Khoảng Hoạt Động Xen Giữa': '',
+    'Tổng Thời Gian Lũy Kế': '',
+    'Tổng Số Ngày Lũy Kế': totalDaysSum,
+    'Chuỗi Liên Tục Dài Nhất': '',
+    'Số Ngày Liên Tục Dài Nhất': '',
     'Tình Trạng Hiện Tại': '',
     'Tổng Phí (VNĐ)': totalFee,
     'Link Hồ Sơ Mới Nhất': '',
@@ -358,20 +367,25 @@ export function exportSuspensionReportToExcel(
     { wch: 20 },
     { wch: 14 },
     { wch: 16 },
-    { wch: 34 },
     { wch: 24 },
-    { wch: 14 },
+    { wch: 42 },
+    { wch: 32 },
+    { wch: 22 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 20 },
     { wch: 22 },
     { wch: 16 },
     { wch: 42 },
     { wch: 46 },
-    { wch: 32 },
+    { wch: 36 },
   ];
 
-  // Attach clickable hyperlinks to column 11 ('Link Hồ Sơ Mới Nhất')
+  // Attach clickable hyperlinks to column 15 ('Link Hồ Sơ Mới Nhất')
+  const SUMMARY_LINK_COL = 15;
   summaries.forEach((group, idx) => {
     if (!group.latestLink?.url) return;
-    const cellAddr = XLSX.utils.encode_cell({ r: idx + 1, c: 11 });
+    const cellAddr = XLSX.utils.encode_cell({ r: idx + 1, c: SUMMARY_LINK_COL });
     const cell = summarySheet[cellAddr];
     if (cell) {
       cell.l = {
@@ -398,6 +412,8 @@ export function exportSuspensionReportToExcel(
         'Tên Công Ty': item.job.ten_cty || group.ten_cty,
         'Khách Hàng': item.job.ten_khach || group.ten_khach || '',
         'Loại Hồ Sơ': item.job.loai_hs || '',
+        'Thuộc Chuỗi': item.chainIndex ? `Chuỗi ${item.chainIndex}` : 'Chưa rõ',
+        'Liên Tiếp / Gián Đoạn So Với Đợt Trước': item.relationToPrevLabel || '—',
         'Tiến Độ': item.progress,
         'Ngày Nhận': formatDateDisplay(item.job.ngay_nhan),
         'Ngày Trả KQ': formatDateDisplay(item.job.ngay_kt),
@@ -434,6 +450,8 @@ export function exportSuspensionReportToExcel(
     { wch: 36 },
     { wch: 20 },
     { wch: 20 },
+    { wch: 13 },
+    { wch: 34 },
     { wch: 15 },
     { wch: 13 },
     { wch: 13 },
@@ -447,8 +465,8 @@ export function exportSuspensionReportToExcel(
     ...linkCols,
   ];
 
-  // Attach clickable hyperlinks to every file link column (starting at column index 15)
-  const LINK_START_COL = 15;
+  // Attach clickable hyperlinks to every file link column (starting at column index 17)
+  const LINK_START_COL = 17;
   detailItems.forEach(({ item }, rowIdx) => {
     item.links.forEach((link, linkIdx) => {
       const cellAddr = XLSX.utils.encode_cell({
