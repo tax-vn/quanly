@@ -98,9 +98,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       const progress = getEffectiveProgress(job);
       const debt = getJobDebtInfo(job);
 
-      if (progress === 'Hoàn thành' || progress === 'Đã trả KQ') {
+      if (progress === 'Hoàn thành') {
         completedJobs++;
-      } else if (progress === 'Ghi công nợ') {
+      } else if (debt.isDebt) {
         totalOutstandingDebt += debt.remainingDebt;
         totalDebtCollected += debt.paidAmount;
         debtJobs.push({ index, job, debt });
@@ -457,7 +457,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 )}
               </div>
               <p className="text-xs text-[#64748B] mt-0.5">
-                Danh sách các hồ sơ đang ở tiến độ &ldquo;Ghi công nợ&rdquo; cho đến khi thu đủ tiền
+                Danh sách các hồ sơ &ldquo;Đã trả KQ&rdquo; hoặc &ldquo;Ghi công nợ&rdquo; chưa thu đủ phí (chuyển sang &ldquo;Hoàn thành&rdquo; khi đã thu tiền)
               </p>
             </div>
           </div>
@@ -482,7 +482,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 Hiện không có công nợ tồn đọng nào
               </p>
               <p className="text-xs text-[#64748B] mt-0.5">
-                Khi bạn chuyển tiến độ một hồ sơ sang &ldquo;Ghi công nợ&rdquo;, món nợ sẽ tự động hiển thị tại đây để theo dõi và thu tiền.
+                Khi hồ sơ ở tiến độ &ldquo;Đã trả KQ&rdquo; hoặc &ldquo;Ghi công nợ&rdquo;, khoản phí chưa thu sẽ tự động hiển thị tại đây cho đến khi hoàn thành thu tiền.
               </p>
             </div>
           </div>
@@ -502,13 +502,26 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] text-[13px]">
-                {stats.debtJobs.map(({ index, job, debt }) => (
+                {stats.debtJobs.map(({ index, job, debt }) => {
+                  const jobProgress = getEffectiveProgress(job);
+                  return (
                   <tr
                     key={`${job.docId || job.mst}-${index}`}
                     className="hover:bg-[#FFF1F2]/40 transition-colors"
                   >
-                    <td className="py-3 px-4 font-mono tabular-nums font-medium text-[#1D4ED8] whitespace-nowrap">
-                      {job.mst}
+                    <td className="py-3 px-4 whitespace-nowrap">
+                      <div className="font-mono tabular-nums font-medium text-[#1D4ED8]">
+                        {job.mst}
+                      </div>
+                      <span
+                        className={`mt-1 inline-block text-[10px] font-semibold px-1.5 py-0.5 rounded border ${
+                          jobProgress === 'Đã trả KQ'
+                            ? 'text-[#B45309] bg-[#FFFBEB] border-[#FDE68A]'
+                            : 'text-[#BE123C] bg-[#FFF1F2] border-[#FECDD3]'
+                        }`}
+                      >
+                        {jobProgress}
+                      </span>
                     </td>
                     <td className="py-3 px-4 max-w-[260px]">
                       <div
@@ -584,7 +597,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
               <tfoot className="bg-[#FFF1F2]/60 border-t border-[#FECDD3]">
                 <tr className="text-xs font-semibold text-[#0F172A]">

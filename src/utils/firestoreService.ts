@@ -25,7 +25,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
-import { formatFee, getEffectiveProgress, parseFee } from './formatters';
+import { formatFee, getEffectiveProgress, isDebtProgress, parseFee } from './formatters';
 import {
   estimateBytes,
   formatBytes,
@@ -281,7 +281,7 @@ export async function recordJobPaymentDoc(
   }
 
   let summary = '';
-  if (input.nextProgress !== 'Ghi công nợ') {
+  if (!isDebtProgress(input.nextProgress)) {
     summary =
       input.addedAmount > 0
         ? `Thu đủ công nợ +${formatFee(input.addedAmount)} đ (tổng thu ${formatFee(cleanPaid)} đ) → ${input.nextProgress}`

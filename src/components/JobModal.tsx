@@ -23,6 +23,7 @@ import {
   formatFeeInput,
   getEffectiveProgress,
   getJobLinks,
+  isDebtProgress,
   isSafeHttpUrl,
   parseFee,
   removeVietnameseTones,
@@ -578,17 +579,24 @@ export const JobModal: React.FC<JobModalProps> = ({
                 />
               </div>
 
-              {(tienDo === 'Ghi công nợ' || parseFee(daThuStr) > 0 || ghiChuNo.trim()) && (
+              {(isDebtProgress(tienDo) || parseFee(daThuStr) > 0 || ghiChuNo.trim()) && (
                 <div className="md:col-span-12 p-4 bg-[#FFF1F2]/70 border border-[#FECDD3] rounded-lg space-y-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#BE123C]">
-                      <Banknote className="w-4 h-4 shrink-0" />
-                      <span>Thông tin theo dõi công nợ & thu tiền</span>
+                    <div>
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#BE123C]">
+                        <Banknote className="w-4 h-4 shrink-0" />
+                        <span>Thông tin theo dõi công nợ & thu tiền</span>
+                      </div>
+                      <p className="text-[11px] text-[#64748B] mt-0.5">
+                        Tiến độ &ldquo;Đã trả KQ&rdquo; và &ldquo;Ghi công nợ&rdquo; vẫn tính phí chưa thu vào công nợ cho đến khi chuyển sang &ldquo;Hoàn thành&rdquo;.
+                      </p>
                     </div>
                     <div className="text-xs font-medium text-[#475569]">
                       Còn nợ:{' '}
                       <strong className="font-mono tabular-nums text-[#DC2626]">
-                        {formatFee(Math.max(0, parseFee(phiStr) - parseFee(daThuStr)))} VNĐ
+                        {tienDo === 'Hoàn thành'
+                          ? '0 VNĐ (Đã thu đủ)'
+                          : `${formatFee(Math.max(0, parseFee(phiStr) - parseFee(daThuStr)))} VNĐ`}
                       </strong>
                     </div>
                   </div>

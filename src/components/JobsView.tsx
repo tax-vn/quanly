@@ -169,7 +169,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
         debt: getJobDebtInfo(row),
         links: getJobLinks(row).filter((item) => isSafeHttpUrl(item.url)),
       }))
-      .filter(({ row, progress, deadline, links }) => {
+      .filter(({ row, progress, deadline, debt, links }) => {
         if (staffFilter !== 'all' && (row.nhan_vien?.trim() || '') !== staffFilter) {
           return false;
         }
@@ -179,7 +179,9 @@ export const JobsView: React.FC<JobsViewProps> = ({
         ) {
           return false;
         }
-        if (progressFilter !== 'all' && progress !== progressFilter) {
+        if (progressFilter === '__debt__') {
+          if (!debt.isDebt) return false;
+        } else if (progressFilter !== 'all' && progress !== progressFilter) {
           return false;
         }
         if (deadlineFilter === 'urgent') {
@@ -305,8 +307,9 @@ export const JobsView: React.FC<JobsViewProps> = ({
   const getProgressTextClass = (progress: JobProgress) => {
     switch (progress) {
       case 'Hoàn thành':
-      case 'Đã trả KQ':
         return 'text-[#16A34A] border-[#BBF7D0] bg-[#F0FDF4]';
+      case 'Đã trả KQ':
+        return 'text-[#B45309] border-[#FDE68A] bg-[#FFFBEB]';
       case 'Ghi công nợ':
         return 'text-[#BE123C] border-[#FECDD3] bg-[#FFF1F2]';
       case 'Đang xử lý':
@@ -357,11 +360,11 @@ export const JobsView: React.FC<JobsViewProps> = ({
               type="button"
               onClick={() =>
                 setProgressFilter((cur) =>
-                  cur === 'Ghi công nợ' ? 'all' : 'Ghi công nợ'
+                  cur === '__debt__' ? 'all' : '__debt__'
                 )
               }
               className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg border transition-colors whitespace-nowrap ${
-                progressFilter === 'Ghi công nợ'
+                progressFilter === '__debt__'
                   ? 'bg-[#BE123C] text-white border-[#BE123C]'
                   : 'bg-[#FFF1F2] text-[#BE123C] border-[#FECDD3] hover:bg-[#FFE4E6]'
               }`}
@@ -520,6 +523,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8]"
             >
               <option value="all">Tất cả tiến độ</option>
+              <option value="__debt__">Tất cả công nợ (Đã trả KQ &amp; Ghi công nợ)</option>
               {JOB_PROGRESS_OPTIONS.map((opt) => (
                 <option key={opt} value={opt}>
                   {opt}
@@ -729,8 +733,10 @@ export const JobsView: React.FC<JobsViewProps> = ({
                   <tr
                   key={`${row.mst}-${originalIndex}`}
                   className={`transition-colors align-middle ${
-                    debt.isDebt
+                    progress === 'Ghi công nợ'
                       ? 'bg-[#FFF1F2]/35 hover:bg-[#FFF1F2]/70'
+                      : progress === 'Đã trả KQ'
+                      ? 'bg-[#FFFBEB]/45 hover:bg-[#FFFBEB]/85'
                       : 'hover:bg-[#F8FAFC]'
                   }`}
                 >

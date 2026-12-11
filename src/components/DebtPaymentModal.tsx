@@ -5,8 +5,10 @@ import {
   formatDateDisplay,
   formatFee,
   formatFeeInput,
+  getEffectiveProgress,
   getJobDebtInfo,
   getTodayIsoDate,
+  isDebtProgress,
   parseFee,
 } from '../utils/formatters';
 
@@ -33,9 +35,6 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
   const [paymentAmountStr, setPaymentAmountStr] = useState('');
   const [paymentDate, setPaymentDate] = useState(getTodayIsoDate());
   const [debtNote, setDebtNote] = useState('');
-  const [settledProgress, setSettledProgress] = useState<'Đã trả KQ' | 'Hoàn thành'>(
-    'Đã trả KQ'
-  );
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
@@ -45,7 +44,6 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
     setPaymentAmountStr('');
     setPaymentDate(getTodayIsoDate());
     setDebtNote(job.ghi_chu_no || '');
-    setSettledProgress('Đã trả KQ');
     setErrorMsg('');
     setIsSaving(false);
   }, [isOpen, job]);
@@ -61,6 +59,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
 
   if (!isOpen || !job) return null;
 
+  const currentProgress = getEffectiveProgress(job);
   const debt = getJobDebtInfo(job);
   const addedPartial = Math.max(0, parseFee(paymentAmountStr));
   const previewPaid =
@@ -87,6 +86,9 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
     const addedAmount = willSettle
       ? Math.max(0, debt.totalFee - debt.paidAmount)
       : addedPartial;
+    const partialProgress: JobProgress = isDebtProgress(currentProgress)
+      ? currentProgress
+      : 'Ghi công nợ';
 
     setIsSaving(true);
     try {
@@ -94,7 +96,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
         da_thu: nextPaid,
         ngay_thu: paymentDate || getTodayIsoDate(),
         ghi_chu_no: debtNote.trim(),
-        nextProgress: willSettle ? settledProgress : 'Ghi công nợ',
+        nextProgress: willSettle ? 'Hoàn thành' : partialProgress,
         addedAmount,
       });
       onClose();
@@ -149,11 +151,22 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
               <span className="font-mono tabular-nums text-xs font-semibold text-[#1D4ED8]">
                 MST: {job.mst}
               </span>
-              {job.loai_hs && (
-                <span className="text-[11px] font-medium text-[#475569] bg-white border border-[#E2E8F0] px-2 py-0.5 rounded">
-                  {job.loai_hs}
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span
+                  className={`text-[11px] font-semibold px-2 py-0.5 rounded border ${
+                    currentProgress === 'Đã trả KQ'
+                      ? 'text-[#B45309] bg-[#FFFBEB] border-[#FDE68A]'
+                      : 'text-[#BE123C] bg-[#FFF1F2] border-[#FECDD3]'
+                  }`}
+                >
+                  {currentProgress}
                 </span>
-              )}
+                {job.loai_hs && (
+                  <span className="text-[11px] font-medium text-[#475569] bg-white border border-[#E2E8F0] px-2 py-0.5 rounded">
+                    {job.loai_hs}
+                  </span>
+                )}
+              </div>
             </div>
             <div className="text-sm font-semibold text-[#0F172A]">{job.ten_cty}</div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[#64748B]">
@@ -304,38 +317,14 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
 
           {/* Settled target status (when full or partial completes debt) */}
           {(mode === 'full' || partialCompletesDebt) && (
-            <div className="p-3.5 bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg space-y-2.5">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#15803D]">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <div className="p-3.5 bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg">
+              <div className="flex items-start gap-2 text-xs font-semibold text-[#15803D]">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
-                  Món nợ sẽ được tất toán đủ {formatFee(debt.totalFee)} đ và tự động chuyển
-                  khỏi danh sách công nợ tồn đọng.
+                  Món nợ sẽ được tất toán đủ {formatFee(debt.totalFee)} đ, chuyển tiến độ
+                  sang <strong>Hoàn thành (đã thu tiền)</strong> và tự động rời khỏi danh
+                  sách công nợ tồn đọng.
                 </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-3 pt-1">
-                <span className="text-xs font-medium text-[#334155]">
-                  Chuyển tiến độ sang:
-                </span>
-                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F172A] cursor-pointer">
-                  <input
-                    type="radio"
-                    name="settledProgress"
-                    checked={settledProgress === 'Đã trả KQ'}
-                    onChange={() => setSettledProgress('Đã trả KQ')}
-                    className="accent-[#16A34A]"
-                  />
-                  Đã trả KQ
-                </label>
-                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-[#0F172A] cursor-pointer">
-                  <input
-                    type="radio"
-                    name="settledProgress"
-                    checked={settledProgress === 'Hoàn thành'}
-                    onChange={() => setSettledProgress('Hoàn thành')}
-                    className="accent-[#16A34A]"
-                  />
-                  Hoàn thành
-                </label>
               </div>
             </div>
           )}

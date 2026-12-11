@@ -92,11 +92,21 @@ export function getEffectiveProgress(job: JobRecord): JobProgress {
   return 'Đang xử lý';
 }
 
+export function isDebtProgress(progress: JobProgress): boolean {
+  return progress === 'Ghi công nợ' || progress === 'Đã trả KQ';
+}
+
 export function getJobDebtInfo(job: JobRecord): JobDebtInfo {
-  const isDebt = getEffectiveProgress(job) === 'Ghi công nợ';
+  const progress = getEffectiveProgress(job);
+  const isDebt = isDebtProgress(progress);
   const totalFee = Math.max(0, parseFee(job.phi));
   const rawPaid = Math.max(0, parseFee(job.da_thu));
-  const paidAmount = totalFee > 0 ? Math.min(totalFee, rawPaid) : rawPaid;
+  const paidAmount =
+    progress === 'Hoàn thành'
+      ? totalFee
+      : totalFee > 0
+      ? Math.min(totalFee, rawPaid)
+      : rawPaid;
   const remainingDebt = isDebt ? Math.max(0, totalFee - paidAmount) : 0;
   const paidPct =
     totalFee > 0 ? Math.min(100, Math.round((paidAmount / totalFee) * 100)) : 0;

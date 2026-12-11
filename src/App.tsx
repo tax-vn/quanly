@@ -67,7 +67,7 @@ import {
   updateSuspensionDoc,
   upsertVirtualMailboxDoc,
 } from './utils/firestoreService';
-import { formatFee, getDeadlineInfo } from './utils/formatters';
+import { formatFee, getDeadlineInfo, isDebtProgress } from './utils/formatters';
 import { formatBytes } from './utils/smtpDevApi';
 import { computeFirebaseStorageStats } from './utils/storageStats';
 import { Sidebar } from './components/Sidebar';
@@ -753,15 +753,27 @@ export default function App() {
     if (!target?.docId) return;
     try {
       await updateJobProgressDoc(user, target, nextProgress);
-      pushToast(
-        nextProgress === 'Ghi công nợ'
-          ? 'Đã chuyển sang Ghi công nợ'
-          : 'Đã cập nhật tiến độ',
-        nextProgress === 'Ghi công nợ' ? 'warning' : 'success',
-        nextProgress === 'Ghi công nợ'
-          ? `${target.ten_cty} · Đã hiển thị trên mục Công nợ tồn đọng ở Tổng quan.`
-          : `${target.ten_cty} → ${nextProgress}`
-      );
+      if (nextProgress === 'Đã trả KQ') {
+        pushToast(
+          'Đã chuyển sang Đã trả KQ (chưa thu phí)',
+          'warning',
+          `${target.ten_cty} · Phí dịch vụ được tính vào Công nợ tồn đọng cho đến khi Hoàn thành.`
+        );
+      } else if (nextProgress === 'Ghi công nợ') {
+        pushToast(
+          'Đã chuyển sang Ghi công nợ',
+          'warning',
+          `${target.ten_cty} · Đã hiển thị trên mục Công nợ tồn đọng ở Tổng quan.`
+        );
+      } else if (nextProgress === 'Hoàn thành') {
+        pushToast(
+          'Đã hoàn thành & xác nhận thu tiền',
+          'success',
+          `${target.ten_cty} → Hoàn thành`
+        );
+      } else {
+        pushToast('Đã cập nhật tiến độ', 'success', `${target.ten_cty} → ${nextProgress}`);
+      }
     } catch {
       pushToast('Không thể cập nhật tiến độ', 'error');
     }
@@ -778,7 +790,7 @@ export default function App() {
     const target = jobs[debtPaymentJobIndex];
     if (!target?.docId) return;
     await recordJobPaymentDoc(user, target, payload);
-    if (payload.nextProgress !== 'Ghi công nợ') {
+    if (!isDebtProgress(payload.nextProgress)) {
       pushToast(
         'Đã thu đủ & tất toán công nợ',
         'success',
@@ -1405,7 +1417,7 @@ export default function App() {
               }}
               onNavigateDebtJobs={() => {
                 setPendingJobDeadlineFilter('all');
-                setPendingJobProgressFilter('Ghi công nợ');
+                setPendingJobProgressFilter('__debt__');
                 setActiveView('jobs');
               }}
               onEditJob={(idx) => {
