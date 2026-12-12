@@ -48,8 +48,11 @@ import {
   accountingDebtDocId,
   clientMstToDocId,
   createWebAccountId,
+  DebtImportMode,
   mergeWebAccountsList,
   normalizeMst,
+  ParsedDebtCompanySummary,
+  ParsedDebtItemDraft,
   ParsedExcelClientDraft,
   taxFilingDocId,
 } from './accountingHelpers';
@@ -1690,6 +1693,326 @@ export async function deleteAccountingDebtDoc(
     ten_cty: debt.ten_cty,
     summary: `Xóa khoản công nợ kế toán ${debt.periodLabel}`,
   });
+}
+
+export interface ImportAccountingDebtsResult {
+  createdClients: number;
+  createdDebts: number;
+  updatedDebts: number;
+  settledDebts: number;
+  totalRemaining: number;
+}
+
+export async function importAccountingDebtsFromExcel(
+  user: User,
+  params: {
+    selectedCompanies: ParsedDebtCompanySummary[];
+    allExcelCompanies: ParsedDebtCompanySummary[];
+    importMode: DebtImportMode;
+    consolidatedLabel?: string;
+    autoCreateMissingClients: boolean;
+    settlePaidImportedDebts: boolean;
+    existingClients: AccountingClient[];
+    existingDebts: AccountingDebt[];
+    filename: string;
+  }
+): Promise<ImportAccountingDebtsResult> {
+  const actor = getActorInfo(user);
+  const CHUNK_SIZE = 350;
+
+  const clientByNormMst = new Map<string, AccountingClient>();
+  params.existingClients.forEach((c) => {
+    const nm = normalizeMst(c.mst);
+    if (nm && c.docId) clientByNormMst.set(nm, c);
+  });
+
+  const existingDebtByDocId = new Map<string, AccountingDebt>();
+  params.existingDebts.forEach((d) => {
+    if (d.docId) existingDebtByDocId.set(d.docId, d);
+  });
+
+  // Step 1: Identify & batch-create missing accountingClients FIRST so Firestore
+  // exists(/accountingClients/$(clientId)) rule passes atomically on Step 2.
+  const clientsToCreate: Array<{ docId: string; company: ParsedDebtCompanySummary }> = [];
+  const resolvedClientIdByMst = new Map<string, string>();
+  const resolvedMetaByMst = new Map<
+    string,
+    { mst: string; ten_cty: string; ten_khach: string; sdt: string; nhan_vien: string }
+  >();
+
+  for (const company of params.selectedCompanies) {
+    const existing = clientByNormMst.get(company.normalizedMst);
+    if (existing?.docId) {
+      resolvedClientIdByMst.set(company.normalizedMst, existing.docId);
+      resolvedMetaByMst.set(company.normalizedMst, {
+        mst: existing.mst || company.mst,
+        ten_cty: existing.ten_cty || company.ten_cty,
+        ten_khach: existing.ten_khach || company.ten_khach,
+        sdt: existing.sdt || company.sdt,
+        nhan_vien: existing.nhan_vien || company.nhan_vien,
+      });
+    } else if (params.autoCreateMissingClients && company.netBalance > 0) {
+      const newClientId = clientMstToDocId(company.mst);
+      clientsToCreate.push({ docId: newClientId, company });
+      resolvedClientIdByMst.set(company.normalizedMst, newClientId);
+      resolvedMetaByMst.set(company.normalizedMst, {
+        mst: company.mst,
+        ten_cty: company.ten_cty,
+        ten_khach: company.ten_khach,
+        sdt: company.sdt,
+        nhan_vien: company.nhan_vien,
+      });
+    }
+  }
+
+  let createdClients = 0;
+  if (clientsToCreate.length > 0) {
+    try {
+      for (let i = 0; i < clientsToCreate.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        clientsToCreate.slice(i, i + CHUNK_SIZE).forEach(({ docId, company }) => {
+          const core = sanitizeAccountingClientCore({
+            mst: company.mst,
+            ten_cty: company.ten_cty,
+            ten_khach: company.ten_khach,
+            sdt: company.sdt,
+            email: '',
+            dia_chi: '',
+            nhan_vien: company.nhan_vien,
+            trang_thai: 'Đang phục vụ',
+            ngay_bat_dau: '',
+            ky_ke_khai: 'Quý',
+            chu_ky_phi: 'Quý',
+            phi_dich_vu: 0,
+            custom_tax_types: [],
+            ghi_chu: `Tự động tạo từ file công nợ Excel (${params.filename})`,
+            token_nha_cung_cap: '',
+            token_serial: '',
+            token_pin: '',
+            token_ngay_cap: '',
+            token_ngay_het_han: '',
+            token_noi_giu: 'Văn phòng giữ',
+            token_ghi_chu: '',
+            web_accounts: [],
+          });
+          batch.set(doc(db, 'accountingClients', docId), {
+            ...core,
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          createdClients += 1;
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'accountingClients');
+    }
+  }
+
+  // Step 2: Build debt upserts (create or update)
+  type DebtWriteOp =
+    | { type: 'create'; docId: string; payload: Record<string, unknown> }
+    | { type: 'update'; docId: string; payload: Record<string, unknown> };
+
+  const debtOps: DebtWriteOp[] = [];
+  const activeUpsertedDocIds = new Set<string>();
+  let createdDebts = 0;
+  let updatedDebts = 0;
+  let settledDebts = 0;
+  let totalRemaining = 0;
+
+  const customLabel = clampStr(params.consolidatedLabel || '', 80);
+
+  for (const company of params.selectedCompanies) {
+    const clientId = resolvedClientIdByMst.get(company.normalizedMst);
+    const meta = resolvedMetaByMst.get(company.normalizedMst);
+    if (!clientId || !meta) continue;
+
+    let itemsToImport: ParsedDebtItemDraft[] = [];
+    if (params.importMode === 'consolidated') {
+      if (company.consolidatedItem) {
+        itemsToImport = [
+          {
+            ...company.consolidatedItem,
+            periodLabel: customLabel || company.consolidatedItem.periodLabel,
+          },
+        ];
+      }
+    } else if (params.importMode === 'summary_rows') {
+      itemsToImport = company.summaryItems.filter((it) => it.con_no > 0);
+    } else {
+      itemsToImport = company.fifoUnpaidItems;
+    }
+
+    for (const item of itemsToImport) {
+      const cleanPeriodKey = clampStr(item.periodKey, 32) || 'CONG_NO_HIEN_CO';
+      const docId = accountingDebtDocId(clientId, cleanPeriodKey);
+      const phiDinhKy = clampFee(item.phi_dinh_ky);
+      const phiPhatSinh = clampFee(item.phi_phat_sinh);
+      const tongPhi = clampFee(phiDinhKy + phiPhatSinh);
+      const daThu = Math.min(tongPhi, clampFee(item.da_thu));
+      const trangThai = computeDebtStatus(tongPhi, daThu);
+      const remaining = Math.max(0, tongPhi - daThu);
+
+      totalRemaining += remaining;
+      activeUpsertedDocIds.add(docId);
+
+      const existingDebt = existingDebtByDocId.get(docId);
+      if (existingDebt) {
+        debtOps.push({
+          type: 'update',
+          docId,
+          payload: {
+            mst: clampStr(meta.mst, 40) || 'CHUA_CO_MST',
+            ten_cty: clampStr(meta.ten_cty, 300) || 'Chưa đặt tên',
+            ten_khach: clampStr(meta.ten_khach, 160),
+            sdt: clampStr(meta.sdt, 50),
+            nhan_vien: clampStr(meta.nhan_vien, 120),
+            periodLabel: clampStr(item.periodLabel, 80) || 'Công nợ hiện có',
+            han_thu: clampStr(item.han_thu, 32),
+            phi_dinh_ky: phiDinhKy,
+            phi_phat_sinh: phiPhatSinh,
+            tong_phi: tongPhi,
+            da_thu: daThu,
+            ngay_thu: clampStr(item.ngay_thu, 32),
+            trang_thai: trangThai,
+            ghi_chu: clampStr(item.ghi_chu, 500),
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            updatedAt: serverTimestamp(),
+          },
+        });
+        updatedDebts += 1;
+      } else {
+        debtOps.push({
+          type: 'create',
+          docId,
+          payload: {
+            clientId,
+            mst: clampStr(meta.mst, 40) || 'CHUA_CO_MST',
+            ten_cty: clampStr(meta.ten_cty, 300) || 'Chưa đặt tên',
+            ten_khach: clampStr(meta.ten_khach, 160),
+            sdt: clampStr(meta.sdt, 50),
+            nhan_vien: clampStr(meta.nhan_vien, 120),
+            periodType: item.periodType === 'month' ? 'month' : 'quarter',
+            periodKey: cleanPeriodKey,
+            periodLabel: clampStr(item.periodLabel, 80) || 'Công nợ hiện có',
+            han_thu: clampStr(item.han_thu, 32),
+            phi_dinh_ky: phiDinhKy,
+            phi_phat_sinh: phiPhatSinh,
+            tong_phi: tongPhi,
+            da_thu: daThu,
+            ngay_thu: clampStr(item.ngay_thu, 32),
+            trang_thai: trangThai,
+            ghi_chu: clampStr(item.ghi_chu, 500),
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+        createdDebts += 1;
+      }
+    }
+  }
+
+  // Step 3: Optionally settle previously imported Excel debts (XL_* / CONG_NO_HIEN_CO)
+  // for MSTs present in this Excel file that are now fully paid in Excel.
+  if (params.settlePaidImportedDebts) {
+    const excelByMst = new Map<string, ParsedDebtCompanySummary>();
+    params.allExcelCompanies.forEach((c) => {
+      excelByMst.set(c.normalizedMst, c);
+    });
+
+    const todayIso = new Date().toISOString().slice(0, 10);
+    for (const oldDebt of params.existingDebts) {
+      if (!oldDebt.docId) continue;
+      if (activeUpsertedDocIds.has(oldDebt.docId)) continue;
+      const isExcelImported =
+        oldDebt.periodKey.startsWith('XL_') || oldDebt.periodKey === 'CONG_NO_HIEN_CO';
+      if (!isExcelImported) continue;
+      if (oldDebt.da_thu >= oldDebt.tong_phi || oldDebt.trang_thai === 'Đã thu đủ') continue;
+
+      const nm = normalizeMst(oldDebt.mst);
+      const excelCompany = excelByMst.get(nm);
+      if (!excelCompany) continue;
+
+      // Settle if company is now paid off (<= 0), OR in FIFO mode this specific XL_* item
+      // was covered by newer payments in Excel.
+      const shouldSettle =
+        excelCompany.netBalance <= 0 ||
+        (params.importMode === 'fifo_detail' && oldDebt.periodKey.startsWith('XL_'));
+      if (!shouldSettle) continue;
+
+      debtOps.push({
+        type: 'update',
+        docId: oldDebt.docId,
+        payload: {
+          da_thu: clampFee(oldDebt.tong_phi),
+          ngay_thu: clampStr(excelCompany.latestPaymentDate || todayIso, 32),
+          trang_thai: 'Đã thu đủ' as AccountingDebtStatus,
+          ghi_chu: clampStr(
+            `${oldDebt.ghi_chu ? `${oldDebt.ghi_chu} · ` : ''}Tất toán đồng bộ từ Excel (${params.filename})`,
+            500
+          ),
+          updatedByUid: actor.uid,
+          updatedByEmail: actor.email,
+          updatedByName: actor.name,
+          updatedAt: serverTimestamp(),
+        },
+      });
+      settledDebts += 1;
+    }
+  }
+
+  if (debtOps.length > 0) {
+    try {
+      for (let i = 0; i < debtOps.length; i += CHUNK_SIZE) {
+        const batch = writeBatch(db);
+        debtOps.slice(i, i + CHUNK_SIZE).forEach((op) => {
+          const ref = doc(db, 'accountingDebts', op.docId);
+          if (op.type === 'create') {
+            batch.set(ref, op.payload);
+          } else {
+            batch.update(ref, op.payload);
+          }
+        });
+        await batch.commit();
+      }
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'accountingDebts');
+    }
+  }
+
+  const modeLabel =
+    params.importMode === 'consolidated'
+      ? 'gộp 1 khoản số dư/MST'
+      : params.importMode === 'summary_rows'
+      ? 'bảng tổng hợp'
+      : 'đối trừ FIFO chi tiết';
+
+  await writeAuditLog(user, {
+    action: 'import',
+    module: 'accounting',
+    mst: '',
+    ten_cty: params.filename,
+    summary: `Cập nhật công nợ hiện có từ Excel (${modeLabel}): thêm ${createdDebts} khoản, cập nhật ${updatedDebts} khoản${settledDebts > 0 ? `, tất toán ${settledDebts} khoản` : ''}${createdClients > 0 ? `, tạo mới ${createdClients} KH` : ''} — tổng còn nợ ${formatFee(totalRemaining)} đ`,
+  });
+
+  return {
+    createdClients,
+    createdDebts,
+    updatedDebts,
+    settledDebts,
+    totalRemaining,
+  };
 }
 
 export { collection };

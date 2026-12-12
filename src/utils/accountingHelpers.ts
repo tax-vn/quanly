@@ -1487,3 +1487,864 @@ export function exportAccountingDebtsExcel(
   const safeLabel = removeVietnameseTones(filterLabel).replace(/[^a-zA-Z0-9]+/g, '_');
   XLSX.writeFile(wb, `Cong_No_Ke_Toan_${safeLabel}_${getTodayIsoDate()}.xlsx`);
 }
+
+// =========================================================================
+// EXCEL EXISTING DEBT LEDGER / SUMMARY IMPORTER
+// =========================================================================
+export type DebtExcelFormat = 'ledger' | 'summary';
+export type DebtImportMode = 'fifo_detail' | 'consolidated' | 'summary_rows';
+
+export interface ParsedDebtLedgerRow {
+  rowIndex: number;
+  stt: string;
+  dateIso: string;
+  description: string;
+  amount: number; // positive = charge/phát sinh, negative = payment/giảm trừ
+  note: string;
+}
+
+export interface ParsedDebtItemDraft {
+  periodType: 'month' | 'quarter';
+  periodKey: string;
+  periodLabel: string;
+  han_thu: string;
+  phi_dinh_ky: number;
+  phi_phat_sinh: number;
+  tong_phi: number;
+  da_thu: number;
+  con_no: number;
+  ngay_thu: string;
+  ghi_chu: string;
+}
+
+export interface ParsedDebtCompanySummary {
+  mst: string;
+  normalizedMst: string;
+  ten_cty: string;
+  ten_khach: string;
+  sdt: string;
+  nhan_vien: string;
+  existingClient: AccountingClient | null;
+  rowCount: number;
+  chargeCount: number;
+  paymentCount: number;
+  totalCharges: number;
+  totalCredits: number;
+  netBalance: number; // positive = still owes, 0 = settled, negative = overpaid/credit
+  latestChargeDate: string;
+  latestPaymentDate: string;
+  fifoUnpaidItems: ParsedDebtItemDraft[];
+  consolidatedItem: ParsedDebtItemDraft | null;
+  summaryItems: ParsedDebtItemDraft[];
+  rawRows: ParsedDebtLedgerRow[];
+}
+
+export interface DebtExcelParseResult {
+  filename: string;
+  detectedFormat: DebtExcelFormat;
+  sheetName: string;
+  totalDataRows: number;
+  skippedRows: number;
+  companies: ParsedDebtCompanySummary[];
+  unpaidCompaniesCount: number;
+  settledCompaniesCount: number;
+  overpaidCompaniesCount: number;
+  missingClientsCount: number;
+  totalRemainingDebt: number;
+  warnings: string[];
+}
+
+/**
+ * Parses Vietnamese / Excel accounting numbers including negative parentheses `(10,000,000)`,
+ * minus signs `-5,600,000` / `−5.600.000`, dashes `-`, and plain numbers.
+ */
+export function parseSignedVietnameseAmount(raw: unknown): number {
+  if (raw === null || raw === undefined) return 0;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? Math.round(raw) : 0;
+  }
+  let s = String(raw).trim();
+  if (!s || s === '-' || s === '—' || s === '–' || s === '0') return 0;
+
+  // Accounting negative format: (10,000,000)
+  let negative = false;
+  if (s.startsWith('(') && s.endsWith(')')) {
+    negative = true;
+    s = s.slice(1, -1).trim();
+  }
+  if (s.startsWith('-') || s.startsWith('−') || s.startsWith('–')) {
+    negative = true;
+    s = s.slice(1).trim();
+  }
+
+  // Strip currency text & whitespace
+  s = s.replace(/vn[dđ]|đ|\s+/gi, '');
+  if (!s) return 0;
+
+  // Strip trailing decimal zeros like .00 or ,00 when preceded by thousands separators
+  if (/^\d{1,3}(,\d{3})+(\.\d{1,2})?$/.test(s)) {
+    const val = Number(s.replace(/,/g, ''));
+    return Number.isFinite(val) ? (negative ? -Math.round(val) : Math.round(val)) : 0;
+  }
+  if (/^\d{1,3}(\.\d{3})+(,\d{1,2})?$/.test(s)) {
+    const val = Number(s.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(val) ? (negative ? -Math.round(val) : Math.round(val)) : 0;
+  }
+
+  // Fallback: remove all non-digits except single decimal point at end
+  const digitsOnly = s.replace(/[^\d]/g, '');
+  if (!digitsOnly) return 0;
+  const num = Number(digitsOnly);
+  if (!Number.isFinite(num)) return 0;
+  return negative ? -Math.round(num) : Math.round(num);
+}
+
+function compactHeaderKey(raw: string): string {
+  return normalizeHeaderKey(raw).replace(/\s+/g, '');
+}
+
+function matchColumnIdx(
+  headers: string[],
+  exactPatterns: string[],
+  containsPatterns: string[] = []
+): number {
+  const normList = headers.map((h) => normalizeHeaderKey(h));
+  const compactList = headers.map((h) => compactHeaderKey(h));
+
+  for (const p of exactPatterns) {
+    const np = normalizeHeaderKey(p);
+    const cp = compactHeaderKey(p);
+    const idx = normList.findIndex((h, i) => h === np || compactList[i] === cp);
+    if (idx >= 0) return idx;
+  }
+  for (const p of containsPatterns) {
+    const np = normalizeHeaderKey(p);
+    const cp = compactHeaderKey(p);
+    const idx = normList.findIndex(
+      (h, i) => (np && h.includes(np)) || (cp && compactList[i].includes(cp))
+    );
+    if (idx >= 0) return idx;
+  }
+  return -1;
+}
+
+function extractPeriodInfoFromDescription(
+  desc: string,
+  dateIso: string
+): { periodType: 'month' | 'quarter'; periodLabel: string; isRecurringFee: boolean } {
+  const cleanDesc = desc.trim();
+  const norm = normalizeHeaderKey(cleanDesc);
+
+  const isRecurringFee =
+    norm.includes('phi soan') ||
+    norm.includes('phi ke toan') ||
+    norm.includes('phi dich vu') ||
+    norm.includes('bao cao quy') ||
+    norm.includes('bao cao thang') ||
+    norm.includes('dich vu ke toan');
+
+  // Check "Quý 3/2025", "Q3/2025", "Quý 3 năm 2025"
+  const qMatch = cleanDesc.match(/(?:qu[yý]|q)\s*([1-4])\s*[/\-.,\s]+(?:n[ăa]m\s*)?(\d{4})/i);
+  if (qMatch) {
+    const q = Number(qMatch[1]);
+    const y = Number(qMatch[2]);
+    return {
+      periodType: 'quarter',
+      periodLabel: `Quý ${q}/${y}`,
+      isRecurringFee: true,
+    };
+  }
+
+  // Check "Tháng 09/2025", "T9/2025", "T09-2025"
+  const mMatch = cleanDesc.match(/(?:th[áa]ng|t)\s*(0?[1-9]|1[0-2])\s*[/\-.,\s]+(?:n[ăa]m\s*)?(\d{4})/i);
+  if (mMatch) {
+    const m = Number(mMatch[1]);
+    const y = Number(mMatch[2]);
+    return {
+      periodType: 'month',
+      periodLabel: `Tháng ${String(m).padStart(2, '0')}/${y}`,
+      isRecurringFee: true,
+    };
+  }
+
+  // Fallback: use concise description itself (<= 80 chars)
+  if (cleanDesc) {
+    return {
+      periodType: 'quarter',
+      periodLabel: cleanDesc.slice(0, 80),
+      isRecurringFee,
+    };
+  }
+
+  if (dateIso) {
+    return {
+      periodType: 'quarter',
+      periodLabel: `Công nợ ngày ${formatDateDisplay(dateIso)}`.slice(0, 80),
+      isRecurringFee: false,
+    };
+  }
+
+  return {
+    periodType: 'quarter',
+    periodLabel: 'Công nợ hiện có (Excel)',
+    isRecurringFee: false,
+  };
+}
+
+function makeExcelDebtPeriodKey(stt: string, dateIso: string, seq: number): string {
+  const cleanStt = String(stt || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '');
+  if (cleanStt) {
+    return `XL_${cleanStt}`.slice(0, 32);
+  }
+  const compactDate = (dateIso || '').replace(/[^0-9]/g, '').slice(0, 8) || 'NA';
+  return `XL_${compactDate}_${seq}`.slice(0, 32);
+}
+
+function cleanPhoneText(raw: string): string {
+  const s = raw.trim();
+  if (!s || s === '-' || s === '—') return '';
+  return s;
+}
+
+function restoreMstLeadingZero(
+  mstText: string,
+  existingByNorm: Map<string, AccountingClient>
+): { mst: string; normalized: string; client: AccountingClient | null } {
+  const trimmed = mstText.trim();
+  const norm = normalizeMst(trimmed);
+  if (!norm) return { mst: '', normalized: '', client: null };
+
+  const direct = existingByNorm.get(norm);
+  if (direct) return { mst: direct.mst, normalized: norm, client: direct };
+
+  // If Excel stripped a leading 0 from a 10-digit MST (so it became 9 digits)
+  if (/^\d{9}$/.test(norm)) {
+    const padded = `0${norm}`;
+    const paddedMatch = existingByNorm.get(padded);
+    if (paddedMatch) {
+      return { mst: paddedMatch.mst, normalized: padded, client: paddedMatch };
+    }
+    return { mst: padded, normalized: padded, client: null };
+  }
+
+  return { mst: trimmed, normalized: norm, client: null };
+}
+
+export async function parseAccountingDebtExcelFile(
+  file: File,
+  existingClients: AccountingClient[]
+): Promise<DebtExcelParseResult> {
+  const buffer = await file.arrayBuffer();
+  const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
+
+  const existingByNorm = new Map<string, AccountingClient>();
+  for (const c of existingClients) {
+    const nm = normalizeMst(c.mst);
+    if (nm) existingByNorm.set(nm, c);
+  }
+
+  const warnings: string[] = [];
+
+  // Find best sheet & header row containing MST / mã số
+  let bestSheetName = '';
+  let bestHeaderRowIdx = -1;
+  let bestRawRows: unknown[][] = [];
+  let bestFormattedRows: string[][] = [];
+  let bestScore = -1;
+
+  for (const sheetName of wb.SheetNames) {
+    const ws = wb.Sheets[sheetName];
+    if (!ws) continue;
+    const rawMatrix = XLSX.utils.sheet_to_json<unknown[]>(ws, {
+      header: 1,
+      raw: true,
+      defval: '',
+    });
+    const fmtMatrix = XLSX.utils.sheet_to_json<string[]>(ws, {
+      header: 1,
+      raw: false,
+      defval: '',
+    });
+    if (rawMatrix.length < 2) continue;
+
+    const maxScan = Math.min(15, rawMatrix.length);
+    for (let r = 0; r < maxScan; r++) {
+      const headerCells = (fmtMatrix[r] || rawMatrix[r] || []).map((c) => String(c ?? ''));
+      const mstCol = matchColumnIdx(
+        headerCells,
+        ['mst', 'ma so', 'ma so thue', 'tax code'],
+        ['ma so thue', 'mst', 'ma so']
+      );
+      if (mstCol < 0) continue;
+
+      const amountCol = matchColumnIdx(
+        headerCells,
+        ['cong no', 'congno', 'so tien', 'con no', 'tong phi', 'phat sinh'],
+        ['cong no', 'congno', 'con no', 'tong phi', 'so tien', 'phat sinh']
+      );
+      if (amountCol < 0) continue;
+
+      // Score higher if sheet has more rows & matches debt columns
+      let score = rawMatrix.length;
+      const normSheet = normalizeHeaderKey(sheetName);
+      if (normSheet.includes('cong no') || normSheet.includes('debt') || normSheet.includes('chi tiet')) {
+        score += 5000;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestSheetName = sheetName;
+        bestHeaderRowIdx = r;
+        bestRawRows = rawMatrix;
+        bestFormattedRows = fmtMatrix;
+      }
+      break;
+    }
+  }
+
+  if (bestHeaderRowIdx < 0 || !bestSheetName) {
+    return {
+      filename: file.name,
+      detectedFormat: 'ledger',
+      sheetName: wb.SheetNames[0] || '',
+      totalDataRows: 0,
+      skippedRows: 0,
+      companies: [],
+      unpaidCompaniesCount: 0,
+      settledCompaniesCount: 0,
+      overpaidCompaniesCount: 0,
+      missingClientsCount: 0,
+      totalRemainingDebt: 0,
+      warnings: [
+        'Không tìm thấy dòng tiêu đề có cột Mã số / MST và cột Công nợ (hoặc Tổng phí / Còn nợ) trong file Excel.',
+      ],
+    };
+  }
+
+  const headers = (bestFormattedRows[bestHeaderRowIdx] || bestRawRows[bestHeaderRowIdx] || []).map(
+    (c) => String(c ?? '')
+  );
+
+  const colMst = matchColumnIdx(
+    headers,
+    ['mst', 'ma so', 'ma so thue', 'tax code'],
+    ['ma so thue', 'mst', 'ma so']
+  );
+  const colStt = matchColumnIdx(headers, ['stt', 'so ct', 'ma ct'], ['stt']);
+  const colDate = matchColumnIdx(
+    headers,
+    ['ngay', 'ngay ct', 'han thu', 'ngay phat sinh'],
+    ['ngay', 'han thu']
+  );
+  const colCompany = matchColumnIdx(
+    headers,
+    ['tenct', 'ten ct', 'ten cong ty', 'ten doanh nghiep', 'cong ty', 'doanh nghiep'],
+    ['tenct', 'ten cong ty', 'ten cty', 'doanh nghiep', 'cong ty']
+  );
+  const colContact = matchColumnIdx(
+    headers,
+    ['ddp', 'nguoi dai dien', 'dai dien', 'khach hang', 'ten khach', 'nguoi lien he'],
+    ['ddp', 'dai dien', 'khach hang', 'lien he']
+  );
+  const colPhone = matchColumnIdx(
+    headers,
+    ['phone', 'pho', 'sdt', 'so dien thoai', 'dien thoai', 'tel', 'zalo'],
+    ['phone', 'sdt', 'dien thoai']
+  );
+  const colStaff = matchColumnIdx(
+    headers,
+    ['nhan vien', 'nv', 'ke toan', 'phu trach'],
+    ['nhan vien', 'phu trach', 'ke toan']
+  );
+  const colDesc = matchColumnIdx(
+    headers,
+    ['noi dung', 'dien giai', 'mo ta', 'ky', 'ky phi', 'loai ho so'],
+    ['noi dung', 'dien giai', 'mo ta', 'ky']
+  );
+  const colNote = matchColumnIdx(headers, ['ghi chu', 'note', 'chu thich'], ['ghi chu', 'note']);
+
+  // Detect summary columns vs single signed CôngNợ ledger column
+  const colTotalFee = matchColumnIdx(
+    headers,
+    ['tong phi', 'phi dich vu', 'phai thu', 'tong phai thu', 'phi dinh ky'],
+    ['tong phi', 'phai thu', 'phi dinh ky']
+  );
+  const colPaid = matchColumnIdx(
+    headers,
+    ['da thu', 'da thanh toan', 'thanh toan'],
+    ['da thu', 'da thanh toan']
+  );
+  const colRemaining = matchColumnIdx(
+    headers,
+    ['con no', 'con lai', 'so du', 'du no'],
+    ['con no', 'du no', 'so du']
+  );
+  const colLedgerAmount = matchColumnIdx(
+    headers,
+    ['cong no', 'congno', 'so tien', 'phat sinh', 'tien'],
+    ['cong no', 'congno', 'so tien', 'phat sinh']
+  );
+  const colPeriod = matchColumnIdx(
+    headers,
+    ['ky phi', 'ky tinh phi', 'ky', 'thang quy'],
+    ['ky phi', 'ky tinh']
+  );
+
+  const isSummaryFormat =
+    (colTotalFee >= 0 && colPaid >= 0) ||
+    (colTotalFee >= 0 && colRemaining >= 0) ||
+    (colPaid >= 0 && colRemaining >= 0);
+  const detectedFormat: DebtExcelFormat = isSummaryFormat ? 'summary' : 'ledger';
+
+  const getFmt = (r: number, c: number): string => {
+    if (c < 0) return '';
+    const v = bestFormattedRows[r]?.[c];
+    if (v !== undefined && v !== null && String(v).trim() !== '') return String(v).trim();
+    const raw = bestRawRows[r]?.[c];
+    return raw !== undefined && raw !== null ? String(raw).trim() : '';
+  };
+
+  const getRaw = (r: number, c: number): unknown => {
+    if (c < 0) return '';
+    return bestRawRows[r]?.[c];
+  };
+
+  let totalDataRows = 0;
+  let skippedRows = 0;
+
+  type AccGroup = {
+    mst: string;
+    normalizedMst: string;
+    ten_cty: string;
+    ten_khach: string;
+    sdt: string;
+    nhan_vien: string;
+    existingClient: AccountingClient | null;
+    ledgerRows: ParsedDebtLedgerRow[];
+    summaryItems: ParsedDebtItemDraft[];
+    totalCharges: number;
+    totalCredits: number;
+    chargeCount: number;
+    paymentCount: number;
+    latestChargeDate: string;
+    latestPaymentDate: string;
+  };
+
+  const groups = new Map<string, AccGroup>();
+
+  for (let r = bestHeaderRowIdx + 1; r < bestRawRows.length; r++) {
+    const mstRaw = getFmt(r, colMst);
+    const companyRaw = getFmt(r, colCompany);
+    const descRaw = getFmt(r, colDesc);
+
+    // Skip empty rows or Excel total footer rows ("Tổng cộng", "Total")
+    if (!mstRaw) {
+      if (companyRaw || descRaw) skippedRows += 1;
+      continue;
+    }
+    const normMstCheck = normalizeHeaderKey(mstRaw);
+    if (
+      normMstCheck.startsWith('tong') ||
+      normMstCheck === 'total' ||
+      normMstCheck === 'mst' ||
+      normMstCheck === 'ma so'
+    ) {
+      continue;
+    }
+
+    const { mst, normalized, client } = restoreMstLeadingZero(mstRaw, existingByNorm);
+    if (!normalized) {
+      skippedRows += 1;
+      continue;
+    }
+
+    totalDataRows += 1;
+    let group = groups.get(normalized);
+    if (!group) {
+      group = {
+        mst,
+        normalizedMst: normalized,
+        ten_cty: client?.ten_cty || '',
+        ten_khach: client?.ten_khach || '',
+        sdt: client?.sdt || '',
+        nhan_vien: client?.nhan_vien || '',
+        existingClient: client,
+        ledgerRows: [],
+        summaryItems: [],
+        totalCharges: 0,
+        totalCredits: 0,
+        chargeCount: 0,
+        paymentCount: 0,
+        latestChargeDate: '',
+        latestPaymentDate: '',
+      };
+      groups.set(normalized, group);
+    }
+
+    if (companyRaw && !group.ten_cty) group.ten_cty = companyRaw;
+    // Prefer longer/more complete company name when not yet in existingClients
+    if (!group.existingClient && companyRaw.length > group.ten_cty.length) {
+      group.ten_cty = companyRaw;
+    }
+    const contactRaw = getFmt(r, colContact);
+    if (contactRaw && !group.ten_khach) group.ten_khach = contactRaw;
+    const phoneRaw = cleanPhoneText(getFmt(r, colPhone));
+    if (phoneRaw && !group.sdt) group.sdt = phoneRaw;
+    const staffRaw = getFmt(r, colStaff);
+    if (staffRaw && !group.nhan_vien) group.nhan_vien = staffRaw;
+
+    const dateIso =
+      parseExcelDateToIso(getRaw(r, colDate)) || parseExcelDateToIso(getFmt(r, colDate));
+    const sttStr = getFmt(r, colStt);
+    const noteStr = colNote >= 0 && colNote !== colDesc ? getFmt(r, colNote) : '';
+
+    if (detectedFormat === 'summary') {
+      const totalVal =
+        colTotalFee >= 0
+          ? Math.max(0, parseSignedVietnameseAmount(getRaw(r, colTotalFee) || getFmt(r, colTotalFee)))
+          : 0;
+      const paidVal =
+        colPaid >= 0
+          ? Math.max(0, parseSignedVietnameseAmount(getRaw(r, colPaid) || getFmt(r, colPaid)))
+          : 0;
+      const remVal =
+        colRemaining >= 0
+          ? Math.max(
+              0,
+              parseSignedVietnameseAmount(getRaw(r, colRemaining) || getFmt(r, colRemaining))
+            )
+          : Math.max(0, totalVal - paidVal);
+
+      const effectiveTotal = totalVal > 0 ? totalVal : remVal + paidVal;
+      const effectivePaid = Math.min(effectiveTotal, paidVal);
+      const effectiveRemaining = Math.max(0, effectiveTotal - effectivePaid);
+
+      if (effectiveTotal === 0 && effectiveRemaining === 0) continue;
+
+      const periodText = (colPeriod >= 0 ? getFmt(r, colPeriod) : '') || descRaw;
+      const info = extractPeriodInfoFromDescription(periodText, dateIso);
+      const periodKey = makeExcelDebtPeriodKey(sttStr, dateIso, r + 1);
+      const fullNote = [
+        sttStr ? `[STT ${sttStr}]` : '',
+        descRaw && descRaw !== info.periodLabel ? descRaw : '',
+        noteStr,
+      ]
+        .filter(Boolean)
+        .join(' · ')
+        .slice(0, 500);
+
+      group.summaryItems.push({
+        periodType: info.periodType,
+        periodKey,
+        periodLabel: info.periodLabel,
+        han_thu: dateIso,
+        phi_dinh_ky: info.isRecurringFee ? effectiveTotal : 0,
+        phi_phat_sinh: info.isRecurringFee ? 0 : effectiveTotal,
+        tong_phi: effectiveTotal,
+        da_thu: effectivePaid,
+        con_no: effectiveRemaining,
+        ngay_thu: effectivePaid > 0 ? dateIso : '',
+        ghi_chu: fullNote,
+      });
+
+      group.totalCharges += effectiveTotal;
+      group.totalCredits += effectivePaid;
+      group.chargeCount += 1;
+      if (effectivePaid > 0) group.paymentCount += 1;
+      if (dateIso && dateIso > group.latestChargeDate) group.latestChargeDate = dateIso;
+    } else {
+      // Running ledger format (+/- signed CôngNợ column)
+      const amountColIdx = colLedgerAmount >= 0 ? colLedgerAmount : colRemaining;
+      const rawAmountVal = getRaw(r, amountColIdx);
+      const fmtAmountVal = getFmt(r, amountColIdx);
+      // Prefer numeric raw value from SheetJS if it's a valid finite number, else parse formatted text
+      const amount =
+        typeof rawAmountVal === 'number' && Number.isFinite(rawAmountVal)
+          ? Math.round(rawAmountVal)
+          : parseSignedVietnameseAmount(fmtAmountVal || rawAmountVal);
+
+      if (amount === 0) continue;
+
+      group.ledgerRows.push({
+        rowIndex: r + 1,
+        stt: sttStr,
+        dateIso,
+        description: descRaw,
+        amount,
+        note: noteStr,
+      });
+
+      if (amount > 0) {
+        group.totalCharges += amount;
+        group.chargeCount += 1;
+        if (dateIso && dateIso > group.latestChargeDate) group.latestChargeDate = dateIso;
+      } else {
+        group.totalCredits += Math.abs(amount);
+        group.paymentCount += 1;
+        if (dateIso && dateIso > group.latestPaymentDate) group.latestPaymentDate = dateIso;
+      }
+    }
+  }
+
+  // Finalize FIFO allocation and consolidated balance for each MST
+  const companies: ParsedDebtCompanySummary[] = [];
+  let unpaidCompaniesCount = 0;
+  let settledCompaniesCount = 0;
+  let overpaidCompaniesCount = 0;
+  let missingClientsCount = 0;
+  let totalRemainingDebt = 0;
+
+  groups.forEach((group) => {
+    // Sort chronologically: date asc -> numeric STT asc -> original Excel row asc
+    group.ledgerRows.sort((a, b) => {
+      if (a.dateIso !== b.dateIso) {
+        if (!a.dateIso) return 1;
+        if (!b.dateIso) return -1;
+        return a.dateIso.localeCompare(b.dateIso);
+      }
+      const na = Number(a.stt);
+      const nb = Number(b.stt);
+      if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+      return a.rowIndex - b.rowIndex;
+    });
+
+    const netBalance = group.totalCharges - group.totalCredits;
+    const fifoUnpaidItems: ParsedDebtItemDraft[] = [];
+
+    if (detectedFormat === 'ledger' && netBalance > 0) {
+      // Allocate all credits/payments FIFO against oldest positive charges
+      let creditPool = group.totalCredits;
+      let seq = 0;
+      const usedKeys = new Set<string>();
+
+      for (const row of group.ledgerRows) {
+        if (row.amount <= 0) continue;
+        seq += 1;
+        const charge = row.amount;
+        if (creditPool >= charge) {
+          creditPool -= charge;
+          continue; // Fully covered by payments
+        }
+        const paidPart = Math.max(0, creditPool);
+        creditPool = 0;
+        const remainingPart = charge - paidPart;
+
+        const info = extractPeriodInfoFromDescription(row.description, row.dateIso);
+        let pKey = makeExcelDebtPeriodKey(row.stt, row.dateIso, seq);
+        let dedup = 2;
+        while (usedKeys.has(pKey)) {
+          pKey = `${makeExcelDebtPeriodKey(row.stt, row.dateIso, seq).slice(0, 28)}_${dedup}`;
+          dedup += 1;
+        }
+        usedKeys.add(pKey);
+
+        const fullNote = [
+          row.stt ? `[STT ${row.stt}]` : '',
+          row.description,
+          row.note,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+          .slice(0, 500);
+
+        fifoUnpaidItems.push({
+          periodType: info.periodType,
+          periodKey: pKey,
+          periodLabel: info.periodLabel,
+          han_thu: row.dateIso,
+          phi_dinh_ky: info.isRecurringFee ? charge : 0,
+          phi_phat_sinh: info.isRecurringFee ? 0 : charge,
+          tong_phi: charge,
+          da_thu: paidPart,
+          con_no: remainingPart,
+          ngay_thu: paidPart > 0 ? group.latestPaymentDate : '',
+          ghi_chu: fullNote,
+        });
+      }
+    }
+
+    const effectiveUnpaidItems =
+      detectedFormat === 'summary'
+        ? group.summaryItems.filter((it) => it.con_no > 0)
+        : fifoUnpaidItems;
+
+    let consolidatedItem: ParsedDebtItemDraft | null = null;
+    if (netBalance > 0) {
+      const sampleDescs = effectiveUnpaidItems
+        .slice(-3)
+        .map((it) => it.periodLabel)
+        .filter(Boolean);
+      const summaryNote = [
+        `Chốt từ Excel (${file.name}): Phát sinh ${formatFee(group.totalCharges)} đ · Đã TT/giảm trừ ${formatFee(group.totalCredits)} đ`,
+        sampleDescs.length > 0 ? `Gồm: ${sampleDescs.join('; ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('. ')
+        .slice(0, 500);
+
+      consolidatedItem = {
+        periodType: 'quarter',
+        periodKey: 'CONG_NO_HIEN_CO',
+        periodLabel: 'Công nợ hiện có (Excel)',
+        han_thu: group.latestChargeDate || getTodayIsoDate(),
+        phi_dinh_ky: netBalance,
+        phi_phat_sinh: 0,
+        tong_phi: netBalance,
+        da_thu: 0,
+        con_no: netBalance,
+        ngay_thu: '',
+        ghi_chu: summaryNote,
+      };
+    }
+
+    if (netBalance > 0) {
+      unpaidCompaniesCount += 1;
+      totalRemainingDebt += netBalance;
+      if (!group.existingClient) missingClientsCount += 1;
+    } else if (netBalance === 0) {
+      settledCompaniesCount += 1;
+    } else {
+      overpaidCompaniesCount += 1;
+    }
+
+    companies.push({
+      mst: group.mst,
+      normalizedMst: group.normalizedMst,
+      ten_cty: group.ten_cty || `Doanh nghiệp MST ${group.mst}`,
+      ten_khach: group.ten_khach,
+      sdt: group.sdt,
+      nhan_vien: group.nhan_vien,
+      existingClient: group.existingClient,
+      rowCount:
+        detectedFormat === 'summary' ? group.summaryItems.length : group.ledgerRows.length,
+      chargeCount: group.chargeCount,
+      paymentCount: group.paymentCount,
+      totalCharges: group.totalCharges,
+      totalCredits: group.totalCredits,
+      netBalance,
+      latestChargeDate: group.latestChargeDate,
+      latestPaymentDate: group.latestPaymentDate,
+      fifoUnpaidItems,
+      consolidatedItem,
+      summaryItems: group.summaryItems,
+      rawRows: group.ledgerRows,
+    });
+  });
+
+  companies.sort((a, b) => {
+    if (b.netBalance !== a.netBalance) return b.netBalance - a.netBalance;
+    return a.ten_cty.localeCompare(b.ten_cty, 'vi');
+  });
+
+  if (overpaidCompaniesCount > 0) {
+    warnings.push(
+      `Có ${overpaidCompaniesCount} doanh nghiệp đang có số dư âm (trả dư / bù trừ vượt phát sinh) — sẽ được bỏ qua khi tạo khoản phải thu.`
+    );
+  }
+  if (skippedRows > 0) {
+    warnings.push(`Đã bỏ qua ${skippedRows} dòng không có MST hợp lệ hoặc dòng trống.`);
+  }
+
+  return {
+    filename: file.name,
+    detectedFormat,
+    sheetName: bestSheetName,
+    totalDataRows,
+    skippedRows,
+    companies,
+    unpaidCompaniesCount,
+    settledCompaniesCount,
+    overpaidCompaniesCount,
+    missingClientsCount,
+    totalRemainingDebt,
+    warnings,
+  };
+}
+
+export function downloadAccountingDebtExcelTemplate(): void {
+  const wb = XLSX.utils.book_new();
+
+  // Sheet 1: Matching user's running ledger style (+/- CôngNợ)
+  const ledgerSample = [
+    {
+      'mã số': '0311034756',
+      stt: 2135,
+      Ngay: '28/10/2025',
+      TenCT: 'CÔNG TY TNHH STUDIO WEST 5',
+      DDP: 'Mr Danh',
+      Phone: '0908200111',
+      'Nội dung': 'Phí soạn báo cáo Quý 3/2025',
+      'CôngNợ': 4000000,
+      'Ghi chú': '',
+    },
+    {
+      'mã số': '0311034756',
+      stt: 2136,
+      Ngay: '05/11/2025',
+      TenCT: 'CÔNG TY TNHH STUDIO WEST 5',
+      DDP: 'Mr Danh',
+      Phone: '0908200111',
+      'Nội dung': 'thanh toán',
+      'CôngNợ': -1500000,
+      'Ghi chú': 'CK đợt 1',
+    },
+    {
+      'mã số': '0315901463',
+      stt: 2137,
+      Ngay: '25/09/2025',
+      TenCT: 'CÔNG TY TNHH GEE (VIỆT NAM)',
+      DDP: 'Mr Chính',
+      Phone: '0933600222',
+      'Nội dung': 'Đăng ký mới token 2',
+      'CôngNợ': 1650000,
+      'Ghi chú': '',
+    },
+  ];
+  const ws1 = XLSX.utils.json_to_sheet(ledgerSample);
+  ws1['!cols'] = [
+    { wch: 15 },
+    { wch: 8 },
+    { wch: 13 },
+    { wch: 32 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 32 },
+    { wch: 16 },
+    { wch: 22 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws1, 'So_Chi_Tiet_Cong_No');
+
+  // Sheet 2: Summary format
+  const summarySample = [
+    {
+      MST: '0311034756',
+      'Tên công ty': 'CÔNG TY TNHH STUDIO WEST 5',
+      'Khách hàng': 'Mr Danh',
+      'SĐT': '0908200111',
+      'Kỳ / Nội dung': 'Quý 3/2025',
+      'Hạn thu': '30/10/2025',
+      'Tổng phí': 4000000,
+      'Đã thu': 1500000,
+      'Còn nợ': 2500000,
+      'Ghi chú': 'Hẹn thanh toán cuối tháng',
+    },
+  ];
+  const ws2 = XLSX.utils.json_to_sheet(summarySample);
+  ws2['!cols'] = [
+    { wch: 15 },
+    { wch: 32 },
+    { wch: 16 },
+    { wch: 14 },
+    { wch: 22 },
+    { wch: 13 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 15 },
+    { wch: 26 },
+  ];
+  XLSX.utils.book_append_sheet(wb, ws2, 'Bang_Tong_Hop_Cong_No');
+
+  XLSX.writeFile(wb, `Mau_Nhap_Cong_No_Ke_Toan_${getTodayIsoDate()}.xlsx`);
+}
+

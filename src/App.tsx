@@ -67,6 +67,7 @@ import {
   deleteVirtualMailboxDoc,
   generateAccountingDebtsBatch,
   importAccountingClientsFromExcel,
+  importAccountingDebtsFromExcel,
   importJobsToFirestore,
   importSuspensionsToFirestore,
   logSentEmailAudit,
@@ -94,9 +95,11 @@ import { computeFirebaseStorageStats } from './utils/storageStats';
 import {
   buildUnifiedAccountingDebts,
   computeTokenExpiryAlert,
+  DebtImportMode,
   ExcelImportParseResult,
   getDefaultTaxPeriod,
   isTaxItemComplete,
+  ParsedDebtCompanySummary,
 } from './utils/accountingHelpers';
 import {
   buildSuspensionCompanySummaries,
@@ -604,7 +607,7 @@ export default function App() {
     const accountingClientsQuery = query(
       collection(db, 'accountingClients'),
       orderBy('updatedAt', 'desc'),
-      limit(500)
+      limit(1000)
     );
     const unsubAccountingClients = onSnapshot(
       accountingClientsQuery,
@@ -717,7 +720,7 @@ export default function App() {
     const accountingDebtsQuery = query(
       collection(db, 'accountingDebts'),
       orderBy('updatedAt', 'desc'),
-      limit(500)
+      limit(1000)
     );
     const unsubAccountingDebts = onSnapshot(
       accountingDebtsQuery,
@@ -1851,6 +1854,38 @@ export default function App() {
     });
   };
 
+  const handleImportAccountingDebtsExcel = async (options: {
+    selectedCompanies: ParsedDebtCompanySummary[];
+    allExcelCompanies: ParsedDebtCompanySummary[];
+    importMode: DebtImportMode;
+    consolidatedLabel: string;
+    autoCreateMissingClients: boolean;
+    settlePaidImportedDebts: boolean;
+    filename: string;
+  }) => {
+    if (!user) return;
+    try {
+      const res = await importAccountingDebtsFromExcel(user, {
+        ...options,
+        existingClients: accountingClients,
+        existingDebts: accountingDebts,
+      });
+      const parts = [
+        res.createdDebts > 0 ? `thêm ${res.createdDebts} khoản` : '',
+        res.updatedDebts > 0 ? `cập nhật ${res.updatedDebts} khoản` : '',
+        res.settledDebts > 0 ? `tất toán ${res.settledDebts} khoản` : '',
+        res.createdClients > 0 ? `tạo mới ${res.createdClients} KH` : '',
+      ].filter(Boolean);
+      pushToast(
+        'Đã cập nhật công nợ hiện có từ Excel',
+        'success',
+        `${parts.join(' · ') || 'Đã đồng bộ xong'} · Tổng còn nợ ${formatFee(res.totalRemaining)} VNĐ`
+      );
+    } catch {
+      pushToast('Không thể cập nhật công nợ từ file Excel', 'error');
+    }
+  };
+
   // Auth Gate Renders
   if (!authReady || (user && accessStatus === 'checking')) {
     return (
@@ -2254,6 +2289,7 @@ export default function App() {
               onSaveDebt={handleSaveAccountingDebt}
               onRecordAccountingPayment={handleRecordAccountingPayment}
               onDeleteDebt={handleDeleteAccountingDebt}
+              onImportExcel={handleImportAccountingDebtsExcel}
               onOpenJobDebtPayment={(jobIdx) => setDebtPaymentJobIndex(jobIdx)}
               onNotify={pushToast}
             />

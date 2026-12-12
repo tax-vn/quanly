@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   Briefcase,
@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Download,
   FileSpreadsheet,
   Layers,
   ListFilter,
@@ -15,6 +16,7 @@ import {
   Plus,
   Search,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
@@ -28,11 +30,16 @@ import {
   buildPeriodKey,
   buildSingleDebtReminderMessage,
   buildUnifiedAccountingDebts,
+  DebtExcelParseResult,
+  DebtImportMode,
+  downloadAccountingDebtExcelTemplate,
   exportAccountingDebtsExcel,
   formatPeriodLabel,
   getBillingDueDateIso,
   getDefaultTaxPeriod,
   groupUnifiedDebtsByMst,
+  parseAccountingDebtExcelFile,
+  ParsedDebtCompanySummary,
   UnifiedDebtItem,
 } from '../utils/accountingHelpers';
 import {
@@ -42,6 +49,7 @@ import {
   parseFee,
   removeVietnameseTones,
 } from '../utils/formatters';
+import { AccountingDebtImportModal } from './AccountingDebtImportModal';
 
 interface AccountingDebtViewProps {
   clients: AccountingClient[];
@@ -86,6 +94,15 @@ interface AccountingDebtViewProps {
     }
   ) => Promise<void>;
   onDeleteDebt: (debt: AccountingDebt) => void;
+  onImportExcel: (options: {
+    selectedCompanies: ParsedDebtCompanySummary[];
+    allExcelCompanies: ParsedDebtCompanySummary[];
+    importMode: DebtImportMode;
+    consolidatedLabel: string;
+    autoCreateMissingClients: boolean;
+    settlePaidImportedDebts: boolean;
+    filename: string;
+  }) => Promise<void>;
   onOpenJobDebtPayment: (jobIndex: number) => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
@@ -99,6 +116,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   onSaveDebt,
   onRecordAccountingPayment,
   onDeleteDebt,
+  onImportExcel,
   onOpenJobDebtPayment,
   onNotify,
 }) => {
@@ -110,6 +128,38 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Excel Debt Import state
+  const excelInputRef = useRef<HTMLInputElement | null>(null);
+  const [excelParseResult, setExcelParseResult] = useState<DebtExcelParseResult | null>(null);
+  const [isParsingExcel, setIsParsingExcel] = useState(false);
+
+  const handleSelectDebtExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setIsParsingExcel(true);
+    try {
+      const parsed = await parseAccountingDebtExcelFile(file, clients);
+      if (parsed.companies.length === 0) {
+        onNotify(
+          'Không đọc được dữ liệu công nợ từ file Excel',
+          'warning',
+          parsed.warnings[0] || 'Vui lòng kiểm tra file có cột Mã số / MST và Công nợ.'
+        );
+        return;
+      }
+      setExcelParseResult(parsed);
+    } catch (err) {
+      onNotify(
+        'Lỗi đọc file Excel công nợ',
+        'error',
+        err instanceof Error ? err.message : 'Định dạng file không hợp lệ.'
+      );
+    } finally {
+      setIsParsingExcel(false);
+    }
+  };
 
   // Batch generator modal
   const defQuarter = useMemo(() => getDefaultTaxPeriod('quarter'), []);
@@ -577,6 +627,38 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={excelInputRef}
+              type="file"
+              accept=".xlsx,.xls,.csv"
+              onChange={handleSelectDebtExcelFile}
+              className="hidden"
+            />
+
+            <button
+              type="button"
+              onClick={() => excelInputRef.current?.click()}
+              disabled={isParsingExcel}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+              title="Nhập hoặc cập nhật công nợ hiện có từ file Excel (hỗ trợ cả sổ phát sinh +/- CôngNợ và bảng tổng hợp)"
+            >
+              <Upload className="w-3.5 h-3.5 shrink-0" />
+              <span>{isParsingExcel ? 'Đang đọc Excel...' : 'Cập nhật từ Excel'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                downloadAccountingDebtExcelTemplate();
+                onNotify('Đã tải file mẫu Excel nhập công nợ', 'success');
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#475569] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap"
+              title="Tải file Excel mẫu nhập công nợ hiện có"
+            >
+              <Download className="w-3.5 h-3.5 shrink-0" />
+              <span>Mẫu Excel</span>
+            </button>
+
             <button
               type="button"
               onClick={openBatchModal}
@@ -1610,6 +1692,20 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Excel Existing Debt Import Preview Modal */}
+      <AccountingDebtImportModal
+        isOpen={Boolean(excelParseResult)}
+        result={excelParseResult}
+        onClose={() => setExcelParseResult(null)}
+        onConfirm={async (opts) => {
+          if (!excelParseResult) return;
+          await onImportExcel({
+            ...opts,
+            filename: excelParseResult.filename,
+          });
+        }}
+      />
     </div>
   );
 };
