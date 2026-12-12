@@ -1862,10 +1862,20 @@ export default function App() {
     if (!user) return;
     try {
       await saveAccountingDebtDoc(user, payload, existingDebt);
+      const totalFee = payload.phi_dinh_ky + payload.phi_phat_sinh;
+      const isAdvance = payload.da_thu > totalFee;
       pushToast(
-        existingDebt ? 'Đã cập nhật khoản công nợ kế toán' : 'Đã tạo khoản công nợ kế toán',
+        isAdvance
+          ? existingDebt
+            ? 'Đã cập nhật khoản khách ứng trước'
+            : 'Đã ghi nhận khách ứng trước phí dịch vụ'
+          : existingDebt
+          ? 'Đã cập nhật khoản công nợ kế toán'
+          : 'Đã tạo khoản công nợ kế toán',
         'success',
-        `${payload.client.ten_cty} · ${payload.periodLabel}`
+        isAdvance
+          ? `${payload.client.ten_cty} · Dư ứng trước -${formatFee(payload.da_thu - totalFee)} VNĐ`
+          : `${payload.client.ten_cty} · ${payload.periodLabel}`
       );
     } catch {
       pushToast('Không thể lưu khoản công nợ kế toán', 'error');
@@ -1885,8 +1895,14 @@ export default function App() {
     if (!user) return;
     try {
       await recordAccountingDebtPaymentDoc(user, debt, input);
-      const remaining = Math.max(0, debt.tong_phi - input.da_thu);
-      if (remaining <= 0) {
+      const remaining = debt.tong_phi - input.da_thu;
+      if (remaining < 0) {
+        pushToast(
+          'Đã thu tiền & ghi nhận khách ứng trước',
+          'success',
+          `${debt.ten_cty} · Dư ứng trước -${formatFee(Math.abs(remaining))} VNĐ`
+        );
+      } else if (remaining === 0) {
         pushToast(
           'Đã thu đủ công nợ dịch vụ kế toán',
           'success',
@@ -2024,10 +2040,20 @@ export default function App() {
       (sum, d) => sum + Math.max(0, d.tong_phi - d.da_thu),
       0
     );
+    const totalAdv = debtsToDelete.reduce(
+      (sum, d) => sum + Math.max(0, d.da_thu - d.tong_phi),
+      0
+    );
+    const summaryAmount = [
+      totalRem > 0 ? `còn nợ ${formatFee(totalRem)} VNĐ` : '',
+      totalAdv > 0 ? `ứng trước -${formatFee(totalAdv)} VNĐ` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     setDialog({
       isOpen: true,
       title: `Xác nhận xóa hàng loạt ${debtsToDelete.length} khoản công nợ`,
-      message: `${reasonLabel} (${debtsToDelete.length} khoản · tổng còn nợ ${formatFee(totalRem)} VNĐ).\nDanh sách Khách hàng Kế toán và hồ sơ bên Công việc & Khách hàng vẫn được giữ nguyên.\nThao tác này không thể hoàn tác.`,
+      message: `${reasonLabel} (${debtsToDelete.length} khoản${summaryAmount ? ` · ${summaryAmount}` : ''}).\nDanh sách Khách hàng Kế toán và hồ sơ bên Công việc & Khách hàng vẫn được giữ nguyên.\nThao tác này không thể hoàn tác.`,
       tone: 'danger',
       buttons: [
         { label: 'Hủy', variant: 'secondary' },
@@ -2130,10 +2156,16 @@ export default function App() {
         res.settledDebts > 0 ? `tất toán ${res.settledDebts} khoản` : '',
         res.createdClients > 0 ? `tạo mới ${res.createdClients} KH` : '',
       ].filter(Boolean);
+      const summaryTail = [
+        `Phải thu ${formatFee(res.totalRemaining)} VNĐ`,
+        res.totalAdvance > 0 ? `Khách ứng trước -${formatFee(res.totalAdvance)} VNĐ` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ');
       pushToast(
         'Đã cập nhật công nợ hiện có từ Excel',
         'success',
-        `${parts.join(' · ') || 'Đã đồng bộ xong'} · Tổng còn nợ ${formatFee(res.totalRemaining)} VNĐ`
+        `${parts.join(' · ') || 'Đã đồng bộ xong'} · ${summaryTail}`
       );
     } catch (err) {
       const rawMsg = err instanceof Error ? err.message : '';

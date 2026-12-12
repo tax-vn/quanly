@@ -430,7 +430,7 @@ service cloud.firestore {
         data.tong_phi is number && data.tong_phi >= 0 && data.tong_phi <= 1000000000000 &&
         data.da_thu is number && data.da_thu >= 0 && data.da_thu <= 1000000000000 &&
         data.ngay_thu is string && data.ngay_thu.size() <= 32 &&
-        data.trang_thai in ['Chưa thu', 'Thu một phần', 'Đã thu đủ'] &&
+        data.trang_thai in ['Chưa thu', 'Thu một phần', 'Đã thu đủ', 'Ứng trước'] &&
         data.ghi_chu is string && data.ghi_chu.size() <= 500 &&
         (!('invoice_link' in data) || (data.invoice_link is string && data.invoice_link.size() <= 1000)) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&

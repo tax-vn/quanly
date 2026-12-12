@@ -62,7 +62,7 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
     setImportProgress('');
     const initSel: Record<string, boolean> = {};
     result.companies.forEach((c) => {
-      if (c.netBalance > 0) {
+      if (c.netBalance !== 0) {
         initSel[c.normalizedMst] = true;
       }
     });
@@ -74,7 +74,7 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
     if (!result) return [];
     const q = removeVietnameseTones(searchTerm.trim().toLowerCase());
     return result.companies.filter((c) => {
-      if (!showZeroOrNegative && c.netBalance <= 0) return false;
+      if (!showZeroOrNegative && c.netBalance === 0) return false;
       if (q) {
         const hay = removeVietnameseTones(
           `${c.mst} ${c.ten_cty} ${c.ten_khach} ${c.sdt}`.toLowerCase()
@@ -91,6 +91,7 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
         selectedCompanies: [] as ParsedDebtCompanySummary[],
         itemCount: 0,
         totalDebt: 0,
+        totalAdvance: 0,
         newClientsCount: 0,
         skippedUnmatchedCount: 0,
       };
@@ -99,11 +100,12 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
     const chosen: ParsedDebtCompanySummary[] = [];
     let itemCount = 0;
     let totalDebt = 0;
+    let totalAdvance = 0;
     let newClientsCount = 0;
     let skippedUnmatchedCount = 0;
 
     for (const c of result.companies) {
-      if (c.netBalance <= 0) continue;
+      if (c.netBalance === 0) continue;
       if (!selectedMsts[c.normalizedMst]) continue;
       if (!c.existingClient && !autoCreateMissingClients) {
         skippedUnmatchedCount += 1;
@@ -112,18 +114,19 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
       chosen.push(c);
       if (!c.existingClient) newClientsCount += 1;
 
-      if (importMode === 'consolidated') {
-        if (c.consolidatedItem) {
-          itemCount += 1;
-          totalDebt += c.consolidatedItem.con_no;
-        }
-      } else if (importMode === 'summary_rows') {
-        const openItems = c.summaryItems.filter((it) => it.con_no > 0);
-        itemCount += openItems.length;
-        totalDebt += openItems.reduce((s, it) => s + it.con_no, 0);
-      } else {
-        itemCount += c.fifoUnpaidItems.length;
-        totalDebt += c.fifoUnpaidItems.reduce((s, it) => s + it.con_no, 0);
+      const items =
+        importMode === 'consolidated'
+          ? c.consolidatedItem
+            ? [c.consolidatedItem]
+            : []
+          : importMode === 'summary_rows'
+          ? c.summaryItems.filter((it) => it.con_no !== 0)
+          : c.fifoUnpaidItems;
+
+      itemCount += items.length;
+      for (const it of items) {
+        if (it.con_no > 0) totalDebt += it.con_no;
+        else if (it.con_no < 0) totalAdvance += Math.abs(it.con_no);
       }
     }
 
@@ -131,6 +134,7 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
       selectedCompanies: chosen,
       itemCount,
       totalDebt,
+      totalAdvance,
       newClientsCount,
       skippedUnmatchedCount,
     };
@@ -138,15 +142,15 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
 
   if (!isOpen || !result) return null;
 
-  const unpaidCompanies = result.companies.filter((c) => c.netBalance > 0);
-  const allUnpaidChecked =
-    unpaidCompanies.length > 0 &&
-    unpaidCompanies.every((c) => selectedMsts[c.normalizedMst]);
+  const nonZeroCompanies = result.companies.filter((c) => c.netBalance !== 0);
+  const allNonZeroChecked =
+    nonZeroCompanies.length > 0 &&
+    nonZeroCompanies.every((c) => selectedMsts[c.normalizedMst]);
 
-  const toggleAllUnpaid = () => {
+  const toggleAllNonZero = () => {
     const next: Record<string, boolean> = {};
-    if (!allUnpaidChecked) {
-      unpaidCompanies.forEach((c) => {
+    if (!allNonZeroChecked) {
+      nonZeroCompanies.forEach((c) => {
         next[c.normalizedMst] = true;
       });
     }
@@ -229,7 +233,7 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
             <div className="p-3 bg-[#FFF1F2]/60 border border-[#FECDD3] rounded-lg">
               <div className="text-[11px] font-semibold text-[#BE123C]">
-                Tổng dư nợ sẽ cập nhật
+                Phải thu (Dư Nợ) sẽ cập nhật
               </div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#DC2626]">
                 {formatFee(effectiveSummary.totalDebt)} đ
@@ -239,25 +243,29 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
               </div>
             </div>
 
-            <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
-              <div className="text-[11px] font-medium text-[#64748B]">Dòng dữ liệu đã đọc</div>
-              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#0F172A]">
-                {result.totalDataRows}
+            <div className="p-3 bg-[#F0FDFA]/80 border border-[#99F6E4] rounded-lg">
+              <div className="text-[11px] font-semibold text-[#0F766E]">
+                Khách ứng trước (Dư âm)
+              </div>
+              <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#0F766E]">
+                {effectiveSummary.totalAdvance > 0
+                  ? `-${formatFee(effectiveSummary.totalAdvance)} đ`
+                  : '0 đ'}
               </div>
               <div className="text-[11px] text-[#64748B] tabular-nums">
-                {result.companies.length} MST trong file
+                {result.overpaidCompaniesCount} DN ứng trước · {result.companies.length} MST
               </div>
             </div>
 
             <div className="p-3 bg-[#F0FDF4]/70 border border-[#BBF7D0] rounded-lg">
               <div className="text-[11px] font-medium text-[#15803D]">
-                DN đã thanh toán đủ / ≤ 0
+                DN đã thanh toán đủ (= 0)
               </div>
               <div className="mt-1 text-lg font-bold font-mono tabular-nums text-[#16A34A]">
-                {result.settledCompaniesCount + result.overpaidCompaniesCount}
+                {result.settledCompaniesCount}
               </div>
               <div className="text-[11px] text-[#64748B] tabular-nums">
-                Tự động bỏ qua không tạo nợ mới
+                {result.totalDataRows} dòng Excel · bỏ qua số dư 0
               </div>
             </div>
 
@@ -415,18 +423,17 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
                   onChange={(e) => setShowZeroOrNegative(e.target.checked)}
                 />
                 <span>
-                  Hiện cả DN đã hết nợ / dư âm (
-                  {result.settledCompaniesCount + result.overpaidCompaniesCount})
+                  Hiện cả DN đã hết nợ (= 0) ({result.settledCompaniesCount})
                 </span>
               </label>
 
-              {unpaidCompanies.length > 0 && (
+              {nonZeroCompanies.length > 0 && (
                 <button
                   type="button"
-                  onClick={toggleAllUnpaid}
+                  onClick={toggleAllNonZero}
                   className="text-xs font-semibold text-[#1D4ED8] hover:text-[#1E40AF] whitespace-nowrap"
                 >
-                  {allUnpaidChecked ? 'Bỏ chọn tất cả' : 'Chọn tất cả DN còn nợ'}
+                  {allNonZeroChecked ? 'Bỏ chọn tất cả' : 'Chọn tất cả DN có số dư'}
                 </button>
               )}
             </div>
@@ -460,7 +467,8 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
                   </thead>
                   <tbody className="divide-y divide-[#F1F5F9] text-xs">
                     {visibleCompanies.map((c) => {
-                      const isPositive = c.netBalance > 0;
+                      const hasBalance = c.netBalance !== 0;
+                      const isAdvance = c.netBalance < 0;
                       const isChecked = Boolean(selectedMsts[c.normalizedMst]);
                       const isExpanded = Boolean(expandedMsts[c.normalizedMst]);
                       const detailItems =
@@ -469,24 +477,26 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
                             ? [c.consolidatedItem]
                             : []
                           : importMode === 'summary_rows'
-                          ? c.summaryItems.filter((it) => it.con_no > 0)
+                          ? c.summaryItems.filter((it) => it.con_no !== 0)
                           : c.fifoUnpaidItems;
                       const blockedByMissingClient =
-                        isPositive && !c.existingClient && !autoCreateMissingClients;
+                        hasBalance && !c.existingClient && !autoCreateMissingClients;
 
                       return (
                         <React.Fragment key={c.normalizedMst}>
                           <tr
                             className={`transition-colors ${
-                              !isPositive
+                              !hasBalance
                                 ? 'bg-[#F8FAFC]/60 text-[#64748B]'
                                 : blockedByMissingClient
                                 ? 'bg-[#FFFBEB]/40'
+                                : isAdvance
+                                ? 'bg-[#F0FDFA]/45 hover:bg-[#CCFBF1]/30'
                                 : 'hover:bg-[#F8FAFC]'
                             }`}
                           >
                             <td className="py-2.5 px-3 align-top">
-                              {isPositive && (
+                              {hasBalance && (
                                 <input
                                   type="checkbox"
                                   checked={isChecked}
@@ -525,7 +535,7 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
                               <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
                                 {c.mst}
                               </div>
-                              {!c.existingClient && isPositive && (
+                              {!c.existingClient && hasBalance && (
                                 <div className="inline-flex items-center gap-1 text-[10.5px] font-medium text-[#0369A1] mt-0.5">
                                   <UserPlus className="w-3 h-3 shrink-0" />
                                   <span>{autoCreateMissingClients ? 'Tạo KH mới' : 'Chưa có KH'}</span>
@@ -555,24 +565,26 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
                                     ? 'text-[#DC2626]'
                                     : c.netBalance === 0
                                     ? 'text-[#16A34A]'
-                                    : 'text-[#64748B]'
+                                    : 'text-[#0F766E]'
                                 }
                               >
                                 {c.netBalance < 0
-                                  ? `(${formatFee(Math.abs(c.netBalance))})`
+                                  ? `-${formatFee(Math.abs(c.netBalance))}`
                                   : formatFee(c.netBalance)}
                               </span>
                             </td>
                             <td className="py-2.5 px-3 align-top text-right whitespace-nowrap text-[11px]">
-                              {!isPositive ? (
-                                <span className="text-[#16A34A] font-medium">
-                                  {c.netBalance === 0 ? 'Đã hết nợ' : 'Số dư âm'}
-                                </span>
+                              {!hasBalance ? (
+                                <span className="text-[#16A34A] font-medium">Đã hết nợ</span>
                               ) : blockedByMissingClient ? (
                                 <span className="text-[#B45309] font-medium">Bỏ qua</span>
                               ) : isChecked ? (
-                                <span className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
-                                  {detailItems.length} khoản
+                                <span
+                                  className={`font-mono font-semibold tabular-nums ${
+                                    isAdvance ? 'text-[#0F766E]' : 'text-[#1D4ED8]'
+                                  }`}
+                                >
+                                  {isAdvance ? 'Ứng trước' : `${detailItems.length} khoản`}
                                 </span>
                               ) : (
                                 <span className="text-[#94A3B8]">Không chọn</span>
@@ -613,11 +625,17 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
                                         </span>
                                         {it.da_thu > 0 && (
                                           <span className="text-[#16A34A]">
-                                            Đã trừ: {formatFee(it.da_thu)}
+                                            {it.con_no < 0 ? 'Ứng trước' : 'Đã trừ'}: {formatFee(it.da_thu)}
                                           </span>
                                         )}
-                                        <span className="font-bold text-[#DC2626]">
-                                          Còn: {formatFee(it.con_no)} đ
+                                        <span
+                                          className={`font-bold ${
+                                            it.con_no < 0 ? 'text-[#0F766E]' : 'text-[#DC2626]'
+                                          }`}
+                                        >
+                                          {it.con_no < 0
+                                            ? `Dư âm: -${formatFee(Math.abs(it.con_no))} đ`
+                                            : `Còn: ${formatFee(it.con_no)} đ`}
                                         </span>
                                       </div>
                                     </div>

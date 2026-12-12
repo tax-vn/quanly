@@ -1533,7 +1533,8 @@ export async function upsertAccountingTaxFilingDoc(
 
 // --- ACCOUNTING PERIODIC DEBTS ---
 function computeDebtStatus(tongPhi: number, daThu: number): AccountingDebtStatus {
-  if (tongPhi <= 0 || daThu >= tongPhi) return 'Đã thu đủ';
+  if (daThu > tongPhi) return 'Ứng trước';
+  if (tongPhi <= 0 || daThu === tongPhi) return 'Đã thu đủ';
   if (daThu > 0) return 'Thu một phần';
   return 'Chưa thu';
 }
@@ -1633,7 +1634,7 @@ export async function saveAccountingDebtDoc(
   const phiDinhKy = clampFee(payload.phi_dinh_ky);
   const phiPhatSinh = clampFee(payload.phi_phat_sinh);
   const tongPhi = clampFee(phiDinhKy + phiPhatSinh);
-  const daThu = Math.min(tongPhi, clampFee(payload.da_thu));
+  const daThu = clampFee(payload.da_thu);
   const trangThai = computeDebtStatus(tongPhi, daThu);
   const cleanInvoiceLink = clampStr(payload.invoice_link, 1000);
 
@@ -1700,14 +1701,20 @@ export async function saveAccountingDebtDoc(
     );
   }
 
+  const advanceAmt = Math.max(0, daThu - tongPhi);
   await writeAuditLog(user, {
     action: existingDebt ? 'update' : 'create',
     module: 'accounting',
     mst: payload.client.mst,
     ten_cty: payload.client.ten_cty,
-    summary: existingDebt
-      ? `Cập nhật công nợ kế toán ${payload.periodLabel} (tổng ${formatFee(tongPhi)} đ)`
-      : `Tạo khoản công nợ kế toán ${payload.periodLabel} (${formatFee(tongPhi)} đ)`,
+    summary:
+      advanceAmt > 0
+        ? existingDebt
+          ? `Cập nhật ứng trước kế toán ${payload.periodLabel} (khách ứng trước ${formatFee(advanceAmt)} đ)`
+          : `Ghi nhận khách ứng trước phí dịch vụ ${payload.periodLabel} (${formatFee(advanceAmt)} đ)`
+        : existingDebt
+        ? `Cập nhật công nợ kế toán ${payload.periodLabel} (tổng ${formatFee(tongPhi)} đ)`
+        : `Tạo khoản công nợ kế toán ${payload.periodLabel} (${formatFee(tongPhi)} đ)`,
   });
 
   return docId;
@@ -1728,9 +1735,9 @@ export async function recordAccountingDebtPaymentDoc(
   const actor = getActorInfo(user);
   const path = `accountingDebts/${debt.docId}`;
   const tongPhi = clampFee(debt.tong_phi);
-  const cleanPaid = Math.min(tongPhi, clampFee(input.da_thu));
+  const cleanPaid = clampFee(input.da_thu);
   const nextStatus = computeDebtStatus(tongPhi, cleanPaid);
-  const remaining = Math.max(0, tongPhi - cleanPaid);
+  const remaining = tongPhi - cleanPaid;
 
   const updateData: Record<string, unknown> = {
     da_thu: cleanPaid,
@@ -1753,7 +1760,9 @@ export async function recordAccountingDebtPaymentDoc(
   }
 
   const summary =
-    nextStatus === 'Đã thu đủ'
+    remaining < 0
+      ? `Thu tiền & ghi nhận ứng trước ${debt.periodLabel} (+${formatFee(input.addedAmount)} đ, dư ứng trước ${formatFee(Math.abs(remaining))} đ)`
+      : nextStatus === 'Đã thu đủ'
       ? `Thu đủ công nợ kế toán ${debt.periodLabel} (+${formatFee(input.addedAmount)} đ, tổng ${formatFee(cleanPaid)} đ)`
       : input.addedAmount > 0
       ? `Thu một phần công nợ kế toán ${debt.periodLabel} +${formatFee(input.addedAmount)} đ (còn nợ ${formatFee(remaining)} đ)`
@@ -2002,6 +2011,7 @@ export interface ImportAccountingDebtsResult {
   updatedDebts: number;
   settledDebts: number;
   totalRemaining: number;
+  totalAdvance: number;
 }
 
 export async function importAccountingDebtsFromExcel(
@@ -2059,7 +2069,7 @@ export async function importAccountingDebtsFromExcel(
         sdt: existing.sdt || company.sdt,
         nhan_vien: existing.nhan_vien || company.nhan_vien,
       });
-    } else if (params.autoCreateMissingClients && company.netBalance > 0) {
+    } else if (params.autoCreateMissingClients && company.netBalance !== 0) {
       const newClientId = clientMstToDocId(company.mst);
       if (!plannedClientDocIds.has(newClientId)) {
         plannedClientDocIds.add(newClientId);
@@ -2141,6 +2151,7 @@ export async function importAccountingDebtsFromExcel(
   let updatedDebts = 0;
   let settledDebts = 0;
   let totalRemaining = 0;
+  let totalAdvance = 0;
 
   const customLabel = clampStr(params.consolidatedLabel || '', 80);
 
@@ -2155,12 +2166,15 @@ export async function importAccountingDebtsFromExcel(
         itemsToImport = [
           {
             ...company.consolidatedItem,
-            periodLabel: customLabel || company.consolidatedItem.periodLabel,
+            periodLabel:
+              company.netBalance < 0
+                ? company.consolidatedItem.periodLabel
+                : customLabel || company.consolidatedItem.periodLabel,
           },
         ];
       }
     } else if (params.importMode === 'summary_rows') {
-      itemsToImport = company.summaryItems.filter((it) => it.con_no > 0);
+      itemsToImport = company.summaryItems.filter((it) => it.con_no !== 0);
     } else {
       itemsToImport = company.fifoUnpaidItems;
     }
@@ -2173,11 +2187,15 @@ export async function importAccountingDebtsFromExcel(
       const phiDinhKy = clampFee(item.phi_dinh_ky);
       const phiPhatSinh = clampFee(item.phi_phat_sinh);
       const tongPhi = clampFee(phiDinhKy + phiPhatSinh);
-      const daThu = Math.min(tongPhi, clampFee(item.da_thu));
+      const daThu = clampFee(item.da_thu);
       const trangThai = computeDebtStatus(tongPhi, daThu);
-      const remaining = Math.max(0, tongPhi - daThu);
+      const remaining = tongPhi - daThu;
 
-      totalRemaining += remaining;
+      if (remaining > 0) {
+        totalRemaining += remaining;
+      } else if (remaining < 0) {
+        totalAdvance += Math.abs(remaining);
+      }
       activeUpsertedDocIds.add(docId);
 
       const existingDebt = existingDebtByDocId.get(docId);
@@ -2355,7 +2373,7 @@ export async function importAccountingDebtsFromExcel(
     module: 'accounting',
     mst: '',
     ten_cty: params.filename,
-    summary: `Cập nhật công nợ hiện có từ Excel (${modeLabel}): thêm ${createdDebts} khoản, cập nhật ${updatedDebts} khoản${settledDebts > 0 ? `, tất toán ${settledDebts} khoản` : ''}${createdClients > 0 ? `, tạo mới ${createdClients} KH` : ''} — tổng còn nợ ${formatFee(totalRemaining)} đ`,
+    summary: `Cập nhật công nợ hiện có từ Excel (${modeLabel}): thêm ${createdDebts} khoản, cập nhật ${updatedDebts} khoản${settledDebts > 0 ? `, tất toán ${settledDebts} khoản` : ''}${createdClients > 0 ? `, tạo mới ${createdClients} KH` : ''} — phải thu ${formatFee(totalRemaining)} đ${totalAdvance > 0 ? `, khách ứng trước ${formatFee(totalAdvance)} đ` : ''}`,
   });
 
   return {
@@ -2364,6 +2382,7 @@ export async function importAccountingDebtsFromExcel(
     updatedDebts,
     settledDebts,
     totalRemaining,
+    totalAdvance,
   };
 }
 

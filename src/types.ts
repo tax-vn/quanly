@@ -198,7 +198,7 @@ export interface AccountingTaxFiling {
   updatedAtMs?: number;
 }
 
-export type AccountingDebtStatus = 'Chưa thu' | 'Thu một phần' | 'Đã thu đủ';
+export type AccountingDebtStatus = 'Chưa thu' | 'Thu một phần' | 'Đã thu đủ' | 'Ứng trước';
 
 export interface AccountingDebt {
   docId?: string;

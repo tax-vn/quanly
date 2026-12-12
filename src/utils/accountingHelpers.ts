@@ -488,9 +488,9 @@ export interface UnifiedDebtItem {
   description: string;
   tong_phi: number;
   da_thu: number;
-  con_no: number;
+  con_no: number; // > 0: phải thu (dư Nợ), 0: đã thu đủ, < 0: khách ứng trước (dư Có)
   paidPct: number;
-  trang_thai: 'Chưa thu' | 'Thu một phần' | 'Đã thu đủ';
+  trang_thai: 'Chưa thu' | 'Thu một phần' | 'Đã thu đủ' | 'Ứng trước';
   ngay_thu: string;
   ghi_chu: string;
   invoice_link: string;
@@ -535,11 +535,24 @@ export function buildUnifiedAccountingDebts(
     const nm = normalizeMst(d.mst);
     const matchedClient = clientById.get(d.clientId) || (nm ? clientByMst.get(nm) : undefined);
     const tong = Math.max(0, d.tong_phi || d.phi_dinh_ky + d.phi_phat_sinh);
-    const paid = Math.min(tong, Math.max(0, d.da_thu || 0));
-    const remaining = Math.max(0, tong - paid);
+    const paid = Math.max(0, d.da_thu || 0);
+    const remaining = tong - paid;
     const paidPct = tong > 0 ? Math.min(100, Math.round((paid / tong) * 100)) : 100;
     const status: UnifiedDebtItem['trang_thai'] =
-      remaining <= 0 ? 'Đã thu đủ' : paid > 0 ? 'Thu một phần' : 'Chưa thu';
+      remaining < 0
+        ? 'Ứng trước'
+        : remaining === 0
+        ? 'Đã thu đủ'
+        : paid > 0
+        ? 'Thu một phần'
+        : 'Chưa thu';
+
+    const description =
+      tong === 0 && paid > 0
+        ? `Khách ứng trước phí dịch vụ (${d.periodLabel})`
+        : d.phi_phat_sinh > 0
+        ? `Phí dịch vụ ${d.periodLabel} + phát sinh ${formatFee(d.phi_phat_sinh)} đ`
+        : `Phí dịch vụ kế toán ${d.periodLabel}`;
 
     list.push({
       source: 'accounting',
@@ -553,10 +566,7 @@ export function buildUnifiedAccountingDebts(
       periodKey: d.periodKey,
       periodLabel: d.periodLabel,
       han_thu: d.han_thu,
-      description:
-        d.phi_phat_sinh > 0
-          ? `Phí dịch vụ ${d.periodLabel} + phát sinh ${formatFee(d.phi_phat_sinh)} đ`
-          : `Phí dịch vụ kế toán ${d.periodLabel}`,
+      description,
       tong_phi: tong,
       da_thu: paid,
       con_no: remaining,
@@ -658,13 +668,29 @@ export function buildSingleDebtReminderMessage(item: UnifiedDebtItem): string {
     item.source === 'accounting'
       ? `phí dịch vụ kế toán ${item.periodLabel}`
       : `phí hồ sơ ${item.periodLabel}`;
+  const invoiceNote =
+    item.invoice_link && isSafeHttpUrl(item.invoice_link)
+      ? `- Bản chụp hóa đơn / chứng từ: ${item.invoice_link}\n`
+      : '';
+
+  if (item.con_no < 0) {
+    const advanceAmt = Math.abs(item.con_no);
+    const feeDetail =
+      item.tong_phi > 0
+        ? ` (Phí phát sinh ${formatFee(item.tong_phi)} VNĐ, đã nhận ${formatFee(item.da_thu)} VNĐ)`
+        : '';
+    return (
+      `Kính chào ${greeting},\n` +
+      `Bên em xin gửi xác nhận số dư ứng trước ${sourceDesc} của ${item.ten_cty} (MST: ${item.mst}):\n` +
+      `- Số tiền khách hàng đang ứng trước (dư Có): ${formatFee(advanceAmt)} VNĐ${feeDetail}.\n` +
+      invoiceNote +
+      `Số tiền ứng trước này sẽ được tự động cấn trừ vào các kỳ phí dịch vụ tiếp theo. Trân trọng cảm ơn!`
+    );
+  }
+
   const paidNote =
     item.da_thu > 0
       ? ` (Tổng phí ${formatFee(item.tong_phi)} VNĐ, đã thanh toán ${formatFee(item.da_thu)} VNĐ)`
-      : '';
-  const invoiceNote =
-    item.invoice_link && isSafeHttpUrl(item.invoice_link)
-      ? `- Bản chụp hóa đơn: ${item.invoice_link}\n`
       : '';
   return (
     `Kính chào ${greeting},\n` +
@@ -677,14 +703,30 @@ export function buildSingleDebtReminderMessage(item: UnifiedDebtItem): string {
 
 export function buildConsolidatedDebtReminderMessage(group: GroupedMstDebtSummary): string {
   const greeting = group.ten_khach ? `Anh/Chị ${group.ten_khach}` : 'Anh/Chị';
-  const unpaidItems = group.items.filter((i) => i.con_no > 0);
-  const lines = unpaidItems.map((i, idx) => {
+  const nonZeroItems = group.items.filter((i) => i.con_no !== 0);
+  const lines = nonZeroItems.map((i, idx) => {
     const label =
       i.source === 'accounting'
-        ? `Phí dịch vụ kế toán ${i.periodLabel}`
+        ? i.con_no < 0
+          ? `Ứng trước (${i.periodLabel})`
+          : `Phí dịch vụ kế toán ${i.periodLabel}`
         : `Hồ sơ phát sinh: ${i.periodLabel}`;
-    return `${idx + 1}. ${label}: ${formatFee(i.con_no)} VNĐ`;
+    const amtText =
+      i.con_no < 0
+        ? `-${formatFee(Math.abs(i.con_no))} VNĐ (Khách ứng trước)`
+        : `${formatFee(i.con_no)} VNĐ`;
+    return `${idx + 1}. ${label}: ${amtText}`;
   });
+
+  if (group.totalRemainingDebt < 0) {
+    return (
+      `Kính chào ${greeting},\n` +
+      `Bên em xin gửi bảng đối chiếu công nợ hiện tại của ${group.ten_cty} (MST: ${group.mst}):\n` +
+      `${lines.join('\n')}\n` +
+      `=> Số dư khách hàng còn ứng trước sau đối trừ: ${formatFee(Math.abs(group.totalRemainingDebt))} VNĐ (sẽ cấn trừ vào kỳ phí tiếp theo).\n` +
+      `Trân trọng cảm ơn Anh/Chị!`
+    );
+  }
 
   return (
     `Kính chào ${greeting},\n` +
@@ -1509,12 +1551,14 @@ export function exportAccountingDebtsExcel(
     'SĐT': g.sdt,
     'Nhân viên': g.nhan_vien,
     'Số khoản Kế toán': g.accountingCount,
-    'Nợ phí định kỳ Kế toán': g.accountingRemainingDebt,
+    'Số dư Kế toán (+/-)': g.accountingRemainingDebt,
     'Số khoản từ Công việc': g.jobsCount,
     'Nợ kéo từ Công việc': g.jobsRemainingDebt,
     'Tổng phí': g.totalFee,
-    'Đã thu': g.totalPaid,
-    'Tổng còn nợ': g.totalRemainingDebt,
+    'Đã thu / Ứng trước': g.totalPaid,
+    'Phải thu (Dư Nợ)': g.totalRemainingDebt > 0 ? g.totalRemainingDebt : 0,
+    'Khách ứng trước (Dư Có)': g.totalRemainingDebt < 0 ? Math.abs(g.totalRemainingDebt) : 0,
+    'Số dư thuần (+/-)': g.totalRemainingDebt,
   }));
 
   const detailRows = items.map((i, idx) => ({
@@ -1529,7 +1573,9 @@ export function exportAccountingDebtsExcel(
     'Hạn thu / Ngày': i.han_thu ? formatDateDisplay(i.han_thu) : '',
     'Tổng phí': i.tong_phi,
     'Đã thu': i.da_thu,
-    'Còn nợ': i.con_no,
+    'Phải thu (Dư Nợ)': i.con_no > 0 ? i.con_no : 0,
+    'Khách ứng trước (Dư Có)': i.con_no < 0 ? Math.abs(i.con_no) : 0,
+    'Còn nợ / Dư âm (+/-)': i.con_no,
     'Trạng thái': i.trang_thai,
     'Ngày thu gần nhất': i.ngay_thu ? formatDateDisplay(i.ngay_thu) : '',
     'Link bản chụp hóa đơn': i.invoice_link || '',
@@ -1549,7 +1595,9 @@ export function exportAccountingDebtsExcel(
     { wch: 18 },
     { wch: 20 },
     { wch: 16 },
-    { wch: 16 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 22 },
     { wch: 18 },
   ];
   XLSX.utils.book_append_sheet(wb, ws1, 'Tong_Hop_MST');
@@ -1567,9 +1615,12 @@ export function exportAccountingDebtsExcel(
     { wch: 14 },
     { wch: 15 },
     { wch: 15 },
-    { wch: 15 },
+    { wch: 18 },
+    { wch: 22 },
+    { wch: 20 },
     { wch: 15 },
     { wch: 16 },
+    { wch: 28 },
     { wch: 28 },
   ];
   XLSX.utils.book_append_sheet(wb, ws2, 'Chi_Tiet_Cong_No');
@@ -1641,6 +1692,7 @@ export interface DebtExcelParseResult {
   overpaidCompaniesCount: number;
   missingClientsCount: number;
   totalRemainingDebt: number;
+  totalAdvanceAmount: number;
   warnings: string[];
 }
 
@@ -1906,6 +1958,7 @@ export async function parseAccountingDebtExcelFile(
       overpaidCompaniesCount: 0,
       missingClientsCount: 0,
       totalRemainingDebt: 0,
+      totalAdvanceAmount: 0,
       warnings: [
         'Không tìm thấy dòng tiêu đề có cột Mã số / MST và cột Công nợ (hoặc Tổng phí / Còn nợ) trong file Excel.',
       ],
@@ -2098,19 +2151,28 @@ export async function parseAccountingDebtExcelFile(
         colPaid >= 0
           ? Math.max(0, parseSignedVietnameseAmount(getRaw(r, colPaid) || getFmt(r, colPaid)))
           : 0;
-      const remVal =
+      const signedRemVal =
         colRemaining >= 0
-          ? Math.max(
-              0,
-              parseSignedVietnameseAmount(getRaw(r, colRemaining) || getFmt(r, colRemaining))
-            )
-          : Math.max(0, totalVal - paidVal);
+          ? parseSignedVietnameseAmount(getRaw(r, colRemaining) || getFmt(r, colRemaining))
+          : totalVal - paidVal;
 
-      const effectiveTotal = totalVal > 0 ? totalVal : remVal + paidVal;
-      const effectivePaid = Math.min(effectiveTotal, paidVal);
-      const effectiveRemaining = Math.max(0, effectiveTotal - effectivePaid);
+      let effectiveTotal = totalVal;
+      let effectivePaid = paidVal;
+      if (colTotalFee >= 0 && colPaid >= 0) {
+        effectiveTotal = totalVal;
+        effectivePaid = paidVal;
+      } else if (colRemaining >= 0) {
+        if (signedRemVal < 0) {
+          effectiveTotal = totalVal;
+          effectivePaid = totalVal + Math.abs(signedRemVal);
+        } else {
+          effectiveTotal = totalVal > 0 ? totalVal : signedRemVal + paidVal;
+          effectivePaid = Math.max(0, effectiveTotal - signedRemVal);
+        }
+      }
+      const effectiveRemaining = effectiveTotal - effectivePaid;
 
-      if (effectiveTotal === 0 && effectiveRemaining === 0) continue;
+      if (effectiveTotal === 0 && effectivePaid === 0 && effectiveRemaining === 0) continue;
 
       const periodText = (colPeriod >= 0 ? getFmt(r, colPeriod) : '') || descRaw;
       const info = extractPeriodInfoFromDescription(periodText, dateIso);
@@ -2134,7 +2196,10 @@ export async function parseAccountingDebtExcelFile(
       group.summaryItems.push({
         periodType: info.periodType,
         periodKey,
-        periodLabel: info.periodLabel,
+        periodLabel:
+          effectiveTotal === 0 && effectivePaid > 0 && !periodText
+            ? 'Ứng trước phí dịch vụ'
+            : info.periodLabel,
         han_thu: dateIso,
         phi_dinh_ky: info.isRecurringFee ? effectiveTotal : 0,
         phi_phat_sinh: info.isRecurringFee ? 0 : effectiveTotal,
@@ -2147,9 +2212,12 @@ export async function parseAccountingDebtExcelFile(
 
       group.totalCharges += effectiveTotal;
       group.totalCredits += effectivePaid;
-      group.chargeCount += 1;
+      if (effectiveTotal > 0) group.chargeCount += 1;
       if (effectivePaid > 0) group.paymentCount += 1;
       if (dateIso && dateIso > group.latestChargeDate) group.latestChargeDate = dateIso;
+      if (effectivePaid > 0 && dateIso && dateIso > group.latestPaymentDate) {
+        group.latestPaymentDate = dateIso;
+      }
     } else {
       // Running ledger format (+/- signed CôngNợ column)
       const amountColIdx = colLedgerAmount >= 0 ? colLedgerAmount : colRemaining;
@@ -2191,6 +2259,7 @@ export async function parseAccountingDebtExcelFile(
   let overpaidCompaniesCount = 0;
   let missingClientsCount = 0;
   let totalRemainingDebt = 0;
+  let totalAdvanceAmount = 0;
 
   groups.forEach((group) => {
     // Sort chronologically: date asc -> numeric STT asc -> original Excel row asc
@@ -2259,11 +2328,35 @@ export async function parseAccountingDebtExcelFile(
           ghi_chu: fullNote,
         });
       }
+    } else if (detectedFormat === 'ledger' && netBalance < 0) {
+      const advanceAmt = Math.abs(netBalance);
+      const lastCreditRow = [...group.ledgerRows].reverse().find((r) => r.amount < 0);
+      const advanceNote = [
+        `Khách ứng trước từ Excel (${file.name}): Phát sinh ${formatFee(group.totalCharges)} đ · Đã thanh toán/ứng ${formatFee(group.totalCredits)} đ`,
+        lastCreditRow?.description ? `Đợt gần nhất: ${lastCreditRow.description}` : '',
+      ]
+        .filter(Boolean)
+        .join('. ')
+        .slice(0, 500);
+
+      fifoUnpaidItems.push({
+        periodType: 'quarter',
+        periodKey: 'XL_UNG_TRUOC',
+        periodLabel: 'Ứng trước phí dịch vụ',
+        han_thu: group.latestPaymentDate || getTodayIsoDate(),
+        phi_dinh_ky: 0,
+        phi_phat_sinh: 0,
+        tong_phi: 0,
+        da_thu: advanceAmt,
+        con_no: -advanceAmt,
+        ngay_thu: group.latestPaymentDate || getTodayIsoDate(),
+        ghi_chu: advanceNote,
+      });
     }
 
     const effectiveUnpaidItems =
       detectedFormat === 'summary'
-        ? group.summaryItems.filter((it) => it.con_no > 0)
+        ? group.summaryItems.filter((it) => it.con_no !== 0)
         : fifoUnpaidItems;
 
     let consolidatedItem: ParsedDebtItemDraft | null = null;
@@ -2293,6 +2386,25 @@ export async function parseAccountingDebtExcelFile(
         ngay_thu: '',
         ghi_chu: summaryNote,
       };
+    } else if (netBalance < 0) {
+      const advanceAmt = Math.abs(netBalance);
+      const summaryNote = `Chốt ứng trước từ Excel (${file.name}): Phát sinh ${formatFee(group.totalCharges)} đ · Đã TT/ứng ${formatFee(group.totalCredits)} đ`.slice(
+        0,
+        500
+      );
+      consolidatedItem = {
+        periodType: 'quarter',
+        periodKey: 'XL_UNG_TRUOC',
+        periodLabel: 'Ứng trước hiện có (Excel)',
+        han_thu: group.latestPaymentDate || getTodayIsoDate(),
+        phi_dinh_ky: 0,
+        phi_phat_sinh: 0,
+        tong_phi: 0,
+        da_thu: advanceAmt,
+        con_no: -advanceAmt,
+        ngay_thu: group.latestPaymentDate || getTodayIsoDate(),
+        ghi_chu: summaryNote,
+      };
     }
 
     if (netBalance > 0) {
@@ -2303,6 +2415,8 @@ export async function parseAccountingDebtExcelFile(
       settledCompaniesCount += 1;
     } else {
       overpaidCompaniesCount += 1;
+      totalAdvanceAmount += Math.abs(netBalance);
+      if (!group.existingClient) missingClientsCount += 1;
     }
 
     companies.push({
@@ -2336,7 +2450,7 @@ export async function parseAccountingDebtExcelFile(
 
   if (overpaidCompaniesCount > 0) {
     warnings.push(
-      `Có ${overpaidCompaniesCount} doanh nghiệp đang có số dư âm (trả dư / bù trừ vượt phát sinh) — sẽ được bỏ qua khi tạo khoản phải thu.`
+      `Phát hiện ${overpaidCompaniesCount} doanh nghiệp đang ứng trước phí dịch vụ (dư nợ âm, tổng ${formatFee(totalAdvanceAmount)} đ) — đã sẵn sàng nhập để theo dõi và cấn trừ kỳ sau.`
     );
   }
   if (skippedRows > 0) {
@@ -2355,6 +2469,7 @@ export async function parseAccountingDebtExcelFile(
     overpaidCompaniesCount,
     missingClientsCount,
     totalRemainingDebt,
+    totalAdvanceAmount,
     warnings,
   };
 }

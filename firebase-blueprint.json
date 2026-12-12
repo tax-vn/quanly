@@ -707,7 +707,7 @@
         "tong_phi": { "type": "number" },
         "da_thu": { "type": "number" },
         "ngay_thu": { "type": "string", "maxLength": 32 },
-        "trang_thai": { "type": "string", "enum": ["Chưa thu", "Thu một phần", "Đã thu đủ"] },
+        "trang_thai": { "type": "string", "enum": ["Chưa thu", "Thu một phần", "Đã thu đủ", "Ứng trước"] },
         "ghi_chu": { "type": "string", "maxLength": 500 },
         "invoice_link": {
           "type": "string",

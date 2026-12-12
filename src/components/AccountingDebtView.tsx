@@ -20,6 +20,7 @@ import {
   Search,
   Trash2,
   Upload,
+  Wallet,
   X,
 } from 'lucide-react';
 import {
@@ -150,7 +151,9 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
 }) => {
   const [viewMode, setViewMode] = useState<'detail' | 'grouped'>('detail');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'accounting' | 'jobs'>('all');
-  const [statusFilter, setStatusFilter] = useState<'unpaid' | 'all' | 'paid'>('unpaid');
+  const [statusFilter, setStatusFilter] = useState<'open' | 'unpaid' | 'advance' | 'all' | 'paid'>(
+    'open'
+  );
   const [periodFilter, setPeriodFilter] = useState<string>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
@@ -205,14 +208,16 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   const [batchFeeOverrides, setBatchFeeOverrides] = useState<Record<string, string>>({});
   const [isGeneratingBatch, setIsGeneratingBatch] = useState(false);
 
-  // Single add/edit accounting debt modal
+  // Single add/edit accounting debt or customer prepayment modal
   const [debtFormModalOpen, setDebtFormModalOpen] = useState(false);
+  const [debtFormMode, setDebtFormMode] = useState<'fee' | 'advance'>('fee');
   const [editingDebt, setEditingDebt] = useState<AccountingDebt | null>(null);
   const [debtForm, setDebtForm] = useState({
     clientId: '',
     periodType: 'quarter' as 'month' | 'quarter',
     year: defQuarter.year,
     periodNumber: defQuarter.periodNumber,
+    customLabel: '',
     han_thu: getBillingDueDateIso('quarter', defQuarter.year, defQuarter.periodNumber),
     phi_dinh_ky: '',
     phi_phat_sinh: '',
@@ -266,8 +271,10 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     return allUnifiedItems
       .filter((item) => {
         if (sourceFilter !== 'all' && item.source !== sourceFilter) return false;
+        if (statusFilter === 'open' && item.con_no === 0) return false;
         if (statusFilter === 'unpaid' && item.con_no <= 0) return false;
-        if (statusFilter === 'paid' && item.con_no > 0) return false;
+        if (statusFilter === 'advance' && item.con_no >= 0) return false;
+        if (statusFilter === 'paid' && item.con_no !== 0) return false;
         if (periodFilter !== 'all') {
           if (item.source === 'accounting' && item.periodKey !== periodFilter) return false;
           if (item.source === 'jobs' && sourceFilter === 'accounting') return false;
@@ -282,12 +289,18 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
         return true;
       })
       .sort((a, b) => {
-        if (b.con_no !== a.con_no) return b.con_no - a.con_no;
+        // Positive receivables first (largest first), then negative advances (largest advance first), then 0
+        const aRank = a.con_no > 0 ? 0 : a.con_no < 0 ? 1 : 2;
+        const bRank = b.con_no > 0 ? 0 : b.con_no < 0 ? 1 : 2;
+        if (aRank !== bRank) return aRank - bRank;
+        if (aRank === 0 && b.con_no !== a.con_no) return b.con_no - a.con_no;
+        if (aRank === 1 && a.con_no !== b.con_no) return a.con_no - b.con_no;
         return a.ten_cty.localeCompare(b.ten_cty, 'vi');
       });
   }, [allUnifiedItems, sourceFilter, statusFilter, periodFilter, staffFilter, searchTerm]);
 
   const groupedByMst = useMemo(() => groupUnifiedDebtsByMst(filteredItems), [filteredItems]);
+  const allGroupedByMst = useMemo(() => groupUnifiedDebtsByMst(allUnifiedItems), [allUnifiedItems]);
 
   // Selection helpers for bulk deleting accounting debts
   const selectableFilteredDebts = useMemo(
@@ -342,35 +355,63 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     });
   };
 
+  // Dual-sided TK 131 KPIs:
+  // Within the SAME MST, advances offset receivables automatically.
+  // Across DIFFERENT MSTs, Phải thu (Dư Nợ > 0) and Khách ứng trước (Dư Có < 0) are strictly separated.
   const kpis = useMemo(() => {
-    let totalRemaining = 0;
-    let accountingRemaining = 0;
+    let totalReceivable = 0;
+    let totalAdvance = 0;
+    let receivableCompanyCount = 0;
+    let advanceCompanyCount = 0;
+
+    for (const group of allGroupedByMst) {
+      if (group.totalRemainingDebt > 0) {
+        totalReceivable += group.totalRemainingDebt;
+        receivableCompanyCount += 1;
+      } else if (group.totalRemainingDebt < 0) {
+        totalAdvance += Math.abs(group.totalRemainingDebt);
+        advanceCompanyCount += 1;
+      }
+    }
+
+    let accountingReceivable = 0;
+    let accountingAdvance = 0;
     let jobsRemaining = 0;
     let totalPaid = 0;
     let jobsCount = 0;
     let accountingUnpaidCount = 0;
+    let accountingAdvanceCount = 0;
 
     for (const item of allUnifiedItems) {
-      totalRemaining += item.con_no;
       totalPaid += item.da_thu;
       if (item.source === 'accounting') {
-        accountingRemaining += item.con_no;
-        if (item.con_no > 0) accountingUnpaidCount += 1;
-      } else {
+        if (item.con_no > 0) {
+          accountingReceivable += item.con_no;
+          accountingUnpaidCount += 1;
+        } else if (item.con_no < 0) {
+          accountingAdvance += Math.abs(item.con_no);
+          accountingAdvanceCount += 1;
+        }
+      } else if (item.con_no > 0) {
         jobsRemaining += item.con_no;
-        if (item.con_no > 0) jobsCount += 1;
+        jobsCount += 1;
       }
     }
 
     return {
-      totalRemaining,
-      accountingRemaining,
+      totalReceivable,
+      totalAdvance,
+      receivableCompanyCount,
+      advanceCompanyCount,
+      accountingReceivable,
+      accountingAdvance,
       jobsRemaining,
       totalPaid,
       jobsCount,
       accountingUnpaidCount,
+      accountingAdvanceCount,
     };
-  }, [allUnifiedItems]);
+  }, [allUnifiedItems, allGroupedByMst]);
 
   const copyMessage = (text: string, key: string, label: string) => {
     navigator.clipboard?.writeText(text).then(() => {
@@ -465,22 +506,36 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     }
   };
 
-  // Add / Edit single accounting debt modal
-  const openAddDebtModal = () => {
+  // Add / Edit single accounting debt or customer prepayment modal
+  const openAddDebtModal = (mode: 'fee' | 'advance' = 'fee') => {
     const firstActive = clients.find((c) => c.trang_thai === 'Đang phục vụ') || clients[0];
     const pType: 'month' | 'quarter' = firstActive?.chu_ky_phi === 'Tháng' ? 'month' : 'quarter';
     const def = getDefaultTaxPeriod(pType);
+    const todayIso = getTodayIsoDate();
     setEditingDebt(null);
+    setDebtFormMode(mode);
     setDebtForm({
       clientId: firstActive?.docId || '',
       periodType: pType,
       year: def.year,
       periodNumber: def.periodNumber,
-      han_thu: getBillingDueDateIso(pType, def.year, def.periodNumber),
-      phi_dinh_ky: firstActive?.phi_dich_vu ? formatFee(firstActive.phi_dich_vu) : '',
+      customLabel:
+        mode === 'advance'
+          ? `Ứng trước phí dịch vụ (${formatDateDisplay(todayIso)})`
+          : '',
+      han_thu:
+        mode === 'advance'
+          ? todayIso
+          : getBillingDueDateIso(pType, def.year, def.periodNumber),
+      phi_dinh_ky:
+        mode === 'advance'
+          ? ''
+          : firstActive?.phi_dich_vu
+          ? formatFee(firstActive.phi_dich_vu)
+          : '',
       phi_phat_sinh: '',
       da_thu: '',
-      ngay_thu: '',
+      ngay_thu: mode === 'advance' ? todayIso : '',
       ghi_chu: '',
       invoice_link: '',
     });
@@ -491,12 +546,15 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     const match = debt.periodKey.match(/^(\d{4})-(M|Q)(\d{1,2})$/);
     const y = match ? Number(match[1]) : defQuarter.year;
     const num = match ? Number(match[3]) : defQuarter.periodNumber;
+    const isPureAdvance = debt.tong_phi === 0 && debt.da_thu > 0;
     setEditingDebt(debt);
+    setDebtFormMode(isPureAdvance ? 'advance' : 'fee');
     setDebtForm({
       clientId: debt.clientId,
       periodType: debt.periodType,
       year: y,
       periodNumber: num,
+      customLabel: debt.periodLabel || '',
       han_thu: debt.han_thu || '',
       phi_dinh_ky: debt.phi_dinh_ky ? formatFee(debt.phi_dinh_ky) : '',
       phi_phat_sinh: debt.phi_phat_sinh ? formatFee(debt.phi_phat_sinh) : '',
@@ -520,12 +578,53 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       onNotify('Link Google Drive hóa đơn không hợp lệ (cần bắt đầu bằng https://)', 'warning');
       return;
     }
+
+    if (debtFormMode === 'advance') {
+      const advanceAmount = parseFee(debtForm.da_thu);
+      if (advanceAmount <= 0) {
+        onNotify('Vui lòng nhập số tiền khách ứng trước lớn hơn 0', 'warning');
+        return;
+      }
+      const receivedDate = debtForm.ngay_thu || getTodayIsoDate();
+      const pKey = editingDebt
+        ? editingDebt.periodKey
+        : `UT_${Date.now().toString(36).toUpperCase()}`;
+      const pLabel =
+        debtForm.customLabel.trim() ||
+        `Ứng trước phí dịch vụ (${formatDateDisplay(receivedDate)})`;
+
+      setIsSavingDebt(true);
+      try {
+        await onSaveDebt(
+          {
+            client,
+            periodType: client.chu_ky_phi === 'Tháng' ? 'month' : 'quarter',
+            periodKey: pKey,
+            periodLabel: pLabel,
+            han_thu: receivedDate,
+            phi_dinh_ky: 0,
+            phi_phat_sinh: 0,
+            da_thu: advanceAmount,
+            ngay_thu: receivedDate,
+            ghi_chu: debtForm.ghi_chu,
+            invoice_link: cleanInvoiceLink,
+          },
+          editingDebt
+        );
+        setDebtFormModalOpen(false);
+      } finally {
+        setIsSavingDebt(false);
+      }
+      return;
+    }
+
     const pKey = editingDebt
       ? editingDebt.periodKey
       : buildPeriodKey(debtForm.periodType, debtForm.year, debtForm.periodNumber);
     const pLabel = editingDebt
       ? editingDebt.periodLabel
       : formatPeriodLabel(debtForm.periodType, debtForm.year, debtForm.periodNumber);
+    const paidAmount = parseFee(debtForm.da_thu);
 
     setIsSavingDebt(true);
     try {
@@ -538,8 +637,8 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
           han_thu: debtForm.han_thu,
           phi_dinh_ky: parseFee(debtForm.phi_dinh_ky),
           phi_phat_sinh: parseFee(debtForm.phi_phat_sinh),
-          da_thu: parseFee(debtForm.da_thu),
-          ngay_thu: debtForm.ngay_thu,
+          da_thu: paidAmount,
+          ngay_thu: paidAmount > 0 ? debtForm.ngay_thu || getTodayIsoDate() : debtForm.ngay_thu,
           ghi_chu: debtForm.ghi_chu,
           invoice_link: cleanInvoiceLink,
         },
@@ -551,7 +650,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     }
   };
 
-  // Partial payment modal handlers
+  // Partial payment (or overpayment -> customer advance) modal handlers
   const openAccountingPayment = (debt: AccountingDebt) => {
     const remaining = Math.max(0, debt.tong_phi - debt.da_thu);
     setPaymentTarget(debt);
@@ -570,7 +669,8 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       return;
     }
     const added = parseFee(paymentAddInput);
-    const nextPaid = Math.min(paymentTarget.tong_phi, paymentTarget.da_thu + added);
+    // Do NOT cap at tong_phi so overpayments automatically record a negative advance balance
+    const nextPaid = paymentTarget.da_thu + added;
     setIsSavingPayment(true);
     try {
       await onRecordAccountingPayment(paymentTarget, {
@@ -634,36 +734,40 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
 
   return (
     <div className="space-y-5">
-      {/* 4 KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
-        <div
-          className={`border rounded-xl p-4 ${
-            kpis.totalRemaining > 0
-              ? 'bg-[#FFF1F2]/60 border-[#FECDD3]'
-              : 'bg-white border-[#E2E8F0]'
+      {/* 5 Dual-sided TK 131 KPI Summary Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
+        <button
+          type="button"
+          onClick={() => setStatusFilter((p) => (p === 'unpaid' ? 'open' : 'unpaid'))}
+          className={`text-left border rounded-xl p-4 transition-colors ${
+            statusFilter === 'unpaid'
+              ? 'bg-[#FFF1F2] border-[#FB7185]'
+              : kpis.totalReceivable > 0
+              ? 'bg-[#FFF1F2]/60 border-[#FECDD3] hover:border-[#FDA4AF]'
+              : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
           }`}
         >
           <div
             className={`text-xs font-medium ${
-              kpis.totalRemaining > 0 ? 'text-[#BE123C] font-semibold' : 'text-[#64748B]'
+              kpis.totalReceivable > 0 ? 'text-[#BE123C] font-semibold' : 'text-[#64748B]'
             }`}
           >
-            Tổng công nợ còn phải thu
+            Phải thu khách hàng (Dư Nợ)
           </div>
           <div className="mt-1.5 flex items-baseline gap-1.5">
             <span
-              className={`text-2xl font-bold font-mono tabular-nums ${
-                kpis.totalRemaining > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
+              className={`text-xl font-bold font-mono tabular-nums ${
+                kpis.totalReceivable > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
               }`}
             >
-              {formatFee(kpis.totalRemaining)}
+              {formatFee(kpis.totalReceivable)}
             </span>
             <span className="text-xs text-[#64748B]">VNĐ</span>
           </div>
           <div className="mt-1 text-[11px] text-[#64748B] tabular-nums">
-            {kpis.accountingUnpaidCount} kỳ kế toán · {kpis.jobsCount} hồ sơ kéo từ Công việc
+            {kpis.receivableCompanyCount} DN còn nợ · đã cấn trừ cùng MST
           </div>
-        </div>
+        </button>
 
         <button
           type="button"
@@ -676,8 +780,8 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
         >
           <div className="text-xs font-medium text-[#64748B]">Nợ phí định kỳ Kế toán</div>
           <div className="mt-1.5 flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono tabular-nums text-[#0F172A]">
-              {formatFee(kpis.accountingRemaining)}
+            <span className="text-xl font-bold font-mono tabular-nums text-[#0F172A]">
+              {formatFee(kpis.accountingReceivable)}
             </span>
             <span className="text-xs text-[#64748B]">VNĐ</span>
           </div>
@@ -696,11 +800,11 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
           }`}
         >
           <div className="flex items-center justify-between text-xs font-medium text-[#B45309]">
-            <span>Kéo tự động từ Công việc & KH</span>
+            <span>Kéo từ Công việc & KH</span>
             <Briefcase className="w-3.5 h-3.5 shrink-0" />
           </div>
           <div className="mt-1.5 flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono tabular-nums text-[#B45309]">
+            <span className="text-xl font-bold font-mono tabular-nums text-[#B45309]">
               {formatFee(kpis.jobsRemaining)}
             </span>
             <span className="text-xs text-[#64748B]">VNĐ</span>
@@ -710,16 +814,42 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
           </div>
         </button>
 
+        <button
+          type="button"
+          onClick={() => setStatusFilter((p) => (p === 'advance' ? 'open' : 'advance'))}
+          className={`text-left border rounded-xl p-4 transition-colors ${
+            statusFilter === 'advance'
+              ? 'bg-[#CCFBF1]/60 border-[#0F766E]'
+              : kpis.totalAdvance > 0
+              ? 'bg-[#F0FDFA]/70 border-[#99F6E4] hover:border-[#5EEAD4]'
+              : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
+          <div className="flex items-center justify-between text-xs font-semibold text-[#0F766E]">
+            <span>Khách ứng trước (Dư âm)</span>
+            <Wallet className="w-3.5 h-3.5 shrink-0" />
+          </div>
+          <div className="mt-1.5 flex items-baseline gap-1.5">
+            <span className="text-xl font-bold font-mono tabular-nums text-[#0F766E]">
+              {kpis.totalAdvance > 0 ? `-${formatFee(kpis.totalAdvance)}` : '0'}
+            </span>
+            <span className="text-xs text-[#64748B]">VNĐ</span>
+          </div>
+          <div className="mt-1 text-[11px] text-[#0F766E]/80 tabular-nums">
+            {kpis.advanceCompanyCount} DN · {kpis.accountingAdvanceCount} khoản ứng trước
+          </div>
+        </button>
+
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-4">
           <div className="text-xs font-medium text-[#64748B]">Tổng đã thu (đã ghi nhận)</div>
           <div className="mt-1.5 flex items-baseline gap-1.5">
-            <span className="text-2xl font-bold font-mono tabular-nums text-[#16A34A]">
+            <span className="text-xl font-bold font-mono tabular-nums text-[#16A34A]">
               {formatFee(kpis.totalPaid)}
             </span>
             <span className="text-xs text-[#64748B]">VNĐ</span>
           </div>
           <div className="mt-1 text-[11px] text-[#64748B]">
-            Thu từng phần tự động trừ công nợ
+            Bao gồm tiền thu phí & ứng trước
           </div>
         </div>
       </div>
@@ -801,7 +931,18 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
 
             <button
               type="button"
-              onClick={openAddDebtModal}
+              onClick={() => openAddDebtModal('advance')}
+              disabled={clients.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
+              title="Ghi nhận khách hàng ứng trước tiền phí dịch vụ (số dư âm)"
+            >
+              <Wallet className="w-3.5 h-3.5 shrink-0" />
+              <span>Khách ứng trước</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => openAddDebtModal('fee')}
               disabled={clients.length === 0}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap disabled:opacity-50"
             >
@@ -954,12 +1095,16 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
 
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'unpaid' | 'all' | 'paid')}
+            onChange={(e) =>
+              setStatusFilter(e.target.value as 'open' | 'unpaid' | 'advance' | 'all' | 'paid')
+            }
             className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
           >
-            <option value="unpaid">Đang còn nợ</option>
+            <option value="open">Còn nợ &amp; Ứng trước (≠ 0)</option>
+            <option value="unpaid">Chỉ đang còn nợ (&gt; 0)</option>
+            <option value="advance">Chỉ khách ứng trước (Dư âm &lt; 0)</option>
+            <option value="paid">Đã thu đủ (= 0)</option>
             <option value="all">Tất cả trạng thái</option>
-            <option value="paid">Đã thu đủ</option>
           </select>
 
           {periodOptions.length > 0 && (
@@ -1073,7 +1218,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                         <th className="py-2.5 px-3 whitespace-nowrap">Kỳ / Hạn thu</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng phí</th>
                         <th className="py-2.5 px-3 text-right whitespace-nowrap">Đã thu</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Còn nợ</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Còn nợ / Dư âm</th>
                         <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
                       </tr>
                     </thead>
@@ -1089,6 +1234,8 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                             className={`transition-colors ${
                               isChecked
                                 ? 'bg-[#EFF6FF]/65'
+                                : item.con_no < 0
+                                ? 'bg-[#F0FDFA]/55 hover:bg-[#CCFBF1]/45'
                                 : item.con_no > 0
                                 ? item.source === 'jobs'
                                   ? 'bg-[#FFFBEB]/35 hover:bg-[#FEF3C7]/40'
@@ -1118,11 +1265,17 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                               </div>
                               <div
                                 className={`text-[11px] font-semibold mt-0.5 ${
-                                  item.source === 'jobs' ? 'text-[#B45309]' : 'text-[#0F766E]'
+                                  item.source === 'jobs'
+                                    ? 'text-[#B45309]'
+                                    : item.con_no < 0
+                                    ? 'text-[#0F766E]'
+                                    : 'text-[#1D4ED8]'
                                 }`}
                               >
                                 {item.source === 'jobs'
                                   ? 'Từ Công việc & KH'
+                                  : item.con_no < 0
+                                  ? 'Khách ứng trước (TK 131)'
                                   : 'Phí định kỳ Kế toán'}
                               </div>
                             </td>
@@ -1211,13 +1364,27 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                           <td className="py-3 px-3 align-top text-right whitespace-nowrap">
                             <div
                               className={`font-mono tabular-nums font-bold ${
-                                item.con_no > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                                item.con_no > 0
+                                  ? 'text-[#DC2626]'
+                                  : item.con_no < 0
+                                  ? 'text-[#0F766E]'
+                                  : 'text-[#16A34A]'
                               }`}
                             >
-                              {item.con_no > 0 ? formatFee(item.con_no) : '0'}
+                              {item.con_no > 0
+                                ? formatFee(item.con_no)
+                                : item.con_no < 0
+                                ? `-${formatFee(Math.abs(item.con_no))}`
+                                : '0'}
                             </div>
-                            <div className="text-[10.5px] text-[#64748B] mt-0.5">
-                              {item.trang_thai}
+                            <div
+                              className={`text-[10.5px] mt-0.5 ${
+                                item.con_no < 0
+                                  ? 'text-[#0F766E] font-semibold'
+                                  : 'text-[#64748B]'
+                              }`}
+                            >
+                              {item.con_no < 0 ? 'Ứng trước (Dư âm)' : item.trang_thai}
                             </div>
                           </td>
 
@@ -1255,13 +1422,35 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                 </>
                               )}
 
+                              {item.con_no < 0 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    copyMessage(
+                                      buildSingleDebtReminderMessage(item),
+                                      copyId,
+                                      'tin nhắn xác nhận tiền ứng trước'
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0F766E] bg-white hover:bg-[#F0FDFA] border border-[#99F6E4] rounded-md transition-colors whitespace-nowrap"
+                                  title="Chép tin nhắn xác nhận tiền khách ứng trước"
+                                >
+                                  {copiedKey === copyId ? (
+                                    <Check className="w-3 h-3 text-[#16A34A]" />
+                                  ) : (
+                                    <MessageSquareText className="w-3 h-3" />
+                                  )}
+                                  <span>{copiedKey === copyId ? 'Đã chép' : 'Xác nhận ứng'}</span>
+                                </button>
+                              )}
+
                               {item.source === 'accounting' && item.accountingDebt && (
                                 <>
                                   <button
                                     type="button"
                                     onClick={() => openEditDebtModal(item.accountingDebt!)}
                                     className="p-1.5 text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md"
-                                    title="Chỉnh sửa khoản thu"
+                                    title="Chỉnh sửa khoản thu / ứng trước"
                                   >
                                     <Pencil className="w-3.5 h-3.5" />
                                   </button>
@@ -1269,7 +1458,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                     type="button"
                                     onClick={() => onDeleteDebt(item.accountingDebt!)}
                                     className="p-1.5 text-[#64748B] hover:text-[#DC2626] hover:bg-[#FFF1F2] rounded-md"
-                                    title="Xóa khoản thu"
+                                    title="Xóa khoản thu / ứng trước"
                                   >
                                     <Trash2 className="w-3.5 h-3.5" />
                                   </button>
@@ -1282,21 +1471,42 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                     })}
                   </tbody>
                   <tfoot className="bg-[#F8FAFC] border-t border-[#E2E8F0]">
-                    <tr className="text-xs font-semibold text-[#0F172A]">
-                      <td colSpan={4} className="py-3 px-4 text-right">
-                        TỔNG CỘNG ({filteredItems.length} khoản):
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums">
-                        {formatFee(filteredItems.reduce((s, i) => s + i.tong_phi, 0))}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-[#16A34A]">
-                        {formatFee(filteredItems.reduce((s, i) => s + i.da_thu, 0))}
-                      </td>
-                      <td className="py-3 px-3 text-right font-mono tabular-nums text-sm font-bold text-[#DC2626]">
-                        {formatFee(filteredItems.reduce((s, i) => s + i.con_no, 0))}
-                      </td>
-                      <td className="py-3 px-4 text-right text-[#64748B]">VNĐ</td>
-                    </tr>
+                    {(() => {
+                      const sumFee = filteredItems.reduce((s, i) => s + i.tong_phi, 0);
+                      const sumPaid = filteredItems.reduce((s, i) => s + i.da_thu, 0);
+                      const sumReceivable = filteredItems.reduce(
+                        (s, i) => s + (i.con_no > 0 ? i.con_no : 0),
+                        0
+                      );
+                      const sumAdvance = filteredItems.reduce(
+                        (s, i) => s + (i.con_no < 0 ? Math.abs(i.con_no) : 0),
+                        0
+                      );
+                      return (
+                        <tr className="text-xs font-semibold text-[#0F172A]">
+                          <td colSpan={4} className="py-3 px-4 text-right align-top">
+                            TỔNG CỘNG ({filteredItems.length} khoản):
+                          </td>
+                          <td className="py-3 px-3 text-right align-top font-mono tabular-nums">
+                            {formatFee(sumFee)}
+                          </td>
+                          <td className="py-3 px-3 text-right align-top font-mono tabular-nums text-[#16A34A]">
+                            {formatFee(sumPaid)}
+                          </td>
+                          <td className="py-3 px-3 text-right align-top font-mono tabular-nums whitespace-nowrap">
+                            <div className="text-sm font-bold text-[#DC2626]">
+                              {formatFee(sumReceivable)}
+                            </div>
+                            {sumAdvance > 0 && (
+                              <div className="text-[11px] font-bold text-[#0F766E] mt-0.5">
+                                Ứng trước: -{formatFee(sumAdvance)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right align-top text-[#64748B]">VNĐ</td>
+                        </tr>
+                      );
+                    })()}
                   </tfoot>
                 </table>
               </div>
@@ -1324,10 +1534,10 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                     <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                       <th className="py-2.5 pl-4 pr-2 w-8" />
                       <th className="py-2.5 px-3 whitespace-nowrap">MST / Doanh nghiệp</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Nợ Phí Kế toán</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Phí Kế toán (+/-)</th>
                       <th className="py-2.5 px-3 text-right whitespace-nowrap">Nợ Công việc & KH</th>
                       <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng đã thu</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng còn nợ</th>
+                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng còn nợ / Dư âm</th>
                       <th className="py-2.5 px-4 text-right whitespace-nowrap">Đối chiếu</th>
                     </tr>
                   </thead>
@@ -1337,7 +1547,15 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                       const msgKey = `grp-${group.normalizedMst}`;
                       return (
                         <React.Fragment key={group.normalizedMst}>
-                          <tr className={isExp ? 'bg-[#F8FAFC]' : 'hover:bg-[#F8FAFC]/80'}>
+                          <tr
+                            className={
+                              isExp
+                                ? 'bg-[#F8FAFC]'
+                                : group.totalRemainingDebt < 0
+                                ? 'bg-[#F0FDFA]/45 hover:bg-[#CCFBF1]/35'
+                                : 'hover:bg-[#F8FAFC]/80'
+                            }
+                          >
                             <td className="py-3 pl-4 pr-2 align-top">
                               <button
                                 type="button"
@@ -1370,11 +1588,19 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                               )}
                             </td>
                             <td className="py-3 px-3 align-top text-right font-mono tabular-nums whitespace-nowrap">
-                              <div className="font-medium text-[#0F172A]">
-                                {formatFee(group.accountingRemainingDebt)}
+                              <div
+                                className={`font-medium ${
+                                  group.accountingRemainingDebt < 0
+                                    ? 'text-[#0F766E] font-semibold'
+                                    : 'text-[#0F172A]'
+                                }`}
+                              >
+                                {group.accountingRemainingDebt < 0
+                                  ? `-${formatFee(Math.abs(group.accountingRemainingDebt))}`
+                                  : formatFee(group.accountingRemainingDebt)}
                               </div>
                               <div className="text-[11px] text-[#64748B]">
-                                {group.accountingCount} kỳ
+                                {group.accountingCount} khoản
                               </div>
                             </td>
                             <td className="py-3 px-3 align-top text-right font-mono tabular-nums whitespace-nowrap">
@@ -1392,29 +1618,67 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                             <td className="py-3 px-3 align-top text-right font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
                               {formatFee(group.totalPaid)}
                             </td>
-                            <td className="py-3 px-3 align-top text-right font-mono tabular-nums text-sm font-bold text-[#DC2626] whitespace-nowrap">
-                              {formatFee(group.totalRemainingDebt)}
+                            <td className="py-3 px-3 align-top text-right font-mono tabular-nums whitespace-nowrap">
+                              <div
+                                className={`text-sm font-bold ${
+                                  group.totalRemainingDebt > 0
+                                    ? 'text-[#DC2626]'
+                                    : group.totalRemainingDebt < 0
+                                    ? 'text-[#0F766E]'
+                                    : 'text-[#16A34A]'
+                                }`}
+                              >
+                                {group.totalRemainingDebt > 0
+                                  ? formatFee(group.totalRemainingDebt)
+                                  : group.totalRemainingDebt < 0
+                                  ? `-${formatFee(Math.abs(group.totalRemainingDebt))}`
+                                  : '0'}
+                              </div>
+                              {group.totalRemainingDebt < 0 && (
+                                <div className="text-[10.5px] font-semibold text-[#0F766E]">
+                                  Khách ứng trước
+                                </div>
+                              )}
+                              {group.totalRemainingDebt === 0 && (
+                                <div className="text-[10.5px] text-[#16A34A]">Đã bù trừ hết</div>
+                              )}
                             </td>
                             <td className="py-3 px-4 align-top text-right whitespace-nowrap">
-                              {group.totalRemainingDebt > 0 && (
+                              {group.totalRemainingDebt !== 0 && (
                                 <button
                                   type="button"
                                   onClick={() =>
                                     copyMessage(
                                       buildConsolidatedDebtReminderMessage(group),
                                       msgKey,
-                                      'tin nhắn nhắc tổng công nợ theo MST'
+                                      group.totalRemainingDebt < 0
+                                        ? 'tin nhắn xác nhận số dư ứng trước'
+                                        : 'tin nhắn nhắc tổng công nợ theo MST'
                                     )
                                   }
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-[#0F172A] bg-white hover:bg-[#EFF6FF] hover:text-[#1D4ED8] border border-[#E2E8F0] rounded-md transition-colors whitespace-nowrap"
+                                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-white border rounded-md transition-colors whitespace-nowrap ${
+                                    group.totalRemainingDebt < 0
+                                      ? 'text-[#0F766E] border-[#99F6E4] hover:bg-[#F0FDFA]'
+                                      : 'text-[#0F172A] border-[#E2E8F0] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]'
+                                  }`}
                                 >
                                   {copiedKey === msgKey ? (
                                     <Check className="w-3.5 h-3.5 text-[#16A34A]" />
                                   ) : (
-                                    <MessageSquareText className="w-3.5 h-3.5 text-[#1D4ED8]" />
+                                    <MessageSquareText
+                                      className={`w-3.5 h-3.5 ${
+                                        group.totalRemainingDebt < 0
+                                          ? 'text-[#0F766E]'
+                                          : 'text-[#1D4ED8]'
+                                      }`}
+                                    />
                                   )}
                                   <span>
-                                    {copiedKey === msgKey ? 'Đã chép' : 'Chép tin nhắc gộp'}
+                                    {copiedKey === msgKey
+                                      ? 'Đã chép'
+                                      : group.totalRemainingDebt < 0
+                                      ? 'Chép xác nhận ứng'
+                                      : 'Chép tin nhắc gộp'}
                                   </span>
                                 </button>
                               )}
@@ -1432,8 +1696,8 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                         <th className="py-2 px-3">Kỳ / Nội dung</th>
                                         <th className="py-2 px-3 text-right">Tổng phí</th>
                                         <th className="py-2 px-3 text-right">Đã thu</th>
-                                        <th className="py-2 px-3 text-right">Còn nợ</th>
-                                        <th className="py-2 px-3 text-right">Thu tiền</th>
+                                        <th className="py-2 px-3 text-right">Còn nợ / Dư âm</th>
+                                        <th className="py-2 px-3 text-right">Trạng thái / Thu</th>
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-[#F1F5F9]">
@@ -1502,8 +1766,18 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                           <td className="py-2 px-3 text-right font-mono tabular-nums text-[#16A34A]">
                                             {formatFee(sub.da_thu)}
                                           </td>
-                                          <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-[#DC2626]">
-                                            {formatFee(sub.con_no)}
+                                          <td
+                                            className={`py-2 px-3 text-right font-mono tabular-nums font-bold ${
+                                              sub.con_no > 0
+                                                ? 'text-[#DC2626]'
+                                                : sub.con_no < 0
+                                                ? 'text-[#0F766E]'
+                                                : 'text-[#16A34A]'
+                                            }`}
+                                          >
+                                            {sub.con_no < 0
+                                              ? `-${formatFee(Math.abs(sub.con_no))}`
+                                              : formatFee(sub.con_no)}
                                           </td>
                                           <td className="py-2 px-3 text-right whitespace-nowrap">
                                             {sub.con_no > 0 ? (
@@ -1515,6 +1789,10 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                                 <Banknote className="w-3 h-3" />
                                                 <span>Thu tiền</span>
                                               </button>
+                                            ) : sub.con_no < 0 ? (
+                                              <span className="text-[#0F766E] font-semibold">
+                                                Khách ứng trước
+                                              </span>
                                             ) : (
                                               <span className="text-[#16A34A] font-medium">
                                                 Đã thu đủ
@@ -1744,14 +2022,20 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       )}
 
       {/* ================================================================ */}
-      {/* MODAL 2: ADD / EDIT SINGLE ACCOUNTING DEBT                       */}
+      {/* MODAL 2: ADD / EDIT SINGLE ACCOUNTING DEBT OR CUSTOMER ADVANCE   */}
       {/* ================================================================ */}
       {debtFormModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
-          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-lg overflow-hidden shadow-xl">
-            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between shrink-0">
               <h3 className="text-sm font-semibold text-[#0F172A]">
-                {editingDebt ? 'Chỉnh sửa khoản công nợ kế toán' : 'Thêm khoản thu phí kế toán'}
+                {editingDebt
+                  ? debtFormMode === 'advance'
+                    ? 'Chỉnh sửa khoản khách ứng trước'
+                    : 'Chỉnh sửa khoản công nợ kế toán'
+                  : debtFormMode === 'advance'
+                  ? 'Ghi nhận khách ứng trước phí dịch vụ'
+                  : 'Thêm khoản thu phí kế toán'}
               </h3>
               <button
                 type="button"
@@ -1762,7 +2046,59 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
               </button>
             </div>
 
-            <form onSubmit={handleSaveSingleDebt} className="p-5 space-y-4">
+            <form onSubmit={handleSaveSingleDebt} className="p-5 space-y-4 overflow-y-auto">
+              {/* Mode switcher when creating new */}
+              {!editingDebt && (
+                <div className="grid grid-cols-2 gap-2 p-1 bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const c = clients.find((item) => item.docId === debtForm.clientId);
+                      setDebtFormMode('fee');
+                      setDebtForm((prev) => ({
+                        ...prev,
+                        phi_dinh_ky:
+                          prev.phi_dinh_ky || (c?.phi_dich_vu ? formatFee(c.phi_dich_vu) : ''),
+                        han_thu: getBillingDueDateIso(
+                          prev.periodType,
+                          prev.year,
+                          prev.periodNumber
+                        ),
+                      }));
+                    }}
+                    className={`py-1.5 px-3 text-xs font-semibold rounded-md transition-colors ${
+                      debtFormMode === 'fee'
+                        ? 'bg-white text-[#1D4ED8] shadow-xs'
+                        : 'text-[#64748B] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    Khoản phí phải thu
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const todayIso = getTodayIsoDate();
+                      setDebtFormMode('advance');
+                      setDebtForm((prev) => ({
+                        ...prev,
+                        customLabel:
+                          prev.customLabel ||
+                          `Ứng trước phí dịch vụ (${formatDateDisplay(todayIso)})`,
+                        ngay_thu: prev.ngay_thu || todayIso,
+                        han_thu: prev.ngay_thu || todayIso,
+                      }));
+                    }}
+                    className={`py-1.5 px-3 text-xs font-semibold rounded-md transition-colors ${
+                      debtFormMode === 'advance'
+                        ? 'bg-white text-[#0F766E] shadow-xs'
+                        : 'text-[#64748B] hover:text-[#0F172A]'
+                    }`}
+                  >
+                    Khách ứng trước (Dư âm)
+                  </button>
+                </div>
+              )}
+
               <div>
                 <label className="block text-xs font-medium text-[#334155] mb-1">
                   Doanh nghiệp khách hàng
@@ -1775,7 +2111,10 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                     setDebtForm((prev) => ({
                       ...prev,
                       clientId: e.target.value,
-                      phi_dinh_ky: c?.phi_dich_vu ? formatFee(c.phi_dich_vu) : prev.phi_dinh_ky,
+                      phi_dinh_ky:
+                        debtFormMode === 'fee' && c?.phi_dich_vu
+                          ? formatFee(c.phi_dich_vu)
+                          : prev.phi_dinh_ky,
                     }));
                   }}
                   className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg disabled:bg-[#F8FAFC]"
@@ -1788,141 +2127,232 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                 </select>
               </div>
 
-              {!editingDebt && (
-                <div className="grid grid-cols-3 gap-3">
+              {debtFormMode === 'advance' ? (
+                <>
                   <div>
-                    <label className="block text-xs font-medium text-[#334155] mb-1">Loại kỳ</label>
-                    <select
-                      value={debtForm.periodType}
-                      onChange={(e) => {
-                        const t = e.target.value as 'month' | 'quarter';
-                        const d = getDefaultTaxPeriod(t);
-                        setDebtForm((p) => ({
-                          ...p,
-                          periodType: t,
-                          year: d.year,
-                          periodNumber: d.periodNumber,
-                          han_thu: getBillingDueDateIso(t, d.year, d.periodNumber),
-                        }));
-                      }}
-                      className="w-full px-2.5 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
-                    >
-                      <option value="quarter">Quý</option>
-                      <option value="month">Tháng</option>
-                    </select>
+                    <label className="block text-xs font-medium text-[#334155] mb-1">
+                      Nội dung / Đợt ứng trước
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={100}
+                      value={debtForm.customLabel}
+                      onChange={(e) =>
+                        setDebtForm((p) => ({ ...p, customLabel: e.target.value }))
+                      }
+                      placeholder="VD: Ứng trước phí dịch vụ năm 2026 / Quý 2-4"
+                      className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#0F766E]"
+                    />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#334155] mb-1">Kỳ số</label>
-                    <select
-                      value={debtForm.periodNumber}
-                      onChange={(e) => {
-                        const num = Number(e.target.value);
-                        setDebtForm((p) => ({
-                          ...p,
-                          periodNumber: num,
-                          han_thu: getBillingDueDateIso(p.periodType, p.year, num),
-                        }));
-                      }}
-                      className="w-full px-2.5 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
-                    >
-                      {debtForm.periodType === 'quarter'
-                        ? [1, 2, 3, 4].map((q) => (
-                            <option key={q} value={q}>
-                              Quý {q}
-                            </option>
-                          ))
-                        : Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
-                            <option key={m} value={m}>
-                              Tháng {String(m).padStart(2, '0')}
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#334155] mb-1">
+                        Số tiền khách ứng trước (VNĐ)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={debtForm.da_thu}
+                        onChange={(e) => {
+                          const n = parseFee(e.target.value);
+                          setDebtForm((p) => ({ ...p, da_thu: n > 0 ? formatFee(n) : '' }));
+                        }}
+                        placeholder="VD: 6.000.000"
+                        className="w-full px-3 py-2 text-xs font-mono font-semibold tabular-nums text-[#0F766E] bg-white border border-[#99F6E4] rounded-lg focus:outline-none focus:border-[#0F766E]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#334155] mb-1">
+                        Ngày nhận tiền
+                      </label>
+                      <input
+                        type="date"
+                        value={debtForm.ngay_thu}
+                        onChange={(e) =>
+                          setDebtForm((p) => ({
+                            ...p,
+                            ngay_thu: e.target.value,
+                            han_thu: e.target.value,
+                          }))
+                        }
+                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                      />
+                    </div>
+                  </div>
+
+                  {parseFee(debtForm.da_thu) > 0 && (
+                    <div className="p-3 bg-[#F0FDFA] border border-[#99F6E4] rounded-lg text-xs text-[#0F766E]">
+                      <div className="font-semibold">
+                        Số dư ghi nhận: -{formatFee(parseFee(debtForm.da_thu))} VNĐ (Khách ứng trước)
+                      </div>
+                      <div className="text-[11px] mt-0.5 text-[#115E59]">
+                        Hệ thống tách riêng ở thẻ &ldquo;Khách ứng trước (Dư âm)&rdquo; và tự động cấn trừ với các kỳ phí kế toán cùng MST khi xem chế độ Gộp theo MST.
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
+                  {!editingDebt && (
+                    <div className="grid grid-cols-3 gap-3">
+                      <div>
+                        <label className="block text-xs font-medium text-[#334155] mb-1">
+                          Loại kỳ
+                        </label>
+                        <select
+                          value={debtForm.periodType}
+                          onChange={(e) => {
+                            const t = e.target.value as 'month' | 'quarter';
+                            const d = getDefaultTaxPeriod(t);
+                            setDebtForm((p) => ({
+                              ...p,
+                              periodType: t,
+                              year: d.year,
+                              periodNumber: d.periodNumber,
+                              han_thu: getBillingDueDateIso(t, d.year, d.periodNumber),
+                            }));
+                          }}
+                          className="w-full px-2.5 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                        >
+                          <option value="quarter">Quý</option>
+                          <option value="month">Tháng</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#334155] mb-1">
+                          Kỳ số
+                        </label>
+                        <select
+                          value={debtForm.periodNumber}
+                          onChange={(e) => {
+                            const num = Number(e.target.value);
+                            setDebtForm((p) => ({
+                              ...p,
+                              periodNumber: num,
+                              han_thu: getBillingDueDateIso(p.periodType, p.year, num),
+                            }));
+                          }}
+                          className="w-full px-2.5 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                        >
+                          {debtForm.periodType === 'quarter'
+                            ? [1, 2, 3, 4].map((q) => (
+                                <option key={q} value={q}>
+                                  Quý {q}
+                                </option>
+                              ))
+                            : Array.from({ length: 12 }, (_, i) => i + 1).map((m) => (
+                                <option key={m} value={m}>
+                                  Tháng {String(m).padStart(2, '0')}
+                                </option>
+                              ))}
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-[#334155] mb-1">Năm</label>
+                        <select
+                          value={debtForm.year}
+                          onChange={(e) => {
+                            const y = Number(e.target.value);
+                            setDebtForm((p) => ({
+                              ...p,
+                              year: y,
+                              han_thu: getBillingDueDateIso(p.periodType, y, p.periodNumber),
+                            }));
+                          }}
+                          className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                        >
+                          {yearOptions.map((y) => (
+                            <option key={y} value={y}>
+                              {y}
                             </option>
                           ))}
-                    </select>
+                        </select>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#334155] mb-1">
+                        Phí định kỳ (VNĐ)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={debtForm.phi_dinh_ky}
+                        onChange={(e) => {
+                          const n = parseFee(e.target.value);
+                          setDebtForm((p) => ({ ...p, phi_dinh_ky: n > 0 ? formatFee(n) : '' }));
+                        }}
+                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#334155] mb-1">
+                        Phí phát sinh thêm (VNĐ)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={debtForm.phi_phat_sinh}
+                        onChange={(e) => {
+                          const n = parseFee(e.target.value);
+                          setDebtForm((p) => ({ ...p, phi_phat_sinh: n > 0 ? formatFee(n) : '' }));
+                        }}
+                        placeholder="0"
+                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
+                      />
+                    </div>
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium text-[#334155] mb-1">Năm</label>
-                    <select
-                      value={debtForm.year}
-                      onChange={(e) => {
-                        const y = Number(e.target.value);
-                        setDebtForm((p) => ({
-                          ...p,
-                          year: y,
-                          han_thu: getBillingDueDateIso(p.periodType, y, p.periodNumber),
-                        }));
-                      }}
-                      className="w-full px-2.5 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
-                    >
-                      {yearOptions.map((y) => (
-                        <option key={y} value={y}>
-                          {y}
-                        </option>
-                      ))}
-                    </select>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-medium text-[#334155] mb-1">
+                        Đã thu (VNĐ)
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="numeric"
+                        value={debtForm.da_thu}
+                        onChange={(e) => {
+                          const n = parseFee(e.target.value);
+                          setDebtForm((p) => ({ ...p, da_thu: n > 0 ? formatFee(n) : '' }));
+                        }}
+                        placeholder="0 (nhập lớn hơn tổng phí nếu thu dư)"
+                        className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-medium text-[#334155] mb-1">
+                        Hạn thu
+                      </label>
+                      <input
+                        type="date"
+                        value={debtForm.han_thu}
+                        onChange={(e) => setDebtForm((p) => ({ ...p, han_thu: e.target.value }))}
+                        className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                      />
+                    </div>
                   </div>
-                </div>
+
+                  {(() => {
+                    const tong = parseFee(debtForm.phi_dinh_ky) + parseFee(debtForm.phi_phat_sinh);
+                    const paid = parseFee(debtForm.da_thu);
+                    if (paid > tong) {
+                      return (
+                        <div className="p-2.5 bg-[#F0FDFA] border border-[#99F6E4] rounded-lg text-xs text-[#0F766E]">
+                          Đã thu vượt tổng phí → Tự động ghi nhận số dư âm (Khách ứng trước):{' '}
+                          <span className="font-mono font-bold">
+                            -{formatFee(paid - tong)} VNĐ
+                          </span>
+                        </div>
+                      );
+                    }
+                    return null;
+                  })()}
+                </>
               )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#334155] mb-1">
-                    Phí định kỳ (VNĐ)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={debtForm.phi_dinh_ky}
-                    onChange={(e) => {
-                      const n = parseFee(e.target.value);
-                      setDebtForm((p) => ({ ...p, phi_dinh_ky: n > 0 ? formatFee(n) : '' }));
-                    }}
-                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#334155] mb-1">
-                    Phí phát sinh thêm (VNĐ)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={debtForm.phi_phat_sinh}
-                    onChange={(e) => {
-                      const n = parseFee(e.target.value);
-                      setDebtForm((p) => ({ ...p, phi_phat_sinh: n > 0 ? formatFee(n) : '' }));
-                    }}
-                    placeholder="0"
-                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium text-[#334155] mb-1">
-                    Đã thu (VNĐ)
-                  </label>
-                  <input
-                    type="text"
-                    inputMode="numeric"
-                    value={debtForm.da_thu}
-                    onChange={(e) => {
-                      const n = parseFee(e.target.value);
-                      setDebtForm((p) => ({ ...p, da_thu: n > 0 ? formatFee(n) : '' }));
-                    }}
-                    placeholder="0"
-                    className="w-full px-3 py-2 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium text-[#334155] mb-1">Hạn thu</label>
-                  <input
-                    type="date"
-                    value={debtForm.han_thu}
-                    onChange={(e) => setDebtForm((p) => ({ ...p, han_thu: e.target.value }))}
-                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
-                  />
-                </div>
-              </div>
 
               <div>
                 <label className="block text-xs font-medium text-[#334155] mb-1">Ghi chú</label>
@@ -1930,7 +2360,11 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                   type="text"
                   value={debtForm.ghi_chu}
                   onChange={(e) => setDebtForm((p) => ({ ...p, ghi_chu: e.target.value }))}
-                  placeholder="VD: Gồm phí lập BCTC năm hoặc hẹn chuyển khoản ngày..."
+                  placeholder={
+                    debtFormMode === 'advance'
+                      ? 'VD: Khách CK trước phí 6 tháng / 1 năm qua Vietcombank...'
+                      : 'VD: Gồm phí lập BCTC năm hoặc hẹn chuyển khoản ngày...'
+                  }
                   className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
                 />
               </div>
@@ -1938,7 +2372,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
               <div>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <label className="text-xs font-medium text-[#334155]">
-                    Link Google Drive bản chụp hóa đơn
+                    Link Google Drive bản chụp hóa đơn / chứng từ
                   </label>
                   {debtForm.invoice_link.trim() && isSafeHttpUrl(debtForm.invoice_link.trim()) && (
                     <a
@@ -1985,9 +2419,17 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                 <button
                   type="submit"
                   disabled={isSavingDebt}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-60"
+                  className={`px-4 py-2 text-xs font-semibold text-white rounded-lg disabled:opacity-60 ${
+                    debtFormMode === 'advance'
+                      ? 'bg-[#0F766E] hover:bg-[#115E59]'
+                      : 'bg-[#1D4ED8] hover:bg-[#1E40AF]'
+                  }`}
                 >
-                  {isSavingDebt ? 'Đang lưu...' : 'Lưu khoản thu'}
+                  {isSavingDebt
+                    ? 'Đang lưu...'
+                    : debtFormMode === 'advance'
+                    ? 'Lưu khoản ứng trước'
+                    : 'Lưu khoản thu'}
                 </button>
               </div>
             </form>
@@ -2067,9 +2509,23 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                     const n = parseFee(e.target.value);
                     setPaymentAddInput(n > 0 ? formatFee(n) : '');
                   }}
-                  placeholder="Nhập số tiền khách vừa thanh toán"
+                  placeholder="Nhập số tiền khách vừa thanh toán (nhập dư sẽ tự ghi ứng trước)"
                   className="w-full px-3 py-2 text-sm font-mono font-semibold tabular-nums bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#16A34A]"
                 />
+                {(() => {
+                  const added = parseFee(paymentAddInput);
+                  const rem = Math.max(0, paymentTarget.tong_phi - paymentTarget.da_thu);
+                  if (added > rem) {
+                    const overpay = added - rem;
+                    return (
+                      <div className="mt-2 p-2.5 bg-[#F0FDFA] border border-[#99F6E4] rounded-lg text-[11.5px] text-[#0F766E]">
+                        Thu vượt còn nợ <span className="font-mono font-bold">+{formatFee(overpay)} VNĐ</span> → Phần dư sẽ tự động ghi nhận số dư âm{' '}
+                        <span className="font-mono font-bold">(-{formatFee(overpay)} VNĐ)</span> ở mục Khách ứng trước.
+                      </div>
+                    );
+                  }
+                  return null;
+                })()}
               </div>
 
               <div>
