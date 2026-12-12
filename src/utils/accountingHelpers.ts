@@ -520,8 +520,10 @@ export function buildUnifiedAccountingDebts(
   accountingDebts: AccountingDebt[],
   jobs: JobRecord[]
 ): UnifiedDebtItem[] {
+  const clientById = new Map<string, AccountingClient>();
   const clientByMst = new Map<string, AccountingClient>();
   for (const c of accountingClients) {
+    if (c.docId) clientById.set(c.docId, c);
     const nm = normalizeMst(c.mst);
     if (nm) clientByMst.set(nm, c);
   }
@@ -529,6 +531,8 @@ export function buildUnifiedAccountingDebts(
   const list: UnifiedDebtItem[] = [];
 
   for (const d of accountingDebts) {
+    const nm = normalizeMst(d.mst);
+    const matchedClient = clientById.get(d.clientId) || (nm ? clientByMst.get(nm) : undefined);
     const tong = Math.max(0, d.tong_phi || d.phi_dinh_ky + d.phi_phat_sinh);
     const paid = Math.min(tong, Math.max(0, d.da_thu || 0));
     const remaining = Math.max(0, tong - paid);
@@ -539,12 +543,12 @@ export function buildUnifiedAccountingDebts(
     list.push({
       source: 'accounting',
       id: d.docId || accountingDebtDocId(d.clientId, d.periodKey),
-      mst: d.mst,
-      normalizedMst: normalizeMst(d.mst),
-      ten_cty: d.ten_cty,
-      ten_khach: d.ten_khach,
-      sdt: d.sdt,
-      nhan_vien: d.nhan_vien,
+      mst: matchedClient?.mst || d.mst,
+      normalizedMst: nm,
+      ten_cty: matchedClient?.ten_cty || d.ten_cty,
+      ten_khach: matchedClient?.ten_khach || d.ten_khach,
+      sdt: matchedClient?.sdt || d.sdt,
+      nhan_vien: matchedClient?.nhan_vien || d.nhan_vien,
       periodKey: d.periodKey,
       periodLabel: d.periodLabel,
       han_thu: d.han_thu,
@@ -917,9 +921,9 @@ export async function parseAccountingExcelFile(
     }
 
     if (row) {
-      const tenCty = pickCell(row, ['ten cong ty', 'ten cty', 'doanh nghiep', 'ten dn', 'company']);
+      const tenCty = pickCell(row, ['ten cong ty', 'ten cty', 'tenct', 'doanh nghiep', 'ten dn', 'company']);
       if (tenCty) draft.ten_cty = tenCty;
-      const tenKhach = pickCell(row, ['ten khach', 'khach hang', 'nguoi lien he', 'lien he']);
+      const tenKhach = pickCell(row, ['ten khach', 'khach hang', 'nguoi lien he', 'lien he', 'ddp', 'dai dien']);
       if (tenKhach) draft.ten_khach = tenKhach;
       const sdt = pickCell(row, ['sdt', 'so dien thoai', 'dien thoai', 'fone', 'phone', 'zalo']);
       if (sdt) draft.sdt = sdt;
