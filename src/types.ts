@@ -146,6 +146,8 @@ export interface AccountingClient {
   phi_dich_vu: number;
   custom_tax_types: string[];
   ghi_chu: string;
+  // Google Drive archive folder/file link for accounting data
+  drive_link?: string;
   // USB Token / Digital Signature tracking
   token_code: string;
   token_nha_cung_cap: string;
@@ -217,6 +219,7 @@ export interface AccountingDebt {
   ngay_thu: string;
   trang_thai: AccountingDebtStatus;
   ghi_chu: string;
+  invoice_link?: string;
   updatedByEmail?: string;
   updatedByName?: string;
   updatedAtMs?: number;

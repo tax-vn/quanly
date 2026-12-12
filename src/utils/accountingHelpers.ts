@@ -493,6 +493,7 @@ export interface UnifiedDebtItem {
   trang_thai: 'Chưa thu' | 'Thu một phần' | 'Đã thu đủ';
   ngay_thu: string;
   ghi_chu: string;
+  invoice_link: string;
   accountingDebt?: AccountingDebt;
   jobIndex?: number;
   job?: JobRecord;
@@ -563,6 +564,7 @@ export function buildUnifiedAccountingDebts(
       trang_thai: status,
       ngay_thu: d.ngay_thu || '',
       ghi_chu: d.ghi_chu || '',
+      invoice_link: d.invoice_link || '',
       accountingDebt: d,
     });
   }
@@ -597,6 +599,7 @@ export function buildUnifiedAccountingDebts(
       trang_thai: debtInfo.paidAmount > 0 ? 'Thu một phần' : 'Chưa thu',
       ngay_thu: job.ngay_thu || '',
       ghi_chu: job.ghi_chu_no || job.ghi_chu || '',
+      invoice_link: '',
       jobIndex,
       job,
     });
@@ -659,10 +662,15 @@ export function buildSingleDebtReminderMessage(item: UnifiedDebtItem): string {
     item.da_thu > 0
       ? ` (Tổng phí ${formatFee(item.tong_phi)} VNĐ, đã thanh toán ${formatFee(item.da_thu)} VNĐ)`
       : '';
+  const invoiceNote =
+    item.invoice_link && isSafeHttpUrl(item.invoice_link)
+      ? `- Bản chụp hóa đơn: ${item.invoice_link}\n`
+      : '';
   return (
     `Kính chào ${greeting},\n` +
     `Bên em xin gửi thông báo đối chiếu ${sourceDesc} của ${item.ten_cty} (MST: ${item.mst}):\n` +
     `- Số tiền còn thanh toán: ${formatFee(item.con_no)} VNĐ${paidNote}.\n` +
+    invoiceNote +
     `Nhờ Anh/Chị sắp xếp chuyển khoản giúp bên em trong thời gian sớm nhất nhé. Trân trọng cảm ơn!`
   );
 }
@@ -809,6 +817,7 @@ export interface ParsedExcelClientDraft {
   chu_ky_phi: AccountingFilingCycle;
   phi_dich_vu: number;
   ghi_chu: string;
+  drive_link: string;
   token_code: string;
   token_nha_cung_cap: string;
   token_serial: string;
@@ -908,6 +917,7 @@ export async function parseAccountingExcelFile(
         chu_ky_phi: existing?.chu_ky_phi || 'Quý',
         phi_dich_vu: existing?.phi_dich_vu || 0,
         ghi_chu: existing?.ghi_chu || '',
+        drive_link: existing?.drive_link || '',
         token_code: existing?.token_code || '',
         token_nha_cung_cap: existing?.token_nha_cung_cap || '',
         token_serial: existing?.token_serial || '',
@@ -957,6 +967,23 @@ export async function parseAccountingExcelFile(
 
       const ghiChu = pickCell(row, ['ghi chu chung', 'ghi chu dn', 'ghi chu']);
       if (ghiChu && !draft.ghi_chu) draft.ghi_chu = ghiChu;
+
+      const driveLink = pickCell(row, [
+        'link drive',
+        'google drive',
+        'drive du lieu',
+        'du lieu ke toan',
+        'link du lieu',
+        'thu muc drive',
+        'drive',
+      ]);
+      if (driveLink) {
+        draft.drive_link = isSafeHttpUrl(driveLink)
+          ? driveLink
+          : !driveLink.includes('://') && driveLink.includes('.')
+          ? `https://${driveLink}`
+          : driveLink;
+      }
 
       // Token columns (separate physical USB label code vs CA certificate serial)
       const tokenCode = pickCell(row, [
@@ -1208,6 +1235,7 @@ export function downloadAccountingExcelTemplate(): void {
       'Ngày cấp Token': '01/04/2024',
       'Ngày hết hạn Token': '01/04/2027',
       'Ghi chú Token': 'Gói 3 năm',
+      'Link Drive dữ liệu': '',
       'Ghi chú': 'Hợp đồng trọn gói quý',
     },
     {
@@ -1229,6 +1257,7 @@ export function downloadAccountingExcelTemplate(): void {
       'Ngày cấp Token': '15/01/2025',
       'Ngày hết hạn Token': '15/01/2027',
       'Ghi chú Token': 'Khách tự cắm ký từ xa',
+      'Link Drive dữ liệu': '',
       'Ghi chú': '',
     },
   ];
@@ -1345,6 +1374,7 @@ export function exportAccountingClientsExcel(
       'Ngày hết hạn Token': c.token_ngay_het_han ? formatDateDisplay(c.token_ngay_het_han) : '',
       'Cảnh báo Token': tokenAlert.label,
       'Số TK Web': c.web_accounts.length,
+      'Link Drive dữ liệu': c.drive_link || '',
       'Ghi chú': c.ghi_chu,
     };
   });
@@ -1502,6 +1532,7 @@ export function exportAccountingDebtsExcel(
     'Còn nợ': i.con_no,
     'Trạng thái': i.trang_thai,
     'Ngày thu gần nhất': i.ngay_thu ? formatDateDisplay(i.ngay_thu) : '',
+    'Link bản chụp hóa đơn': i.invoice_link || '',
     'Ghi chú': i.ghi_chu,
   }));
 

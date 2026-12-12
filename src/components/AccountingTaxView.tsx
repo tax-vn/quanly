@@ -5,8 +5,10 @@ import {
   CalendarClock,
   CheckCircle2,
   FileSpreadsheet,
+  Filter,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   X,
 } from 'lucide-react';
@@ -104,7 +106,10 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
   const [onlyMatchingCycle, setOnlyMatchingCycle] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [staffFilter, setStaffFilter] = useState<string>('all');
-  const [completionFilter, setCompletionFilter] = useState<'all' | 'pending' | 'done'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'pending' | 'in_progress_group' | 'done' | TaxFilingStatus
+  >('all');
+  const [statusColumnScope, setStatusColumnScope] = useState<string>('required');
 
   const [localCustomCols, setLocalCustomCols] = useState<TaxColumnDef[]>(loadLocalCustomColumns);
   const [addColModalOpen, setAddColModalOpen] = useState(false);
@@ -232,6 +237,7 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
         client,
         filing,
         itemMap,
+        requiredCols,
         completedCount,
         totalRequired: requiredCols.length,
         inProgressCount,
@@ -241,7 +247,8 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
     });
   }, [activeClients, periodFilingMap, columns, activeRequiredCodes, tokenWarningDays]);
 
-  const filteredRows = useMemo(() => {
+  // Base rows filtered by cycle, staff, and search (used to compute live status counts)
+  const baseFilteredRows = useMemo(() => {
     const q = removeVietnameseTones(searchTerm.trim().toLowerCase());
     return allRows.filter((r) => {
       if (onlyMatchingCycle && periodType !== 'year') {
@@ -249,8 +256,6 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
         if (r.client.ky_ke_khai !== targetCycle) return false;
       }
       if (staffFilter !== 'all' && (r.client.nhan_vien || '').trim() !== staffFilter) return false;
-      if (completionFilter === 'done' && !r.isRowComplete) return false;
-      if (completionFilter === 'pending' && r.isRowComplete) return false;
       if (q) {
         const hay = removeVietnameseTones(
           `${r.client.mst} ${r.client.ten_cty} ${r.client.nhan_vien}`.toLowerCase()
@@ -259,16 +264,101 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
       }
       return true;
     });
-  }, [allRows, onlyMatchingCycle, periodType, staffFilter, completionFilter, searchTerm]);
+  }, [allRows, onlyMatchingCycle, periodType, staffFilter, searchTerm]);
+
+  const matchesRowStatusFilter = React.useCallback(
+    (
+      r: (typeof allRows)[number],
+      mode: 'all' | 'pending' | 'in_progress_group' | 'done' | TaxFilingStatus,
+      colScope: string
+    ): boolean => {
+      if (mode === 'all') return true;
+
+      if (colScope !== 'required' && colScope !== 'any') {
+        const cellStatus: TaxFilingStatus = r.itemMap.get(colScope)?.status || 'chua_lam';
+        if (mode === 'done') return isTaxItemComplete(cellStatus);
+        if (mode === 'pending') return !isTaxItemComplete(cellStatus);
+        if (mode === 'in_progress_group') {
+          return cellStatus === 'dang_lam' || cellStatus === 'cho_ky';
+        }
+        return cellStatus === mode;
+      }
+
+      const targetCols = colScope === 'any' ? columns : r.requiredCols;
+      const statuses = targetCols.map((c) => r.itemMap.get(c.code)?.status || 'chua_lam');
+
+      if (mode === 'done') {
+        return targetCols.length > 0 && statuses.every((s) => isTaxItemComplete(s));
+      }
+      if (mode === 'pending') {
+        return statuses.some((s) => !isTaxItemComplete(s));
+      }
+      if (mode === 'in_progress_group') {
+        return statuses.some((s) => s === 'dang_lam' || s === 'cho_ky');
+      }
+      return statuses.some((s) => s === mode);
+    },
+    [columns]
+  );
+
+  const filteredRows = useMemo(() => {
+    return baseFilteredRows.filter((r) =>
+      matchesRowStatusFilter(r, statusFilter, statusColumnScope)
+    );
+  }, [baseFilteredRows, statusFilter, statusColumnScope, matchesRowStatusFilter]);
+
+  const statusCounts = useMemo(() => {
+    const counts: Record<
+      'all' | 'pending' | 'in_progress_group' | 'done' | TaxFilingStatus,
+      number
+    > = {
+      all: baseFilteredRows.length,
+      pending: 0,
+      in_progress_group: 0,
+      done: 0,
+      chua_lam: 0,
+      dang_lam: 0,
+      cho_ky: 0,
+      da_nop: 0,
+      khong_phat_sinh: 0,
+    };
+
+    for (const r of baseFilteredRows) {
+      if (matchesRowStatusFilter(r, 'done', statusColumnScope)) counts.done += 1;
+      if (matchesRowStatusFilter(r, 'pending', statusColumnScope)) counts.pending += 1;
+      if (matchesRowStatusFilter(r, 'in_progress_group', statusColumnScope)) {
+        counts.in_progress_group += 1;
+      }
+      for (const st of TAX_STATUS_ORDER) {
+        if (matchesRowStatusFilter(r, st, statusColumnScope)) counts[st] += 1;
+      }
+    }
+    return counts;
+  }, [baseFilteredRows, statusColumnScope, matchesRowStatusFilter]);
 
   const summary = useMemo(() => {
-    const total = filteredRows.length;
-    const done = filteredRows.filter((r) => r.isRowComplete).length;
-    const inProgress = filteredRows.filter((r) => !r.isRowComplete && r.inProgressCount > 0).length;
+    const total = baseFilteredRows.length;
+    const done = baseFilteredRows.filter((r) => r.isRowComplete).length;
+    const inProgress = baseFilteredRows.filter((r) => !r.isRowComplete && r.inProgressCount > 0).length;
     const notStarted = total - done - inProgress;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
     return { total, done, inProgress, notStarted, pct };
-  }, [filteredRows]);
+  }, [baseFilteredRows]);
+
+  const hasActiveFilters =
+    statusFilter !== 'all' ||
+    statusColumnScope !== 'required' ||
+    staffFilter !== 'all' ||
+    onlyMatchingCycle ||
+    searchTerm.trim() !== '';
+
+  const resetFilters = () => {
+    setStatusFilter('all');
+    setStatusColumnScope('required');
+    setStaffFilter('all');
+    setOnlyMatchingCycle(false);
+    setSearchTerm('');
+  };
 
   const handleCycleCellStatus = async (
     client: AccountingClient,
@@ -505,7 +595,15 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
 
       {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4">
+        <button
+          type="button"
+          onClick={() => setStatusFilter('all')}
+          className={`text-left border rounded-xl p-4 transition-colors ${
+            statusFilter === 'all'
+              ? 'bg-white border-[#1D4ED8]'
+              : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
+          }`}
+        >
           <div className="text-xs font-medium text-[#64748B]">DN đang phục vụ ({periodLabel})</div>
           <div className="mt-1.5 flex items-baseline gap-2">
             <span className="text-2xl font-bold font-mono tabular-nums text-[#0F172A]">
@@ -515,13 +613,16 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
               · {summary.pct}% hoàn tất
             </span>
           </div>
-        </div>
+        </button>
 
         <button
           type="button"
-          onClick={() => setCompletionFilter((p) => (p === 'done' ? 'all' : 'done'))}
+          onClick={() => {
+            setStatusColumnScope('required');
+            setStatusFilter((p) => (p === 'done' ? 'all' : 'done'));
+          }}
           className={`text-left border rounded-xl p-4 transition-colors ${
-            completionFilter === 'done'
+            statusFilter === 'done'
               ? 'bg-[#F0FDF4] border-[#86EFAC]'
               : 'bg-white border-[#E2E8F0] hover:border-[#BBF7D0]'
           }`}
@@ -532,18 +633,32 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
           </div>
         </button>
 
-        <div className="bg-white border border-[#E2E8F0] rounded-xl p-4">
+        <button
+          type="button"
+          onClick={() => {
+            setStatusColumnScope('required');
+            setStatusFilter((p) => (p === 'in_progress_group' ? 'all' : 'in_progress_group'));
+          }}
+          className={`text-left border rounded-xl p-4 transition-colors ${
+            statusFilter === 'in_progress_group'
+              ? 'bg-[#EFF6FF] border-[#93C5FD]'
+              : 'bg-white border-[#E2E8F0] hover:border-[#BFDBFE]'
+          }`}
+        >
           <div className="text-xs font-medium text-[#1D4ED8]">Đang làm / Chờ khách ký</div>
           <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-[#1D4ED8]">
             {summary.inProgress}
           </div>
-        </div>
+        </button>
 
         <button
           type="button"
-          onClick={() => setCompletionFilter((p) => (p === 'pending' ? 'all' : 'pending'))}
+          onClick={() => {
+            setStatusColumnScope('required');
+            setStatusFilter((p) => (p === 'pending' ? 'all' : 'pending'));
+          }}
           className={`text-left border rounded-xl p-4 transition-colors ${
-            completionFilter === 'pending'
+            statusFilter === 'pending'
               ? 'bg-[#FFF1F2] border-[#FDA4AF]'
               : 'bg-white border-[#E2E8F0] hover:border-[#FECDD3]'
           }`}
@@ -585,16 +700,6 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
               </label>
             )}
 
-            <select
-              value={completionFilter}
-              onChange={(e) => setCompletionFilter(e.target.value as 'all' | 'pending' | 'done')}
-              className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
-            >
-              <option value="all">Tất cả tiến độ</option>
-              <option value="pending">Còn chưa nộp</option>
-              <option value="done">Đã hoàn tất</option>
-            </select>
-
             {staffOptions.length > 0 && (
               <select
                 value={staffFilter}
@@ -608,6 +713,17 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
                   </option>
                 ))}
               </select>
+            )}
+
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#64748B] hover:text-[#0F172A] bg-[#F8FAFC] hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3 shrink-0" />
+                <span>Xóa lọc</span>
+              </button>
             )}
           </div>
 
@@ -643,13 +759,120 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
           </div>
         </div>
 
+        {/* Dedicated Status Filter Mode Strip */}
+        <div className="px-4 sm:px-5 py-2.5 bg-[#F8FAFC]/85 border-b border-[#E2E8F0] flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#334155] shrink-0 mr-1">
+            <Filter className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+            <span>Lọc trạng thái:</span>
+          </div>
+
+          <select
+            value={statusColumnScope}
+            onChange={(e) => setStatusColumnScope(e.target.value)}
+            aria-label="Phạm vi tờ khai áp dụng bộ lọc trạng thái"
+            className="px-2.5 py-1 text-xs font-medium bg-white border border-[#CBD5E1] rounded-md text-[#0F172A] focus:outline-none focus:border-[#1D4ED8]"
+          >
+            <option value="required">Các tờ khai chính kỳ này</option>
+            <option value="any">Bất kỳ cột tờ khai nào</option>
+            {columns.map((col) => (
+              <option key={col.code} value={col.code}>
+                Riêng cột: {col.label}
+              </option>
+            ))}
+          </select>
+
+          <div className="flex flex-wrap items-center gap-1.5">
+            {(
+              [
+                {
+                  key: 'all',
+                  label: 'Tất cả',
+                  activeClass: 'bg-[#0F172A] text-white border-[#0F172A]',
+                  idleClass: 'bg-white text-[#334155] border-[#E2E8F0] hover:bg-[#F1F5F9]',
+                },
+                {
+                  key: 'pending',
+                  label: 'Còn chưa nộp',
+                  activeClass: 'bg-[#DC2626] text-white border-[#DC2626]',
+                  idleClass: 'bg-white text-[#BE123C] border-[#FECDD3] hover:bg-[#FFF1F2]',
+                },
+                {
+                  key: 'chua_lam',
+                  label: 'Chưa làm',
+                  activeClass: 'bg-[#475569] text-white border-[#475569]',
+                  idleClass: 'bg-white text-[#475569] border-[#CBD5E1] hover:bg-[#F1F5F9]',
+                },
+                {
+                  key: 'dang_lam',
+                  label: 'Đang làm',
+                  activeClass: 'bg-[#1D4ED8] text-white border-[#1D4ED8]',
+                  idleClass: 'bg-white text-[#1D4ED8] border-[#BFDBFE] hover:bg-[#EFF6FF]',
+                },
+                {
+                  key: 'cho_ky',
+                  label: 'Chờ khách ký',
+                  activeClass: 'bg-[#D97706] text-white border-[#D97706]',
+                  idleClass: 'bg-white text-[#B45309] border-[#FDE68A] hover:bg-[#FFFBEB]',
+                },
+                {
+                  key: 'da_nop',
+                  label: 'Đã nộp',
+                  activeClass: 'bg-[#16A34A] text-white border-[#16A34A]',
+                  idleClass: 'bg-white text-[#15803D] border-[#BBF7D0] hover:bg-[#F0FDF4]',
+                },
+                {
+                  key: 'khong_phat_sinh',
+                  label: 'KPS',
+                  activeClass: 'bg-[#334155] text-white border-[#334155]',
+                  idleClass: 'bg-white text-[#475569] border-[#CBD5E1] hover:bg-[#F1F5F9]',
+                },
+                {
+                  key: 'done',
+                  label: 'Hoàn tất đủ',
+                  activeClass: 'bg-[#15803D] text-white border-[#15803D]',
+                  idleClass: 'bg-white text-[#15803D] border-[#86EFAC] hover:bg-[#F0FDF4]',
+                },
+              ] as Array<{
+                key: 'all' | 'pending' | 'done' | TaxFilingStatus;
+                label: string;
+                activeClass: string;
+                idleClass: string;
+              }>
+            ).map((opt) => {
+              const isActive = statusFilter === opt.key;
+              const cnt = statusCounts[opt.key];
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() =>
+                    setStatusFilter((prev) => (prev === opt.key && opt.key !== 'all' ? 'all' : opt.key))
+                  }
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                    isActive ? opt.activeClass : opt.idleClass
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span
+                    className={`font-mono tabular-nums text-[11px] ${
+                      isActive ? 'opacity-90' : 'opacity-75'
+                    }`}
+                  >
+                    ({cnt})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         {/* Instruction strip */}
         <div className="px-4 sm:px-5 py-2 bg-[#F8FAFC] border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#64748B]">
           <span>
             Bấm trực tiếp vào từng ô để chuyển nhanh trạng thái: <strong>Chưa làm → Đang làm → Chờ ký → Đã nộp → KPS</strong>. Bấm biểu tượng bút để nhập ngày nộp, số thuế & ghi chú.
           </span>
           <span className="font-mono tabular-nums text-[#334155]">
-            Hiển thị {filteredRows.length} doanh nghiệp
+            Hiển thị {filteredRows.length} / {baseFilteredRows.length} doanh nghiệp
           </span>
         </div>
 
@@ -660,11 +883,21 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
             <p className="text-sm font-medium text-[#0F172A]">
               {activeClients.length === 0
                 ? 'Chưa có doanh nghiệp "Đang phục vụ" trong danh sách Khách hàng Kế toán'
-                : 'Không có doanh nghiệp nào khớp bộ lọc kỳ kê khai này'}
+                : 'Không có doanh nghiệp nào khớp bộ lọc trạng thái hiện tại'}
             </p>
             <p className="text-xs text-[#64748B] mt-1">
-              Thêm doanh nghiệp ở mục Khách hàng Kế toán hoặc tắt bộ lọc để xem toàn bộ danh sách.
+              Thêm doanh nghiệp ở mục Khách hàng Kế toán hoặc bấm đặt lại bộ lọc để xem toàn bộ danh sách.
             </p>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={resetFilters}
+                className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Xem toàn bộ danh sách</span>
+              </button>
+            )}
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -673,14 +906,35 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
                 <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                   <th className="py-3 px-4 min-w-[260px]">Doanh nghiệp & Token</th>
                   <th className="py-3 px-2.5 whitespace-nowrap text-center">Kỳ / NV</th>
-                  {columns.map((col) => (
-                    <th
-                      key={col.code}
-                      className="py-3 px-2.5 text-center whitespace-nowrap min-w-[132px]"
-                    >
-                      {col.label}
-                    </th>
-                  ))}
+                  {columns.map((col) => {
+                    const isScopedCol = statusColumnScope === col.code;
+                    return (
+                      <th
+                        key={col.code}
+                        className={`py-3 px-2.5 text-center whitespace-nowrap min-w-[132px] transition-colors ${
+                          isScopedCol ? 'bg-[#EFF6FF] text-[#1D4ED8]' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStatusColumnScope((prev) =>
+                              prev === col.code ? 'required' : col.code
+                            )
+                          }
+                          title={
+                            isScopedCol
+                              ? 'Đang lọc theo cột này — bấm để quay lại tất cả tờ khai kỳ này'
+                              : `Bấm để lọc trạng thái riêng theo cột ${col.label}`
+                          }
+                          className="inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#1D4ED8]"
+                        >
+                          <span>{col.label}</span>
+                          {isScopedCol && <Filter className="w-3 h-3 shrink-0" />}
+                        </button>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#F1F5F9] text-xs">

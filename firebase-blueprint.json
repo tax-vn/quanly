@@ -582,6 +582,11 @@
           "description": "Up to 10 custom tax declaration labels configured for this client."
         },
         "ghi_chu": { "type": "string", "maxLength": 1000 },
+        "drive_link": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Google Drive folder or file URL storing the client's accounting records."
+        },
         "token_code": {
           "type": "string",
           "maxLength": 60,
@@ -704,6 +709,11 @@
         "ngay_thu": { "type": "string", "maxLength": 32 },
         "trang_thai": { "type": "string", "enum": ["Chưa thu", "Thu một phần", "Đã thu đủ"] },
         "ghi_chu": { "type": "string", "maxLength": 500 },
+        "invoice_link": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Google Drive URL pointing to the invoice/receipt photo for the customer."
+        },
         "createdByUid": { "type": "string", "maxLength": 128 },
         "updatedByUid": { "type": "string", "maxLength": 128 },
         "updatedByEmail": { "type": "string", "maxLength": 200 },

@@ -312,7 +312,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
           'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
-          'custom_tax_types', 'ghi_chu',
+          'custom_tax_types', 'ghi_chu', 'drive_link',
           'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
           'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
           'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
@@ -332,6 +332,7 @@ service cloud.firestore {
         data.phi_dich_vu is number && data.phi_dich_vu >= 0 && data.phi_dich_vu <= 1000000000000 &&
         isValidStringArray(data.custom_tax_types, 10, 80) &&
         data.ghi_chu is string && data.ghi_chu.size() <= 1000 &&
+        (!('drive_link' in data) || (data.drive_link is string && data.drive_link.size() <= 1000)) &&
         (!('token_code' in data) || (data.token_code is string && data.token_code.size() <= 60)) &&
         data.token_nha_cung_cap is string && data.token_nha_cung_cap.size() <= 120 &&
         data.token_serial is string && data.token_serial.size() <= 120 &&
@@ -410,7 +411,7 @@ service cloud.firestore {
           'clientId', 'mst', 'ten_cty', 'ten_khach', 'sdt', 'nhan_vien',
           'periodType', 'periodKey', 'periodLabel', 'han_thu',
           'phi_dinh_ky', 'phi_phat_sinh', 'tong_phi', 'da_thu', 'ngay_thu',
-          'trang_thai', 'ghi_chu',
+          'trang_thai', 'ghi_chu', 'invoice_link',
           'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
           'createdAt', 'updatedAt'
         ]) &&
@@ -431,6 +432,7 @@ service cloud.firestore {
         data.ngay_thu is string && data.ngay_thu.size() <= 32 &&
         data.trang_thai in ['Chưa thu', 'Thu một phần', 'Đã thu đủ'] &&
         data.ghi_chu is string && data.ghi_chu.size() <= 500 &&
+        (!('invoice_link' in data) || (data.invoice_link is string && data.invoice_link.size() <= 1000)) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
@@ -730,9 +732,9 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isOfficeMember() && (
           isAdmin() ||
-          // Action 1: Quick inline edit of Token label code / storage location on table
+          // Action 1: Quick inline edit of Token label code / storage location / Drive link on table
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'token_code', 'token_noi_giu',
+            'token_code', 'token_noi_giu', 'drive_link',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ]) ||
           // Action 2: Quick Token renewal / expiry update
@@ -750,7 +752,7 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly([
             'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
             'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
-            'custom_tax_types', 'ghi_chu',
+            'custom_tax_types', 'ghi_chu', 'drive_link',
             'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
             'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
@@ -837,16 +839,16 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isOfficeMember() && (
           isAdmin() ||
-          // Action 1: Record partial or full payment
+          // Action 1: Record partial/full payment or attach invoice photo link
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'da_thu', 'ngay_thu', 'trang_thai', 'ghi_chu',
+            'da_thu', 'ngay_thu', 'trang_thai', 'ghi_chu', 'invoice_link',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ]) ||
-          // Action 2: Edit fee / due date / metadata
+          // Action 2: Edit fee / due date / invoice link / metadata
           incoming().diff(existing()).affectedKeys().hasOnly([
             'mst', 'ten_cty', 'ten_khach', 'sdt', 'nhan_vien',
             'periodLabel', 'han_thu', 'phi_dinh_ky', 'phi_phat_sinh', 'tong_phi',
-            'da_thu', 'ngay_thu', 'trang_thai', 'ghi_chu',
+            'da_thu', 'ngay_thu', 'trang_thai', 'ghi_chu', 'invoice_link',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ])
         );

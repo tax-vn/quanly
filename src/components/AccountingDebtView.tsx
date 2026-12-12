@@ -7,8 +7,11 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Download,
+  ExternalLink,
   FileSpreadsheet,
+  Image,
   Layers,
   ListFilter,
   MessageSquareText,
@@ -46,10 +49,12 @@ import {
   formatDateDisplay,
   formatFee,
   getTodayIsoDate,
+  isSafeHttpUrl,
   parseFee,
   removeVietnameseTones,
 } from '../utils/formatters';
 import { AccountingDebtImportModal } from './AccountingDebtImportModal';
+import { DrivePickerModal } from './DrivePickerModal';
 
 interface AccountingDebtViewProps {
   clients: AccountingClient[];
@@ -81,6 +86,7 @@ interface AccountingDebtViewProps {
       da_thu: number;
       ngay_thu: string;
       ghi_chu: string;
+      invoice_link?: string;
     },
     existingDebt?: AccountingDebt | null
   ) => Promise<void>;
@@ -91,8 +97,10 @@ interface AccountingDebtViewProps {
       ngay_thu: string;
       ghi_chu: string;
       addedAmount: number;
+      invoice_link?: string;
     }
   ) => Promise<void>;
+  onQuickUpdateInvoiceLink: (debt: AccountingDebt, invoiceLink: string) => Promise<void>;
   onDeleteDebt: (debt: AccountingDebt) => void;
   onBulkDeleteDebts: (
     debtsToDelete: AccountingDebt[],
@@ -110,6 +118,12 @@ interface AccountingDebtViewProps {
     onProgress?: (label: string) => void;
   }) => Promise<void>;
   onOpenJobDebtPayment: (jobIndex: number) => void;
+  driveAccessToken: string | null;
+  driveAccountEmail: string | null;
+  isConnectingDrive: boolean;
+  onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => Promise<void>;
+  onDriveTokenExpired: () => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
 
@@ -121,10 +135,17 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   onGenerateBatch,
   onSaveDebt,
   onRecordAccountingPayment,
+  onQuickUpdateInvoiceLink,
   onDeleteDebt,
   onBulkDeleteDebts,
   onImportExcel,
   onOpenJobDebtPayment,
+  driveAccessToken,
+  driveAccountEmail,
+  isConnectingDrive,
+  onConnectDrive,
+  onDisconnectDrive,
+  onDriveTokenExpired,
   onNotify,
 }) => {
   const [viewMode, setViewMode] = useState<'detail' | 'grouped'>('detail');
@@ -198,6 +219,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     da_thu: '',
     ngay_thu: '',
     ghi_chu: '',
+    invoice_link: '',
   });
   const [isSavingDebt, setIsSavingDebt] = useState(false);
 
@@ -206,7 +228,16 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   const [paymentAddInput, setPaymentAddInput] = useState('');
   const [paymentDate, setPaymentDate] = useState(getTodayIsoDate());
   const [paymentNote, setPaymentNote] = useState('');
+  const [paymentInvoiceLink, setPaymentInvoiceLink] = useState('');
   const [isSavingPayment, setIsSavingPayment] = useState(false);
+
+  // Quick Google Drive invoice photo link modal
+  const [invoiceEditTarget, setInvoiceEditTarget] = useState<AccountingDebt | null>(null);
+  const [invoiceLinkInput, setInvoiceLinkInput] = useState('');
+  const [isSavingInvoiceLink, setIsSavingInvoiceLink] = useState(false);
+  const [drivePickerMode, setDrivePickerMode] = useState<
+    null | 'debt_form' | 'payment' | 'quick_invoice'
+  >(null);
 
   // Build unified list (accounting periodic debts + live MST-matched Jobs debts)
   const allUnifiedItems = useMemo(
@@ -451,6 +482,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       da_thu: '',
       ngay_thu: '',
       ghi_chu: '',
+      invoice_link: '',
     });
     setDebtFormModalOpen(true);
   };
@@ -471,6 +503,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       da_thu: debt.da_thu ? formatFee(debt.da_thu) : '',
       ngay_thu: debt.ngay_thu || '',
       ghi_chu: debt.ghi_chu || '',
+      invoice_link: debt.invoice_link || '',
     });
     setDebtFormModalOpen(true);
   };
@@ -480,6 +513,11 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     const client = clients.find((c) => c.docId === debtForm.clientId);
     if (!client) {
       onNotify('Vui lòng chọn doanh nghiệp khách hàng kế toán', 'warning');
+      return;
+    }
+    const cleanInvoiceLink = debtForm.invoice_link.trim();
+    if (cleanInvoiceLink && !isSafeHttpUrl(cleanInvoiceLink)) {
+      onNotify('Link Google Drive hóa đơn không hợp lệ (cần bắt đầu bằng https://)', 'warning');
       return;
     }
     const pKey = editingDebt
@@ -503,6 +541,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
           da_thu: parseFee(debtForm.da_thu),
           ngay_thu: debtForm.ngay_thu,
           ghi_chu: debtForm.ghi_chu,
+          invoice_link: cleanInvoiceLink,
         },
         editingDebt
       );
@@ -519,11 +558,17 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     setPaymentAddInput(remaining > 0 ? formatFee(remaining) : '');
     setPaymentDate(getTodayIsoDate());
     setPaymentNote(debt.ghi_chu || '');
+    setPaymentInvoiceLink(debt.invoice_link || '');
   };
 
   const handleSubmitAccountingPayment = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!paymentTarget) return;
+    const cleanInvoiceLink = paymentInvoiceLink.trim();
+    if (cleanInvoiceLink && !isSafeHttpUrl(cleanInvoiceLink)) {
+      onNotify('Link Google Drive hóa đơn không hợp lệ (cần bắt đầu bằng https://)', 'warning');
+      return;
+    }
     const added = parseFee(paymentAddInput);
     const nextPaid = Math.min(paymentTarget.tong_phi, paymentTarget.da_thu + added);
     setIsSavingPayment(true);
@@ -533,10 +578,33 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
         ngay_thu: paymentDate,
         ghi_chu: paymentNote,
         addedAmount: added,
+        invoice_link: cleanInvoiceLink,
       });
       setPaymentTarget(null);
     } finally {
       setIsSavingPayment(false);
+    }
+  };
+
+  const openQuickInvoiceEdit = (debt: AccountingDebt) => {
+    setInvoiceEditTarget(debt);
+    setInvoiceLinkInput(debt.invoice_link || '');
+  };
+
+  const handleSubmitQuickInvoiceLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!invoiceEditTarget) return;
+    const trimmed = invoiceLinkInput.trim();
+    if (trimmed && !isSafeHttpUrl(trimmed)) {
+      onNotify('Link Google Drive không hợp lệ (cần bắt đầu bằng https://)', 'warning');
+      return;
+    }
+    setIsSavingInvoiceLink(true);
+    try {
+      await onQuickUpdateInvoiceLink(invoiceEditTarget, trimmed);
+      setInvoiceEditTarget(null);
+    } finally {
+      setIsSavingInvoiceLink(false);
     }
   };
 
@@ -1073,6 +1141,43 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                   .join(' · ')}
                               </div>
                             )}
+                            {item.source === 'accounting' && item.accountingDebt && (
+                              <div className="mt-1.5 flex items-center gap-1.5 flex-wrap">
+                                {item.invoice_link && isSafeHttpUrl(item.invoice_link) ? (
+                                  <>
+                                    <a
+                                      href={item.invoice_link}
+                                      target="_blank"
+                                      rel="noopener noreferrer"
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-md transition-colors whitespace-nowrap"
+                                      title={`Mở bản chụp hóa đơn trên Google Drive: ${item.invoice_link}`}
+                                    >
+                                      <Image className="w-3 h-3 shrink-0" />
+                                      <span>Ảnh hóa đơn</span>
+                                      <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                    </a>
+                                    <button
+                                      type="button"
+                                      onClick={() => openQuickInvoiceEdit(item.accountingDebt!)}
+                                      className="p-0.5 text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded"
+                                      title="Sửa / gỡ link bản chụp hóa đơn"
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    onClick={() => openQuickInvoiceEdit(item.accountingDebt!)}
+                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-[#64748B] hover:text-[#1D4ED8] bg-white hover:bg-[#EFF6FF] border border-dashed border-[#CBD5E1] hover:border-[#93C5FD] rounded-md transition-colors whitespace-nowrap"
+                                    title="Gắn link Google Drive bản chụp hóa đơn cho khách hàng"
+                                  >
+                                    <Cloud className="w-3 h-3 shrink-0" />
+                                    <span>+ Gắn ảnh HĐ</span>
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </td>
 
                           <td className="py-3 px-3 align-top whitespace-nowrap">
@@ -1348,7 +1453,48 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                             </span>
                                           </td>
                                           <td className="py-2 px-3 text-[#0F172A]">
-                                            {sub.description}
+                                            <div>{sub.description}</div>
+                                            {sub.source === 'accounting' && sub.accountingDebt && (
+                                              <div className="mt-1 flex items-center gap-1.5">
+                                                {sub.invoice_link &&
+                                                isSafeHttpUrl(sub.invoice_link) ? (
+                                                  <>
+                                                    <a
+                                                      href={sub.invoice_link}
+                                                      target="_blank"
+                                                      rel="noopener noreferrer"
+                                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded transition-colors whitespace-nowrap"
+                                                      title="Mở bản chụp hóa đơn trên Google Drive"
+                                                    >
+                                                      <Image className="w-2.5 h-2.5 shrink-0" />
+                                                      <span>Ảnh hóa đơn</span>
+                                                      <ExternalLink className="w-2.5 h-2.5 shrink-0 opacity-75" />
+                                                    </a>
+                                                    <button
+                                                      type="button"
+                                                      onClick={() =>
+                                                        openQuickInvoiceEdit(sub.accountingDebt!)
+                                                      }
+                                                      className="p-0.5 text-[#64748B] hover:text-[#1D4ED8] rounded"
+                                                      title="Đổi link bản chụp hóa đơn"
+                                                    >
+                                                      <Pencil className="w-2.5 h-2.5" />
+                                                    </button>
+                                                  </>
+                                                ) : (
+                                                  <button
+                                                    type="button"
+                                                    onClick={() =>
+                                                      openQuickInvoiceEdit(sub.accountingDebt!)
+                                                    }
+                                                    className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10.5px] text-[#64748B] hover:text-[#1D4ED8] border border-dashed border-[#CBD5E1] hover:border-[#93C5FD] rounded transition-colors whitespace-nowrap"
+                                                  >
+                                                    <Cloud className="w-2.5 h-2.5 shrink-0" />
+                                                    <span>+ Gắn ảnh HĐ</span>
+                                                  </button>
+                                                )}
+                                              </div>
+                                            )}
                                           </td>
                                           <td className="py-2 px-3 text-right font-mono tabular-nums">
                                             {formatFee(sub.tong_phi)}
@@ -1789,6 +1935,45 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                 />
               </div>
 
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-[#334155]">
+                    Link Google Drive bản chụp hóa đơn
+                  </label>
+                  {debtForm.invoice_link.trim() && isSafeHttpUrl(debtForm.invoice_link.trim()) && (
+                    <a
+                      href={debtForm.invoice_link.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#15803D] hover:underline"
+                    >
+                      <span>Mở thử</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={debtForm.invoice_link}
+                    maxLength={1000}
+                    onChange={(e) =>
+                      setDebtForm((p) => ({ ...p, invoice_link: e.target.value }))
+                    }
+                    placeholder="https://drive.google.com/file/d/..."
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDrivePickerMode('debt_form')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg whitespace-nowrap shrink-0"
+                  >
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span>Chọn Drive</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -1912,6 +2097,43 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                 />
               </div>
 
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-[#334155]">
+                    Link Google Drive bản chụp hóa đơn
+                  </label>
+                  {paymentInvoiceLink.trim() && isSafeHttpUrl(paymentInvoiceLink.trim()) && (
+                    <a
+                      href={paymentInvoiceLink.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#15803D] hover:underline"
+                    >
+                      <span>Mở thử</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={paymentInvoiceLink}
+                    maxLength={1000}
+                    onChange={(e) => setPaymentInvoiceLink(e.target.value)}
+                    placeholder="https://drive.google.com/file/d/..."
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDrivePickerMode('payment')}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg whitespace-nowrap shrink-0"
+                  >
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span>Drive</span>
+                  </button>
+                </div>
+              </div>
+
               <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-end gap-2">
                 <button
                   type="button"
@@ -1934,6 +2156,116 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
         </div>
       )}
 
+      {/* ================================================================ */}
+      {/* MODAL 4: QUICK GOOGLE DRIVE INVOICE PHOTO LINK                   */}
+      {/* ================================================================ */}
+      {invoiceEditTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-lg overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#0F172A] truncate">
+                  Gắn link Google Drive bản chụp hóa đơn
+                </h3>
+                <p className="text-xs text-[#64748B] truncate mt-0.5">
+                  <span className="font-mono text-[#1D4ED8]">{invoiceEditTarget.mst}</span> ·{' '}
+                  {invoiceEditTarget.ten_cty} · {invoiceEditTarget.periodLabel}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInvoiceEditTarget(null)}
+                className="p-1.5 text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9] rounded-lg"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitQuickInvoiceLink} className="p-5 space-y-4">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-[#334155]">
+                    Đường dẫn bản chụp hóa đơn / chứng từ trên Google Drive
+                  </label>
+                  {invoiceLinkInput.trim() && isSafeHttpUrl(invoiceLinkInput.trim()) && (
+                    <a
+                      href={invoiceLinkInput.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#15803D] hover:underline"
+                    >
+                      <span>Mở thử</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={invoiceLinkInput}
+                    maxLength={1000}
+                    autoFocus
+                    onChange={(e) => setInvoiceLinkInput(e.target.value)}
+                    placeholder="https://drive.google.com/file/d/..."
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDrivePickerMode('quick_invoice')}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg whitespace-nowrap shrink-0"
+                  >
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span>Chọn từ Drive</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#64748B]">
+                  Link bản chụp hóa đơn cũng sẽ tự động đính kèm khi bạn bấm &ldquo;Chép tin nhắc thanh toán&rdquo; để gửi cho khách hàng.
+                </p>
+              </div>
+
+              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-between gap-2">
+                {invoiceEditTarget.invoice_link ? (
+                  <button
+                    type="button"
+                    disabled={isSavingInvoiceLink}
+                    onClick={async () => {
+                      setIsSavingInvoiceLink(true);
+                      try {
+                        await onQuickUpdateInvoiceLink(invoiceEditTarget, '');
+                        setInvoiceEditTarget(null);
+                      } finally {
+                        setIsSavingInvoiceLink(false);
+                      }
+                    }}
+                    className="px-3 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FFF1F2] rounded-lg"
+                  >
+                    Gỡ link
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setInvoiceEditTarget(null)}
+                    className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingInvoiceLink}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-60"
+                  >
+                    {isSavingInvoiceLink ? 'Đang lưu...' : 'Lưu link hóa đơn'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Excel Existing Debt Import Preview Modal */}
       <AccountingDebtImportModal
         isOpen={Boolean(excelParseResult)}
@@ -1946,6 +2278,34 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
             filename: excelParseResult.filename,
           });
         }}
+      />
+
+      {/* Shared Google Drive Picker Modal for Invoice Photos */}
+      <DrivePickerModal
+        isOpen={drivePickerMode !== null}
+        accessToken={driveAccessToken}
+        driveAccountEmail={driveAccountEmail}
+        isConnecting={isConnectingDrive}
+        initialQuery={
+          drivePickerMode === 'quick_invoice'
+            ? invoiceEditTarget?.mst || invoiceEditTarget?.ten_cty || ''
+            : drivePickerMode === 'payment'
+            ? paymentTarget?.mst || paymentTarget?.ten_cty || ''
+            : clients.find((c) => c.docId === debtForm.clientId)?.mst || ''
+        }
+        onConnectDrive={onConnectDrive}
+        onDisconnectDrive={onDisconnectDrive}
+        onTokenExpired={onDriveTokenExpired}
+        onSelectLink={(url) => {
+          if (drivePickerMode === 'quick_invoice') {
+            setInvoiceLinkInput(url);
+          } else if (drivePickerMode === 'payment') {
+            setPaymentInvoiceLink(url);
+          } else if (drivePickerMode === 'debt_form') {
+            setDebtForm((p) => ({ ...p, invoice_link: url }));
+          }
+        }}
+        onClose={() => setDrivePickerMode(null)}
       />
     </div>
   );

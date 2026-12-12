@@ -1098,6 +1098,7 @@ function sanitizeAccountingClientCore(entry: AccountingClient) {
     phi_dich_vu: clampFee(entry.phi_dich_vu),
     custom_tax_types: sanitizeCustomTaxTypes(entry.custom_tax_types),
     ghi_chu: clampStr(entry.ghi_chu, 1000),
+    drive_link: clampStr(entry.drive_link, 1000),
     token_code: clampStr(entry.token_code, 60),
     token_nha_cung_cap: clampStr(entry.token_nha_cung_cap, 120),
     token_serial: clampStr(entry.token_serial, 120),
@@ -1273,6 +1274,39 @@ export async function quickUpdateClientTokenDeviceDoc(
   });
 }
 
+export async function quickUpdateClientDriveLinkDoc(
+  user: User,
+  client: AccountingClient,
+  driveLink: string
+): Promise<void> {
+  if (!client.docId) return;
+  const actor = getActorInfo(user);
+  const path = `accountingClients/${client.docId}`;
+  const cleanLink = clampStr(driveLink, 1000);
+
+  try {
+    await updateDoc(doc(db, 'accountingClients', client.docId), {
+      drive_link: cleanLink,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'accounting',
+    mst: client.mst,
+    ten_cty: client.ten_cty,
+    summary: cleanLink
+      ? 'Gắn link Google Drive lưu trữ dữ liệu kế toán'
+      : 'Gỡ link Google Drive lưu trữ dữ liệu kế toán',
+  });
+}
+
 export async function deleteAccountingClientDoc(
   user: User,
   client: AccountingClient
@@ -1343,6 +1377,7 @@ export async function importAccountingClientsFromExcel(
             draft.phi_dich_vu > 0 ? draft.phi_dich_vu : existing?.phi_dich_vu || 0,
           custom_tax_types: existing?.custom_tax_types || [],
           ghi_chu: draft.ghi_chu || existing?.ghi_chu || '',
+          drive_link: draft.drive_link || existing?.drive_link || '',
           token_code: draft.token_code || existing?.token_code || '',
           token_nha_cung_cap:
             draft.token_nha_cung_cap || existing?.token_nha_cung_cap || '',
@@ -1589,6 +1624,7 @@ export async function saveAccountingDebtDoc(
     da_thu: number;
     ngay_thu: string;
     ghi_chu: string;
+    invoice_link?: string;
   },
   existingDebt?: AccountingDebt | null
 ): Promise<string> {
@@ -1599,6 +1635,7 @@ export async function saveAccountingDebtDoc(
   const tongPhi = clampFee(phiDinhKy + phiPhatSinh);
   const daThu = Math.min(tongPhi, clampFee(payload.da_thu));
   const trangThai = computeDebtStatus(tongPhi, daThu);
+  const cleanInvoiceLink = clampStr(payload.invoice_link, 1000);
 
   const docId =
     existingDebt?.docId || accountingDebtDocId(payload.client.docId, payload.periodKey);
@@ -1621,6 +1658,7 @@ export async function saveAccountingDebtDoc(
         ngay_thu: clampStr(payload.ngay_thu, 32),
         trang_thai: trangThai,
         ghi_chu: clampStr(payload.ghi_chu, 500),
+        invoice_link: cleanInvoiceLink,
         updatedByUid: actor.uid,
         updatedByEmail: actor.email,
         updatedByName: actor.name,
@@ -1645,6 +1683,7 @@ export async function saveAccountingDebtDoc(
         ngay_thu: clampStr(payload.ngay_thu, 32),
         trang_thai: trangThai,
         ghi_chu: clampStr(payload.ghi_chu, 500),
+        invoice_link: cleanInvoiceLink,
         createdByUid: actor.uid,
         updatedByUid: actor.uid,
         updatedByEmail: actor.email,
@@ -1682,6 +1721,7 @@ export async function recordAccountingDebtPaymentDoc(
     ngay_thu: string;
     ghi_chu: string;
     addedAmount: number;
+    invoice_link?: string;
   }
 ): Promise<void> {
   if (!debt.docId) return;
@@ -1692,17 +1732,22 @@ export async function recordAccountingDebtPaymentDoc(
   const nextStatus = computeDebtStatus(tongPhi, cleanPaid);
   const remaining = Math.max(0, tongPhi - cleanPaid);
 
+  const updateData: Record<string, unknown> = {
+    da_thu: cleanPaid,
+    ngay_thu: clampStr(input.ngay_thu, 32),
+    trang_thai: nextStatus,
+    ghi_chu: clampStr(input.ghi_chu, 500),
+    updatedByUid: actor.uid,
+    updatedByEmail: actor.email,
+    updatedByName: actor.name,
+    updatedAt: serverTimestamp(),
+  };
+  if (input.invoice_link !== undefined) {
+    updateData.invoice_link = clampStr(input.invoice_link, 1000);
+  }
+
   try {
-    await updateDoc(doc(db, 'accountingDebts', debt.docId), {
-      da_thu: cleanPaid,
-      ngay_thu: clampStr(input.ngay_thu, 32),
-      trang_thai: nextStatus,
-      ghi_chu: clampStr(input.ghi_chu, 500),
-      updatedByUid: actor.uid,
-      updatedByEmail: actor.email,
-      updatedByName: actor.name,
-      updatedAt: serverTimestamp(),
-    });
+    await updateDoc(doc(db, 'accountingDebts', debt.docId), updateData);
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1720,6 +1765,39 @@ export async function recordAccountingDebtPaymentDoc(
     mst: debt.mst,
     ten_cty: debt.ten_cty,
     summary,
+  });
+}
+
+export async function quickUpdateAccountingDebtInvoiceLinkDoc(
+  user: User,
+  debt: AccountingDebt,
+  invoiceLink: string
+): Promise<void> {
+  if (!debt.docId) return;
+  const actor = getActorInfo(user);
+  const path = `accountingDebts/${debt.docId}`;
+  const cleanLink = clampStr(invoiceLink, 1000);
+
+  try {
+    await updateDoc(doc(db, 'accountingDebts', debt.docId), {
+      invoice_link: cleanLink,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'accounting',
+    mst: debt.mst,
+    ten_cty: debt.ten_cty,
+    summary: cleanLink
+      ? `Gắn link bản chụp hóa đơn Google Drive (${debt.periodLabel})`
+      : `Gỡ link bản chụp hóa đơn (${debt.periodLabel})`,
   });
 }
 

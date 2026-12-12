@@ -2,6 +2,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
+  ArrowDown,
+  ArrowUp,
+  ArrowUpDown,
   BellRing,
   Building2,
   CalendarPlus,
@@ -9,12 +12,14 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FolderOpen,
   Globe,
   KeyRound,
   MapPin,
@@ -58,8 +63,11 @@ import {
   removeVietnameseTones,
 } from '../utils/formatters';
 import { AccountingExcelImportModal } from './AccountingExcelImportModal';
+import { DrivePickerModal } from './DrivePickerModal';
 
 export type AccountingClientsTab = 'clients' | 'accounts' | 'tokens';
+type ClientSortField = 'default' | 'mst' | 'token_code' | 'token_expiry';
+type SortDirection = 'asc' | 'desc';
 
 interface AccountingClientsViewProps {
   clients: AccountingClient[];
@@ -92,10 +100,17 @@ interface AccountingClientsViewProps {
       token_noi_giu?: string;
     }
   ) => Promise<void>;
+  onQuickUpdateDriveLink: (client: AccountingClient, driveLink: string) => Promise<void>;
   onImportExcel: (
     result: ExcelImportParseResult,
     mergeMode: 'merge' | 'replace'
   ) => Promise<void>;
+  driveAccessToken: string | null;
+  driveAccountEmail: string | null;
+  isConnectingDrive: boolean;
+  onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => Promise<void>;
+  onDriveTokenExpired: () => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
 
@@ -120,7 +135,14 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   onBulkDelete,
   onQuickRenewToken,
   onQuickUpdateTokenDevice,
+  onQuickUpdateDriveLink,
   onImportExcel,
+  driveAccessToken,
+  driveAccountEmail,
+  isConnectingDrive,
+  onConnectDrive,
+  onDisconnectDrive,
+  onDriveTokenExpired,
   onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<AccountingClientsTab>('clients');
@@ -130,6 +152,9 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   const [cycleFilter, setCycleFilter] = useState<string>('all');
   const [tokenCodeFilter, setTokenCodeFilter] = useState<'all' | 'has_code' | 'missing_code'>('all');
   const [tokenLocationFilter, setTokenLocationFilter] = useState<string>('all');
+  const [driveFilter, setDriveFilter] = useState<'all' | 'has_drive' | 'no_drive'>('all');
+  const [sortBy, setSortBy] = useState<ClientSortField>('default');
+  const [sortDir, setSortDir] = useState<SortDirection>('asc');
   const [webGroupFilter, setWebGroupFilter] = useState<string>('all');
   const [tokenFilter, setTokenFilter] = useState<TokenStatusFilter>('all');
   const [tokenProviderFilter, setTokenProviderFilter] = useState<string>('all');
@@ -148,6 +173,12 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     value: string;
   } | null>(null);
   const [isSavingInline, setIsSavingInline] = useState(false);
+
+  // Quick Google Drive link modal state
+  const [driveEditTarget, setDriveEditTarget] = useState<AccountingClient | null>(null);
+  const [driveLinkInput, setDriveLinkInput] = useState('');
+  const [isSavingDriveLink, setIsSavingDriveLink] = useState(false);
+  const [drivePickerOpen, setDrivePickerOpen] = useState(false);
 
   // Excel import state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -168,6 +199,63 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   });
   const [showRenewPin, setShowRenewPin] = useState(false);
   const [isSavingRenew, setIsSavingRenew] = useState(false);
+
+  const toggleSort = (field: Exclude<ClientSortField, 'default'>) => {
+    if (sortBy !== field) {
+      setSortBy(field);
+      setSortDir('asc');
+    } else if (sortDir === 'asc') {
+      setSortDir('desc');
+    } else {
+      setSortBy('default');
+      setSortDir('asc');
+    }
+  };
+
+  const sortDropdownValue = sortBy === 'default' ? 'default' : `${sortBy}:${sortDir}`;
+
+  const handleSortDropdownChange = (val: string) => {
+    if (val === 'default') {
+      setSortBy('default');
+      setSortDir('asc');
+      return;
+    }
+    const [f, d] = val.split(':');
+    if (
+      (f === 'mst' || f === 'token_code' || f === 'token_expiry') &&
+      (d === 'asc' || d === 'desc')
+    ) {
+      setSortBy(f);
+      setSortDir(d);
+    }
+  };
+
+  const openDriveEditModal = (client: AccountingClient) => {
+    setDriveEditTarget(client);
+    setDriveLinkInput(client.drive_link || '');
+    setDrivePickerOpen(false);
+  };
+
+  const handleSubmitDriveLink = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!driveEditTarget) return;
+    const raw = driveLinkInput.trim();
+    const normalized =
+      raw && !isSafeHttpUrl(raw) && !raw.includes('://') && raw.includes('.')
+        ? `https://${raw}`
+        : raw;
+    if (normalized && !isSafeHttpUrl(normalized)) {
+      onNotify('Đường dẫn phải bắt đầu bằng https:// hoặc http://', 'warning');
+      return;
+    }
+    setIsSavingDriveLink(true);
+    try {
+      await onQuickUpdateDriveLink(driveEditTarget, normalized);
+      setDriveEditTarget(null);
+    } finally {
+      setIsSavingDriveLink(false);
+    }
+  };
 
   useEffect(() => {
     if (initialTab) {
@@ -294,14 +382,60 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     [searchTerm]
   );
 
-  // Filtered clients for Tab 1
+  const compareClientsBySort = React.useCallback(
+    (
+      a: (typeof enrichedClients)[number],
+      b: (typeof enrichedClients)[number]
+    ): number => {
+      const mult = sortDir === 'asc' ? 1 : -1;
+      const mstCmp = () =>
+        (a.client.mst || '')
+          .trim()
+          .localeCompare((b.client.mst || '').trim(), 'vi', { numeric: true, sensitivity: 'base' });
+
+      if (sortBy === 'mst') {
+        const aMst = (a.client.mst || '').trim();
+        const bMst = (b.client.mst || '').trim();
+        if (!aMst && !bMst) return 0;
+        if (!aMst) return 1;
+        if (!bMst) return -1;
+        return aMst.localeCompare(bMst, 'vi', { numeric: true, sensitivity: 'base' }) * mult;
+      }
+
+      if (sortBy === 'token_code') {
+        const aCode = (a.client.token_code || '').trim();
+        const bCode = (b.client.token_code || '').trim();
+        if (!aCode && !bCode) return mstCmp();
+        if (!aCode) return 1;
+        if (!bCode) return -1;
+        const cmp = aCode.localeCompare(bCode, 'vi', { numeric: true, sensitivity: 'base' });
+        return cmp !== 0 ? cmp * mult : mstCmp();
+      }
+
+      if (sortBy === 'token_expiry') {
+        const aTime = a.tokenAlert.expiryDate?.getTime();
+        const bTime = b.tokenAlert.expiryDate?.getTime();
+        if (aTime === undefined && bTime === undefined) return mstCmp();
+        if (aTime === undefined) return 1;
+        if (bTime === undefined) return -1;
+        return aTime !== bTime ? (aTime - bTime) * mult : mstCmp();
+      }
+
+      return 0;
+    },
+    [sortBy, sortDir]
+  );
+
+  // Filtered & sorted clients for Tab 1
   const filteredClients = useMemo(() => {
-    return enrichedClients.filter(({ client }) => {
+    const list = enrichedClients.filter(({ client }) => {
       if (statusFilter !== 'all' && client.trang_thai !== statusFilter) return false;
       if (staffFilter !== 'all' && (client.nhan_vien || '').trim() !== staffFilter) return false;
       if (cycleFilter !== 'all' && client.ky_ke_khai !== cycleFilter) return false;
       if (tokenCodeFilter === 'has_code' && !(client.token_code || '').trim()) return false;
       if (tokenCodeFilter === 'missing_code' && Boolean((client.token_code || '').trim())) return false;
+      if (driveFilter === 'has_drive' && !(client.drive_link || '').trim()) return false;
+      if (driveFilter === 'no_drive' && Boolean((client.drive_link || '').trim())) return false;
       if (tokenLocationFilter !== 'all') {
         const loc = (client.token_noi_giu || '').trim();
         if (tokenLocationFilter === '__empty__') {
@@ -318,6 +452,9 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
       }
       return true;
     });
+
+    if (sortBy === 'default') return list;
+    return [...list].sort(compareClientsBySort);
   }, [
     enrichedClients,
     statusFilter,
@@ -325,7 +462,10 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     cycleFilter,
     tokenCodeFilter,
     tokenLocationFilter,
+    driveFilter,
     normalizedSearch,
+    sortBy,
+    compareClientsBySort,
   ]);
 
   // Selection helpers for bulk delete
@@ -433,6 +573,9 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
         return true;
       })
       .sort((a, b) => {
+        if (sortBy !== 'default') {
+          return compareClientsBySort(a, b);
+        }
         const ra = levelRank[a.tokenAlert.level];
         const rb = levelRank[b.tokenAlert.level];
         if (ra !== rb) return ra - rb;
@@ -447,6 +590,8 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     tokenCodeFilter,
     tokenLocationFilter,
     normalizedSearch,
+    sortBy,
+    compareClientsBySort,
   ]);
 
   const handleSelectExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1108,6 +1253,18 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
               </select>
 
               <select
+                value={driveFilter}
+                onChange={(e) =>
+                  setDriveFilter(e.target.value as 'all' | 'has_drive' | 'no_drive')
+                }
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+              >
+                <option value="all">Mọi hồ sơ Drive</option>
+                <option value="has_drive">Đã gắn Drive dữ liệu</option>
+                <option value="no_drive">Chưa gắn Drive</option>
+              </select>
+
+              <select
                 value={cycleFilter}
                 onChange={(e) => setCycleFilter(e.target.value)}
                 className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
@@ -1131,6 +1288,25 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                   ))}
                 </select>
               )}
+
+              <select
+                value={sortDropdownValue}
+                onChange={(e) => handleSortDropdownChange(e.target.value)}
+                aria-label="Sắp xếp danh sách khách hàng kế toán"
+                className={`px-2.5 py-1.5 text-xs font-medium border rounded-lg ${
+                  sortBy !== 'default'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
+              >
+                <option value="default">Sắp xếp: Mặc định</option>
+                <option value="mst:asc">MST: Nhỏ → Lớn</option>
+                <option value="mst:desc">MST: Lớn → Nhỏ</option>
+                <option value="token_code:asc">Mã Token: Nhỏ → Lớn</option>
+                <option value="token_code:desc">Mã Token: Lớn → Nhỏ</option>
+                <option value="token_expiry:asc">Hạn Token: Sớm → Muộn</option>
+                <option value="token_expiry:desc">Hạn Token: Muộn → Sớm</option>
+              </select>
             </div>
           )}
 
@@ -1231,6 +1407,25 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                   ))}
                 </select>
               )}
+
+              <select
+                value={sortDropdownValue}
+                onChange={(e) => handleSortDropdownChange(e.target.value)}
+                aria-label="Sắp xếp danh sách Token"
+                className={`px-2.5 py-1.5 text-xs font-medium border rounded-lg ${
+                  sortBy !== 'default'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8]'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
+              >
+                <option value="default">Sắp xếp: Ưu tiên sắp hết hạn</option>
+                <option value="mst:asc">MST: Nhỏ → Lớn</option>
+                <option value="mst:desc">MST: Lớn → Nhỏ</option>
+                <option value="token_code:asc">Mã Token: Nhỏ → Lớn</option>
+                <option value="token_code:desc">Mã Token: Lớn → Nhỏ</option>
+                <option value="token_expiry:asc">Hạn Token: Sớm → Muộn</option>
+                <option value="token_expiry:desc">Hạn Token: Muộn → Sớm</option>
+              </select>
             </div>
           )}
         </div>
@@ -1328,12 +1523,73 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                           />
                         </th>
                         <th className="py-2.5 px-1 w-8" />
-                        <th className="py-2.5 px-3 whitespace-nowrap">MST</th>
-                        <th className="py-2.5 px-3 whitespace-nowrap">Mã & Nơi cất Token</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => toggleSort('mst')}
+                            className={`inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#1D4ED8] ${
+                              sortBy === 'mst' ? 'text-[#1D4ED8]' : ''
+                            }`}
+                            title="Sắp xếp theo MST (nhỏ → lớn / lớn → nhỏ)"
+                          >
+                            <span>MST</span>
+                            {sortBy === 'mst' ? (
+                              sortDir === 'asc' ? (
+                                <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                              )
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 shrink-0 opacity-60" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => toggleSort('token_code')}
+                            className={`inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#1D4ED8] ${
+                              sortBy === 'token_code' ? 'text-[#1D4ED8]' : ''
+                            }`}
+                            title="Sắp xếp theo Mã Token (nhỏ → lớn / lớn → nhỏ)"
+                          >
+                            <span>Mã &amp; Nơi cất Token</span>
+                            {sortBy === 'token_code' ? (
+                              sortDir === 'asc' ? (
+                                <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                              )
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 shrink-0 opacity-60" />
+                            )}
+                          </button>
+                        </th>
                         <th className="py-2.5 px-3">Doanh nghiệp</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Liên hệ / Phụ trách</th>
                         <th className="py-2.5 px-3 whitespace-nowrap text-right">Phí định kỳ</th>
-                        <th className="py-2.5 px-3 whitespace-nowrap">Hạn Token (CKS)</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => toggleSort('token_expiry')}
+                            className={`inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#1D4ED8] ${
+                              sortBy === 'token_expiry' ? 'text-[#1D4ED8]' : ''
+                            }`}
+                            title="Sắp xếp theo Hạn Token (sớm → muộn / muộn → sớm)"
+                          >
+                            <span>Hạn Token (CKS)</span>
+                            {sortBy === 'token_expiry' ? (
+                              sortDir === 'asc' ? (
+                                <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                              ) : (
+                                <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                              )
+                            ) : (
+                              <ArrowUpDown className="w-3 h-3 shrink-0 opacity-60" />
+                            )}
+                          </button>
+                        </th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Drive dữ liệu</th>
                         <th className="py-2.5 px-3 whitespace-nowrap text-right">TK Web</th>
                         <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
                       </tr>
@@ -1490,6 +1746,41 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                               )}
                             </td>
 
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              {client.drive_link && isSafeHttpUrl(client.drive_link) ? (
+                                <div className="inline-flex items-center gap-1">
+                                  <a
+                                    href={client.drive_link}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    title={`Mở dữ liệu kế toán trên Google Drive: ${client.drive_link}`}
+                                    className="inline-flex items-center gap-1 px-2 py-1 text-[11.5px] font-semibold text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-md transition-colors"
+                                  >
+                                    <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                                    <span>Mở Drive</span>
+                                  </a>
+                                  <button
+                                    type="button"
+                                    onClick={() => openDriveEditModal(client)}
+                                    title="Đổi hoặc gỡ link Google Drive dữ liệu"
+                                    className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded"
+                                  >
+                                    <Pencil className="w-3 h-3" />
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => openDriveEditModal(client)}
+                                  title="Gắn link Google Drive lưu trữ dữ liệu kế toán"
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#64748B] hover:text-[#1D4ED8] border border-dashed border-[#CBD5E1] hover:border-[#93C5FD] rounded-md transition-colors"
+                                >
+                                  <Cloud className="w-3 h-3 shrink-0" />
+                                  <span>+ Gắn Drive</span>
+                                </button>
+                              )}
+                            </td>
+
                             <td className="py-3 px-3 align-top text-right whitespace-nowrap">
                               <button
                                 type="button"
@@ -1539,11 +1830,42 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                             </td>
                           </tr>
 
-                          {/* Expanded drawer: Token details + Web Accounts list */}
+                          {/* Expanded drawer: Drive archive + Token details + Web Accounts list */}
                           {isExpanded && (
                             <tr className="bg-[#F8FAFC]/80">
-                              <td colSpan={10} className="px-6 py-4 border-t border-[#E2E8F0]">
+                              <td colSpan={11} className="px-6 py-4 border-t border-[#E2E8F0]">
                                 <div className="space-y-4">
+                                  {/* Google Drive Data Archive Strip */}
+                                  <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-[#E2E8F0] text-xs">
+                                    <div className="flex flex-wrap items-center gap-2 min-w-0">
+                                      <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A] shrink-0">
+                                        <Cloud className="w-3.5 h-3.5 text-[#15803D]" />
+                                        Google Drive dữ liệu kế toán:
+                                      </span>
+                                      {client.drive_link && isSafeHttpUrl(client.drive_link) ? (
+                                        <a
+                                          href={client.drive_link}
+                                          target="_blank"
+                                          rel="noopener noreferrer"
+                                          className="inline-flex items-center gap-1 text-[#1D4ED8] hover:underline font-mono text-[11.5px] truncate max-w-[420px]"
+                                        >
+                                          <span className="truncate">{client.drive_link}</span>
+                                          <ExternalLink className="w-3 h-3 shrink-0" />
+                                        </a>
+                                      ) : (
+                                        <span className="text-[#64748B]">Chưa gắn thư mục Google Drive</span>
+                                      )}
+                                    </div>
+                                    <button
+                                      type="button"
+                                      onClick={() => openDriveEditModal(client)}
+                                      className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#15803D] bg-white hover:bg-[#F0FDF4] border border-[#BBF7D0] rounded-md whitespace-nowrap"
+                                    >
+                                      <Cloud className="w-3.5 h-3.5" />
+                                      <span>{client.drive_link ? 'Đổi link Drive' : 'Gắn link Drive'}</span>
+                                    </button>
+                                  </div>
+
                                   {/* Token Strip */}
                                   <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
                                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
@@ -2064,11 +2386,68 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 <table className="w-full text-left border-collapse">
                   <thead>
                     <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
-                      <th className="py-2.5 px-4 whitespace-nowrap">MST / Doanh nghiệp</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Mã số Token</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">NCC & Serial</th>
+                      <th className="py-2.5 px-4 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('mst')}
+                          className={`inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#1D4ED8] ${
+                            sortBy === 'mst' ? 'text-[#1D4ED8]' : ''
+                          }`}
+                        >
+                          <span>MST / Doanh nghiệp</span>
+                          {sortBy === 'mst' ? (
+                            sortDir === 'asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 shrink-0 opacity-60" />
+                          )}
+                        </button>
+                      </th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('token_code')}
+                          className={`inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#1D4ED8] ${
+                            sortBy === 'token_code' ? 'text-[#1D4ED8]' : ''
+                          }`}
+                        >
+                          <span>Mã số Token</span>
+                          {sortBy === 'token_code' ? (
+                            sortDir === 'asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 shrink-0 opacity-60" />
+                          )}
+                        </button>
+                      </th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">NCC &amp; Serial</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Mã PIN / Nơi cất</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Ngày hết hạn</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">
+                        <button
+                          type="button"
+                          onClick={() => toggleSort('token_expiry')}
+                          className={`inline-flex items-center gap-1 uppercase tracking-wider hover:text-[#1D4ED8] ${
+                            sortBy === 'token_expiry' ? 'text-[#1D4ED8]' : ''
+                          }`}
+                        >
+                          <span>Ngày hết hạn</span>
+                          {sortBy === 'token_expiry' ? (
+                            sortDir === 'asc' ? (
+                              <ArrowUp className="w-3.5 h-3.5 shrink-0" />
+                            ) : (
+                              <ArrowDown className="w-3.5 h-3.5 shrink-0" />
+                            )
+                          ) : (
+                            <ArrowUpDown className="w-3 h-3 shrink-0 opacity-60" />
+                          )}
+                        </button>
+                      </th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái cảnh báo</th>
                       <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác nhanh</th>
                     </tr>
@@ -2457,6 +2836,130 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Quick Google Drive Archive Link Modal */}
+      {driveEditTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-lg overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#0F172A] truncate">
+                  Gắn link Google Drive lưu trữ dữ liệu kế toán
+                </h3>
+                <p className="text-xs text-[#64748B] truncate mt-0.5">
+                  <span className="font-mono text-[#1D4ED8]">{driveEditTarget.mst}</span> ·{' '}
+                  {driveEditTarget.ten_cty}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDriveEditTarget(null)}
+                className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSubmitDriveLink} className="p-5 space-y-4">
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-[#334155]">
+                    Đường dẫn thư mục / tệp Google Drive
+                  </label>
+                  {driveLinkInput.trim() && isSafeHttpUrl(driveLinkInput.trim()) && (
+                    <a
+                      href={driveLinkInput.trim()}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-[#1D4ED8] hover:underline"
+                    >
+                      <span>Mở thử</span>
+                      <ExternalLink className="w-3 h-3" />
+                    </a>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={driveLinkInput}
+                    maxLength={1000}
+                    autoFocus
+                    onChange={(e) => setDriveLinkInput(e.target.value)}
+                    placeholder="https://drive.google.com/drive/folders/..."
+                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setDrivePickerOpen(true)}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg whitespace-nowrap shrink-0"
+                  >
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <span>Chọn từ Drive</span>
+                  </button>
+                </div>
+                <p className="mt-1.5 text-[11px] text-[#64748B]">
+                  Dán trực tiếp link Google Drive chứa chứng từ, sổ sách, báo cáo thuế của doanh nghiệp hoặc bấm &ldquo;Chọn từ Drive&rdquo;.
+                </p>
+              </div>
+
+              <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-between gap-2">
+                {driveEditTarget.drive_link ? (
+                  <button
+                    type="button"
+                    disabled={isSavingDriveLink}
+                    onClick={async () => {
+                      setIsSavingDriveLink(true);
+                      try {
+                        await onQuickUpdateDriveLink(driveEditTarget, '');
+                        setDriveEditTarget(null);
+                      } finally {
+                        setIsSavingDriveLink(false);
+                      }
+                    }}
+                    className="px-3 py-2 text-xs font-medium text-[#DC2626] hover:bg-[#FFF1F2] rounded-lg"
+                  >
+                    Gỡ link
+                  </button>
+                ) : (
+                  <span />
+                )}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDriveEditTarget(null)}
+                    className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg"
+                  >
+                    Hủy
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSavingDriveLink}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-60"
+                  >
+                    {isSavingDriveLink ? 'Đang lưu...' : 'Lưu link Drive'}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Google Drive Picker Modal */}
+      <DrivePickerModal
+        isOpen={drivePickerOpen}
+        accessToken={driveAccessToken}
+        driveAccountEmail={driveAccountEmail}
+        isConnecting={isConnectingDrive}
+        initialQuery={driveEditTarget?.mst || driveEditTarget?.ten_cty || ''}
+        onConnectDrive={onConnectDrive}
+        onDisconnectDrive={onDisconnectDrive}
+        onTokenExpired={onDriveTokenExpired}
+        onSelectLink={(url) => {
+          setDriveLinkInput(url);
+        }}
+        onClose={() => setDrivePickerOpen(false)}
+      />
     </div>
   );
 };

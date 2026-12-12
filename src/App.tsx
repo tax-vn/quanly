@@ -77,6 +77,8 @@ import {
   importSuspensionsToFirestore,
   logSentEmailAudit,
   quickRenewClientTokenDoc,
+  quickUpdateAccountingDebtInvoiceLinkDoc,
+  quickUpdateClientDriveLinkDoc,
   quickUpdateClientTokenDeviceDoc,
   recordAccountingDebtPaymentDoc,
   recordJobPaymentDoc,
@@ -657,6 +659,7 @@ export default function App() {
               ? data.custom_tax_types.filter((x: unknown): x is string => typeof x === 'string')
               : [],
             ghi_chu: data.ghi_chu || '',
+            drive_link: data.drive_link || '',
             token_code: data.token_code || '',
             token_nha_cung_cap: data.token_nha_cung_cap || '',
             token_serial: data.token_serial || '',
@@ -753,6 +756,7 @@ export default function App() {
             ngay_thu: data.ngay_thu || '',
             trang_thai: (data.trang_thai || 'Chưa thu') as AccountingDebtStatus,
             ghi_chu: data.ghi_chu || '',
+            invoice_link: data.invoice_link || '',
             updatedByEmail: data.updatedByEmail || '',
             updatedByName: data.updatedByName || '',
             updatedAtMs: tsToMs(data.updatedAt),
@@ -1720,6 +1724,30 @@ export default function App() {
     }
   };
 
+  const handleQuickUpdateClientDriveLink = async (
+    client: AccountingClient,
+    driveLink: string
+  ) => {
+    if (!user) return;
+    try {
+      await quickUpdateClientDriveLinkDoc(user, client, driveLink);
+      pushToast(
+        driveLink.trim()
+          ? 'Đã gắn link Google Drive lưu trữ dữ liệu kế toán'
+          : 'Đã gỡ link Google Drive dữ liệu kế toán',
+        'success',
+        `${client.mst} · ${client.ten_cty}`
+      );
+    } catch (err) {
+      pushToast(
+        'Không thể cập nhật link Google Drive',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+      throw err;
+    }
+  };
+
   const handleDeleteAccountingClient = (client: AccountingClient) => {
     if (!user || !client.docId) return;
     setDialog({
@@ -1827,6 +1855,7 @@ export default function App() {
       da_thu: number;
       ngay_thu: string;
       ghi_chu: string;
+      invoice_link?: string;
     },
     existingDebt?: AccountingDebt | null
   ) => {
@@ -1850,6 +1879,7 @@ export default function App() {
       ngay_thu: string;
       ghi_chu: string;
       addedAmount: number;
+      invoice_link?: string;
     }
   ) => {
     if (!user) return;
@@ -1873,6 +1903,30 @@ export default function App() {
       }
     } catch {
       pushToast('Không thể cập nhật thu tiền công nợ', 'error');
+    }
+  };
+
+  const handleQuickUpdateDebtInvoiceLink = async (
+    debt: AccountingDebt,
+    invoiceLink: string
+  ) => {
+    if (!user) return;
+    try {
+      await quickUpdateAccountingDebtInvoiceLinkDoc(user, debt, invoiceLink);
+      pushToast(
+        invoiceLink.trim()
+          ? 'Đã gắn link Google Drive bản chụp hóa đơn'
+          : 'Đã gỡ link bản chụp hóa đơn',
+        'success',
+        `${debt.ten_cty} · ${debt.periodLabel}`
+      );
+    } catch (err) {
+      pushToast(
+        'Không thể cập nhật link bản chụp hóa đơn',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+      throw err;
     }
   };
 
@@ -2474,6 +2528,13 @@ export default function App() {
               onBulkDelete={handleBulkDeleteAccountingClients}
               onQuickRenewToken={handleQuickRenewToken}
               onQuickUpdateTokenDevice={handleQuickUpdateTokenDevice}
+              onQuickUpdateDriveLink={handleQuickUpdateClientDriveLink}
+              driveAccessToken={driveAccessToken}
+              driveAccountEmail={driveAccountEmail}
+              isConnectingDrive={isConnectingDrive}
+              onConnectDrive={handleConnectGoogleDrive}
+              onDisconnectDrive={handleDisconnectGoogleDrive}
+              onDriveTokenExpired={clearDriveAccessToken}
               onImportExcel={handleImportAccountingExcel}
               onNotify={pushToast}
             />
@@ -2503,10 +2564,17 @@ export default function App() {
               onGenerateBatch={handleGenerateAccountingDebtsBatch}
               onSaveDebt={handleSaveAccountingDebt}
               onRecordAccountingPayment={handleRecordAccountingPayment}
+              onQuickUpdateInvoiceLink={handleQuickUpdateDebtInvoiceLink}
               onDeleteDebt={handleDeleteAccountingDebt}
               onBulkDeleteDebts={handleBulkDeleteAccountingDebts}
               onImportExcel={handleImportAccountingDebtsExcel}
               onOpenJobDebtPayment={(jobIdx) => setDebtPaymentJobIndex(jobIdx)}
+              driveAccessToken={driveAccessToken}
+              driveAccountEmail={driveAccountEmail}
+              isConnectingDrive={isConnectingDrive}
+              onConnectDrive={handleConnectGoogleDrive}
+              onDisconnectDrive={handleDisconnectGoogleDrive}
+              onDriveTokenExpired={clearDriveAccessToken}
               onNotify={pushToast}
             />
           )}
@@ -2585,6 +2653,12 @@ export default function App() {
         companyDirectory={companyDirectory}
         staffSuggestions={staffSuggestions}
         tokenLocationSuggestions={tokenLocationSuggestions}
+        driveAccessToken={driveAccessToken}
+        driveAccountEmail={driveAccountEmail}
+        isConnectingDrive={isConnectingDrive}
+        onConnectDrive={handleConnectGoogleDrive}
+        onDisconnectDrive={handleDisconnectGoogleDrive}
+        onDriveTokenExpired={clearDriveAccessToken}
         onClose={() => {
           setAccountingClientModalOpen(false);
           setEditingAccountingClient(null);
