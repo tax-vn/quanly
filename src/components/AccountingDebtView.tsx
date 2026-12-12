@@ -1921,102 +1921,171 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
               </label>
             </div>
 
-            <div className="flex-1 overflow-y-auto p-5">
-              {batchCandidates.length === 0 ? (
-                <div className="py-10 text-center border border-dashed border-[#CBD5E1] rounded-lg">
-                  <p className="text-sm font-medium text-[#0F172A]">
-                    Tất cả doanh nghiệp phù hợp đã có công nợ kỳ {batchPeriodLabel}
-                  </p>
-                  <p className="text-xs text-[#64748B] mt-1">
-                    Bạn có thể đổi sang kỳ khác hoặc tích &ldquo;Gồm cả DN khác chu kỳ phí&rdquo;.
-                  </p>
-                </div>
-              ) : (
-                <div className="border border-[#E2E8F0] rounded-lg overflow-hidden">
-                  <table className="w-full text-left border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B]">
-                        <th className="py-2.5 px-3 w-10 text-center">Chọn</th>
-                        <th className="py-2.5 px-3">MST / Doanh nghiệp</th>
-                        <th className="py-2.5 px-3 whitespace-nowrap">Chu kỳ</th>
-                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Phí kỳ này (VNĐ)</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-[#F1F5F9]">
-                      {batchCandidates.map((c) => {
-                        const id = c.docId!;
-                        const checked = batchSelectedIds[id] !== false;
-                        const feeVal =
-                          batchFeeOverrides[id] !== undefined
-                            ? batchFeeOverrides[id]
-                            : c.phi_dich_vu
-                            ? formatFee(c.phi_dich_vu)
-                            : '';
-                        return (
-                          <tr key={id} className="hover:bg-[#F8FAFC]">
-                            <td className="py-2.5 px-3 text-center">
-                              <input
-                                type="checkbox"
-                                checked={checked}
-                                onChange={(e) =>
-                                  setBatchSelectedIds((prev) => ({
-                                    ...prev,
-                                    [id]: e.target.checked,
-                                  }))
-                                }
-                                className="accent-[#1D4ED8]"
-                              />
-                            </td>
-                            <td className="py-2.5 px-3">
-                              <div className="font-mono font-semibold text-[#1D4ED8]">{c.mst}</div>
-                              <div className="font-medium text-[#0F172A]">{c.ten_cty}</div>
-                            </td>
-                            <td className="py-2.5 px-3 text-[#475569] whitespace-nowrap">
-                              {c.chu_ky_phi}
-                            </td>
-                            <td className="py-2.5 px-3 text-right">
-                              <input
-                                type="text"
-                                inputMode="numeric"
-                                value={feeVal}
-                                onChange={(e) => {
-                                  const num = parseFee(e.target.value);
-                                  setBatchFeeOverrides((prev) => ({
-                                    ...prev,
-                                    [id]: num > 0 ? formatFee(num) : '',
-                                  }));
-                                }}
-                                className="w-32 px-2.5 py-1 text-right font-mono tabular-nums bg-white border border-[#E2E8F0] rounded"
-                              />
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+            {(() => {
+              const batchChosenCount = batchCandidates.filter(
+                (c) => batchSelectedIds[c.docId!] !== false
+              ).length;
+              const allBatchSelected =
+                batchCandidates.length > 0 && batchChosenCount === batchCandidates.length;
 
-            <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-end gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => setBatchModalOpen(false)}
-                className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg"
-              >
-                Hủy
-              </button>
-              <button
-                type="button"
-                disabled={isGeneratingBatch || batchCandidates.length === 0}
-                onClick={handleConfirmBatch}
-                className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-50"
-              >
-                {isGeneratingBatch
-                  ? 'Đang khởi tạo...'
-                  : `Khởi tạo kỳ ${batchPeriodLabel}`}
-              </button>
-            </div>
+              const setAllBatchSelection = (selected: boolean) => {
+                const next: Record<string, boolean> = {};
+                batchCandidates.forEach((c) => {
+                  next[c.docId!] = selected;
+                });
+                setBatchSelectedIds(next);
+              };
+
+              return (
+                <>
+                  {batchCandidates.length > 0 && (
+                    <div className="px-5 py-2.5 bg-white border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 shrink-0">
+                      <span className="text-xs text-[#475569]">
+                        Đã chọn{' '}
+                        <span className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                          {batchChosenCount}
+                        </span>
+                        /{' '}
+                        <span className="font-mono tabular-nums">{batchCandidates.length}</span>{' '}
+                        doanh nghiệp
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={allBatchSelected}
+                          onClick={() => setAllBatchSelection(true)}
+                          className="px-2.5 py-1 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-md transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          Chọn tất cả
+                        </button>
+                        <button
+                          type="button"
+                          disabled={batchChosenCount === 0}
+                          onClick={() => setAllBatchSelection(false)}
+                          className="px-2.5 py-1 text-xs font-medium text-[#475569] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-md transition-colors disabled:opacity-45 disabled:cursor-not-allowed"
+                        >
+                          Bỏ chọn tất cả
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex-1 overflow-y-auto p-5">
+                    {batchCandidates.length === 0 ? (
+                      <div className="py-10 text-center border border-dashed border-[#CBD5E1] rounded-lg">
+                        <p className="text-sm font-medium text-[#0F172A]">
+                          Tất cả doanh nghiệp phù hợp đã có công nợ kỳ {batchPeriodLabel}
+                        </p>
+                        <p className="text-xs text-[#64748B] mt-1">
+                          Bạn có thể đổi sang kỳ khác hoặc tích &ldquo;Gồm cả DN khác chu kỳ phí&rdquo;.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="border border-[#E2E8F0] rounded-lg overflow-hidden">
+                        <table className="w-full text-left border-collapse text-xs">
+                          <thead>
+                            <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B]">
+                              <th className="py-2.5 px-3 w-12 text-center">
+                                <input
+                                  type="checkbox"
+                                  checked={allBatchSelected}
+                                  onChange={() => setAllBatchSelection(!allBatchSelected)}
+                                  aria-label={
+                                    allBatchSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả'
+                                  }
+                                  title={allBatchSelected ? 'Bỏ chọn tất cả' : 'Chọn tất cả'}
+                                  className="accent-[#1D4ED8] cursor-pointer"
+                                />
+                              </th>
+                              <th className="py-2.5 px-3">MST / Doanh nghiệp</th>
+                              <th className="py-2.5 px-3 whitespace-nowrap">Chu kỳ</th>
+                              <th className="py-2.5 px-3 text-right whitespace-nowrap">
+                                Phí kỳ này (VNĐ)
+                              </th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-[#F1F5F9]">
+                            {batchCandidates.map((c) => {
+                              const id = c.docId!;
+                              const checked = batchSelectedIds[id] !== false;
+                              const feeVal =
+                                batchFeeOverrides[id] !== undefined
+                                  ? batchFeeOverrides[id]
+                                  : c.phi_dich_vu
+                                  ? formatFee(c.phi_dich_vu)
+                                  : '';
+                              return (
+                                <tr key={id} className="hover:bg-[#F8FAFC]">
+                                  <td className="py-2.5 px-3 text-center">
+                                    <input
+                                      type="checkbox"
+                                      checked={checked}
+                                      onChange={(e) =>
+                                        setBatchSelectedIds((prev) => ({
+                                          ...prev,
+                                          [id]: e.target.checked,
+                                        }))
+                                      }
+                                      className="accent-[#1D4ED8] cursor-pointer"
+                                    />
+                                  </td>
+                                  <td className="py-2.5 px-3">
+                                    <div className="font-mono font-semibold text-[#1D4ED8]">
+                                      {c.mst}
+                                    </div>
+                                    <div className="font-medium text-[#0F172A]">{c.ten_cty}</div>
+                                  </td>
+                                  <td className="py-2.5 px-3 text-[#475569] whitespace-nowrap">
+                                    {c.chu_ky_phi}
+                                  </td>
+                                  <td className="py-2.5 px-3 text-right">
+                                    <input
+                                      type="text"
+                                      inputMode="numeric"
+                                      value={feeVal}
+                                      onChange={(e) => {
+                                        const num = parseFee(e.target.value);
+                                        setBatchFeeOverrides((prev) => ({
+                                          ...prev,
+                                          [id]: num > 0 ? formatFee(num) : '',
+                                        }));
+                                      }}
+                                      className="w-32 px-2.5 py-1 text-right font-mono tabular-nums bg-white border border-[#E2E8F0] rounded"
+                                    />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-end gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setBatchModalOpen(false)}
+                      className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white border border-[#E2E8F0] rounded-lg"
+                    >
+                      Hủy
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isGeneratingBatch || batchChosenCount === 0}
+                      onClick={handleConfirmBatch}
+                      className="px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg disabled:opacity-50"
+                    >
+                      {isGeneratingBatch
+                        ? 'Đang khởi tạo...'
+                        : `Khởi tạo kỳ ${batchPeriodLabel}${
+                            batchChosenCount > 0 ? ` (${batchChosenCount} DN)` : ''
+                          }`}
+                    </button>
+                  </div>
+                </>
+              );
+            })()}
           </div>
         </div>
       )}
