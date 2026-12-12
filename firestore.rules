@@ -313,7 +313,7 @@ service cloud.firestore {
           'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
           'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
           'custom_tax_types', 'ghi_chu',
-          'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+          'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
           'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
           'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
           'createdAt', 'updatedAt'
@@ -332,12 +332,13 @@ service cloud.firestore {
         data.phi_dich_vu is number && data.phi_dich_vu >= 0 && data.phi_dich_vu <= 1000000000000 &&
         isValidStringArray(data.custom_tax_types, 10, 80) &&
         data.ghi_chu is string && data.ghi_chu.size() <= 1000 &&
+        (!('token_code' in data) || (data.token_code is string && data.token_code.size() <= 60)) &&
         data.token_nha_cung_cap is string && data.token_nha_cung_cap.size() <= 120 &&
         data.token_serial is string && data.token_serial.size() <= 120 &&
         data.token_pin is string && data.token_pin.size() <= 64 &&
         data.token_ngay_cap is string && data.token_ngay_cap.size() <= 32 &&
         data.token_ngay_het_han is string && data.token_ngay_het_han.size() <= 32 &&
-        data.token_noi_giu in ['Văn phòng giữ', 'Khách hàng giữ', 'Khác'] &&
+        data.token_noi_giu is string && data.token_noi_giu.size() <= 120 &&
         data.token_ghi_chu is string && data.token_ghi_chu.size() <= 500 &&
         isValidWebAccounts(data.web_accounts) &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
@@ -729,23 +730,28 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isOfficeMember() && (
           isAdmin() ||
-          // Action 1: Quick Token renewal / expiry update
+          // Action 1: Quick inline edit of Token label code / storage location on table
           incoming().diff(existing()).affectedKeys().hasOnly([
-            'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+            'token_code', 'token_noi_giu',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ]) ||
+          // Action 2: Quick Token renewal / expiry update
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
             'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ]) ||
-          // Action 2: Update web accounts list or custom tax types
+          // Action 3: Update web accounts list or custom tax types
           incoming().diff(existing()).affectedKeys().hasOnly([
             'web_accounts', 'custom_tax_types',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ]) ||
-          // Action 3: Full client profile edit or Excel merge update
+          // Action 4: Full client profile edit or Excel merge update
           incoming().diff(existing()).affectedKeys().hasOnly([
             'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
             'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
             'custom_tax_types', 'ghi_chu',
-            'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+            'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
             'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ])

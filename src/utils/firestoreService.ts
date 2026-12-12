@@ -1027,12 +1027,6 @@ const VALID_CLIENT_STATUSES: AccountingClientStatus[] = [
   'Ngừng dịch vụ',
 ];
 
-const VALID_TOKEN_HOLDERS: TokenHolderType[] = [
-  'Văn phòng giữ',
-  'Khách hàng giữ',
-  'Khác',
-];
-
 const VALID_TAX_STATUSES: TaxFilingStatus[] = [
   'chua_lam',
   'dang_lam',
@@ -1087,9 +1081,7 @@ function sanitizeAccountingClientCore(entry: AccountingClient) {
     : 'Đang phục vụ';
   const kyKeKhai: AccountingFilingCycle = entry.ky_ke_khai === 'Tháng' ? 'Tháng' : 'Quý';
   const chuKyPhi: AccountingFilingCycle = entry.chu_ky_phi === 'Tháng' ? 'Tháng' : 'Quý';
-  const tokenHolder: TokenHolderType = VALID_TOKEN_HOLDERS.includes(entry.token_noi_giu)
-    ? entry.token_noi_giu
-    : 'Văn phòng giữ';
+  const tokenHolder = clampStr(entry.token_noi_giu, 120);
 
   return {
     mst: clampStr(entry.mst, 40) || 'CHUA_CO_MST',
@@ -1106,6 +1098,7 @@ function sanitizeAccountingClientCore(entry: AccountingClient) {
     phi_dich_vu: clampFee(entry.phi_dich_vu),
     custom_tax_types: sanitizeCustomTaxTypes(entry.custom_tax_types),
     ghi_chu: clampStr(entry.ghi_chu, 1000),
+    token_code: clampStr(entry.token_code, 60),
     token_nha_cung_cap: clampStr(entry.token_nha_cung_cap, 120),
     token_serial: clampStr(entry.token_serial, 120),
     token_pin: clampStr(entry.token_pin, 64),
@@ -1188,6 +1181,7 @@ export async function quickRenewClientTokenDoc(
   user: User,
   client: AccountingClient,
   input: {
+    token_code: string;
     token_nha_cung_cap: string;
     token_serial: string;
     token_pin: string;
@@ -1200,13 +1194,13 @@ export async function quickRenewClientTokenDoc(
   if (!client.docId) return;
   const actor = getActorInfo(user);
   const path = `accountingClients/${client.docId}`;
-  const cleanHolder: TokenHolderType = VALID_TOKEN_HOLDERS.includes(input.token_noi_giu)
-    ? input.token_noi_giu
-    : 'Văn phòng giữ';
+  const cleanCode = clampStr(input.token_code, 60);
+  const cleanHolder = clampStr(input.token_noi_giu, 120);
   const cleanExpiry = clampStr(input.token_ngay_het_han, 32);
 
   try {
     await updateDoc(doc(db, 'accountingClients', client.docId), {
+      token_code: cleanCode,
       token_nha_cung_cap: clampStr(input.token_nha_cung_cap, 120),
       token_serial: clampStr(input.token_serial, 120),
       token_pin: clampStr(input.token_pin, 64),
@@ -1228,7 +1222,54 @@ export async function quickRenewClientTokenDoc(
     module: 'accounting',
     mst: client.mst,
     ten_cty: client.ten_cty,
-    summary: `Cập nhật / gia hạn Chữ ký số (Token) đến ${cleanExpiry || 'chưa rõ'}`,
+    summary: `Cập nhật / gia hạn Chữ ký số (Token${cleanCode ? ` #${cleanCode}` : ''}) đến ${cleanExpiry || 'chưa rõ'}`,
+  });
+}
+
+export async function quickUpdateClientTokenDeviceDoc(
+  user: User,
+  client: AccountingClient,
+  patch: {
+    token_code?: string;
+    token_noi_giu?: string;
+  }
+): Promise<void> {
+  if (!client.docId) return;
+  const actor = getActorInfo(user);
+  const path = `accountingClients/${client.docId}`;
+  const updatePayload: Record<string, unknown> = {
+    updatedByUid: actor.uid,
+    updatedByEmail: actor.email,
+    updatedByName: actor.name,
+    updatedAt: serverTimestamp(),
+  };
+
+  const summaryParts: string[] = [];
+  if (patch.token_code !== undefined) {
+    const cleanCode = clampStr(patch.token_code, 60);
+    updatePayload.token_code = cleanCode;
+    summaryParts.push(`Mã Token: ${cleanCode || '(trống)'}`);
+  }
+  if (patch.token_noi_giu !== undefined) {
+    const cleanHolder = clampStr(patch.token_noi_giu, 120);
+    updatePayload.token_noi_giu = cleanHolder;
+    summaryParts.push(`Nơi cất: ${cleanHolder || '(trống)'}`);
+  }
+
+  if (summaryParts.length === 0) return;
+
+  try {
+    await updateDoc(doc(db, 'accountingClients', client.docId), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'accounting',
+    mst: client.mst,
+    ten_cty: client.ten_cty,
+    summary: `Cập nhật nhanh thiết bị Token (${summaryParts.join(' · ')})`,
   });
 }
 
@@ -1302,6 +1343,7 @@ export async function importAccountingClientsFromExcel(
             draft.phi_dich_vu > 0 ? draft.phi_dich_vu : existing?.phi_dich_vu || 0,
           custom_tax_types: existing?.custom_tax_types || [],
           ghi_chu: draft.ghi_chu || existing?.ghi_chu || '',
+          token_code: draft.token_code || existing?.token_code || '',
           token_nha_cung_cap:
             draft.token_nha_cung_cap || existing?.token_nha_cung_cap || '',
           token_serial: draft.token_serial || existing?.token_serial || '',
@@ -1309,7 +1351,8 @@ export async function importAccountingClientsFromExcel(
           token_ngay_cap: draft.token_ngay_cap || existing?.token_ngay_cap || '',
           token_ngay_het_han:
             draft.token_ngay_het_han || existing?.token_ngay_het_han || '',
-          token_noi_giu: draft.token_noi_giu || existing?.token_noi_giu || 'Văn phòng giữ',
+          token_noi_giu:
+            draft.token_noi_giu || (existing ? existing.token_noi_giu || '' : 'Văn phòng giữ'),
           token_ghi_chu: draft.token_ghi_chu || existing?.token_ghi_chu || '',
           web_accounts: mergedAccounts,
         });
@@ -1981,6 +2024,7 @@ export async function importAccountingDebtsFromExcel(
             phi_dich_vu: 0,
             custom_tax_types: [],
             ghi_chu: `Tự động tạo từ file công nợ Excel (${params.filename})`,
+            token_code: '',
             token_nha_cung_cap: '',
             token_serial: '',
             token_pin: '',

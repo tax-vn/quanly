@@ -582,6 +582,11 @@
           "description": "Up to 10 custom tax declaration labels configured for this client."
         },
         "ghi_chu": { "type": "string", "maxLength": 1000 },
+        "token_code": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Physical sticker/label code attached to the USB Token hardware for quick device lookup."
+        },
         "token_nha_cung_cap": { "type": "string", "maxLength": 120 },
         "token_serial": { "type": "string", "maxLength": 120 },
         "token_pin": { "type": "string", "maxLength": 64 },
@@ -589,7 +594,8 @@
         "token_ngay_het_han": { "type": "string", "maxLength": 32 },
         "token_noi_giu": {
           "type": "string",
-          "enum": ["Văn phòng giữ", "Khách hàng giữ", "Khác"]
+          "maxLength": 120,
+          "description": "Free-text storage location or current holder of the USB Token device."
         },
         "token_ghi_chu": { "type": "string", "maxLength": 500 },
         "web_accounts": {

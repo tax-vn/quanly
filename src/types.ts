@@ -119,9 +119,9 @@ export interface AccountingWebAccount {
   ghi_chu: string;
 }
 
-export type TokenHolderType = 'Văn phòng giữ' | 'Khách hàng giữ' | 'Khác';
+export type TokenHolderType = string;
 
-export const TOKEN_HOLDER_OPTIONS: TokenHolderType[] = [
+export const TOKEN_HOLDER_OPTIONS: string[] = [
   'Văn phòng giữ',
   'Khách hàng giữ',
   'Khác',
@@ -147,6 +147,7 @@ export interface AccountingClient {
   custom_tax_types: string[];
   ghi_chu: string;
   // USB Token / Digital Signature tracking
+  token_code: string;
   token_nha_cung_cap: string;
   token_serial: string;
   token_pin: string;

@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BellRing,
   Building2,
   CalendarPlus,
@@ -16,10 +17,12 @@ import {
   FileSpreadsheet,
   Globe,
   KeyRound,
+  MapPin,
   MessageSquareText,
   Pencil,
   Plus,
   Search,
+  Tag,
   Trash2,
   Upload,
   X,
@@ -72,6 +75,7 @@ interface AccountingClientsViewProps {
   onQuickRenewToken: (
     client: AccountingClient,
     input: {
+      token_code: string;
       token_nha_cung_cap: string;
       token_serial: string;
       token_pin: string;
@@ -79,6 +83,13 @@ interface AccountingClientsViewProps {
       token_ngay_het_han: string;
       token_noi_giu: TokenHolderType;
       token_ghi_chu: string;
+    }
+  ) => Promise<void>;
+  onQuickUpdateTokenDevice: (
+    client: AccountingClient,
+    patch: {
+      token_code?: string;
+      token_noi_giu?: string;
     }
   ) => Promise<void>;
   onImportExcel: (
@@ -108,6 +119,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   onDelete,
   onBulkDelete,
   onQuickRenewToken,
+  onQuickUpdateTokenDevice,
   onImportExcel,
   onNotify,
 }) => {
@@ -116,6 +128,8 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [cycleFilter, setCycleFilter] = useState<string>('all');
+  const [tokenCodeFilter, setTokenCodeFilter] = useState<'all' | 'has_code' | 'missing_code'>('all');
+  const [tokenLocationFilter, setTokenLocationFilter] = useState<string>('all');
   const [webGroupFilter, setWebGroupFilter] = useState<string>('all');
   const [tokenFilter, setTokenFilter] = useState<TokenStatusFilter>('all');
   const [tokenProviderFilter, setTokenProviderFilter] = useState<string>('all');
@@ -127,6 +141,14 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   const [showBulkDeleteMenu, setShowBulkDeleteMenu] = useState(false);
   const [selectedClientIds, setSelectedClientIds] = useState<Record<string, boolean>>({});
 
+  // Inline quick-edit state for Token label code & storage location on table
+  const [inlineEdit, setInlineEdit] = useState<{
+    docId: string;
+    field: 'token_code' | 'token_noi_giu';
+    value: string;
+  } | null>(null);
+  const [isSavingInline, setIsSavingInline] = useState(false);
+
   // Excel import state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [excelPreviewResult, setExcelPreviewResult] = useState<ExcelImportParseResult | null>(null);
@@ -135,6 +157,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   // Quick Token renewal modal state
   const [renewTarget, setRenewTarget] = useState<AccountingClient | null>(null);
   const [renewForm, setRenewForm] = useState({
+    token_code: '',
     token_nha_cung_cap: '',
     token_serial: '',
     token_pin: '',
@@ -199,6 +222,44 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
   }, [clients]);
 
+  const tokenLocationOptions = useMemo(() => {
+    const set = new Set<string>();
+    clients.forEach((c) => {
+      if (c.token_noi_giu?.trim()) set.add(c.token_noi_giu.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
+  }, [clients]);
+
+  const tokenLocationSuggestions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const add = (val: string) => {
+      const clean = val.trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    TOKEN_HOLDER_OPTIONS.forEach(add);
+    tokenLocationOptions.forEach(add);
+    return list;
+  }, [tokenLocationOptions]);
+
+  const duplicateTokenCodeSet = useMemo(() => {
+    const counts = new Map<string, number>();
+    clients.forEach((c) => {
+      const norm = (c.token_code || '').trim().toUpperCase();
+      if (!norm) return;
+      counts.set(norm, (counts.get(norm) || 0) + 1);
+    });
+    const dups = new Set<string>();
+    counts.forEach((cnt, code) => {
+      if (cnt > 1) dups.add(code);
+    });
+    return dups;
+  }, [clients]);
+
   const kpis = useMemo(() => {
     let activeCount = 0;
     let totalAccounts = 0;
@@ -239,15 +300,33 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
       if (statusFilter !== 'all' && client.trang_thai !== statusFilter) return false;
       if (staffFilter !== 'all' && (client.nhan_vien || '').trim() !== staffFilter) return false;
       if (cycleFilter !== 'all' && client.ky_ke_khai !== cycleFilter) return false;
+      if (tokenCodeFilter === 'has_code' && !(client.token_code || '').trim()) return false;
+      if (tokenCodeFilter === 'missing_code' && Boolean((client.token_code || '').trim())) return false;
+      if (tokenLocationFilter !== 'all') {
+        const loc = (client.token_noi_giu || '').trim();
+        if (tokenLocationFilter === '__empty__') {
+          if (loc) return false;
+        } else if (loc !== tokenLocationFilter) {
+          return false;
+        }
+      }
       if (normalizedSearch) {
         const hay = removeVietnameseTones(
-          `${client.mst} ${client.ten_cty} ${client.ten_khach} ${client.sdt} ${client.email} ${client.nhan_vien} ${client.token_nha_cung_cap}`.toLowerCase()
+          `${client.mst} ${client.token_code || ''} ${client.token_noi_giu || ''} ${client.token_serial || ''} ${client.ten_cty} ${client.ten_khach} ${client.sdt} ${client.email} ${client.nhan_vien} ${client.token_nha_cung_cap}`.toLowerCase()
         );
         if (!hay.includes(normalizedSearch)) return false;
       }
       return true;
     });
-  }, [enrichedClients, statusFilter, staffFilter, cycleFilter, normalizedSearch]);
+  }, [
+    enrichedClients,
+    statusFilter,
+    staffFilter,
+    cycleFilter,
+    tokenCodeFilter,
+    tokenLocationFilter,
+    normalizedSearch,
+  ]);
 
   // Selection helpers for bulk delete
   const selectableFilteredClients = useMemo(
@@ -333,9 +412,21 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
         ) {
           return false;
         }
+        if (tokenCodeFilter === 'has_code' && !(client.token_code || '').trim()) return false;
+        if (tokenCodeFilter === 'missing_code' && Boolean((client.token_code || '').trim())) {
+          return false;
+        }
+        if (tokenLocationFilter !== 'all') {
+          const loc = (client.token_noi_giu || '').trim();
+          if (tokenLocationFilter === '__empty__') {
+            if (loc) return false;
+          } else if (loc !== tokenLocationFilter) {
+            return false;
+          }
+        }
         if (normalizedSearch) {
           const hay = removeVietnameseTones(
-            `${client.mst} ${client.ten_cty} ${client.ten_khach} ${client.sdt} ${client.token_nha_cung_cap} ${client.token_serial} ${client.token_noi_giu}`.toLowerCase()
+            `${client.mst} ${client.token_code || ''} ${client.ten_cty} ${client.ten_khach} ${client.sdt} ${client.token_nha_cung_cap} ${client.token_serial} ${client.token_noi_giu}`.toLowerCase()
           );
           if (!hay.includes(normalizedSearch)) return false;
         }
@@ -349,7 +440,14 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
         const db = b.tokenAlert.daysUntilExpiry ?? 99999;
         return da - db;
       });
-  }, [enrichedClients, tokenFilter, tokenProviderFilter, normalizedSearch]);
+  }, [
+    enrichedClients,
+    tokenFilter,
+    tokenProviderFilter,
+    tokenCodeFilter,
+    tokenLocationFilter,
+    normalizedSearch,
+  ]);
 
   const handleSelectExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -374,14 +472,61 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     setRenewTarget(client);
     setShowRenewPin(false);
     setRenewForm({
+      token_code: client.token_code || '',
       token_nha_cung_cap: client.token_nha_cung_cap || '',
       token_serial: client.token_serial || '',
       token_pin: client.token_pin || '',
       token_ngay_cap: client.token_ngay_cap || getTodayIsoDate(),
       token_ngay_het_han: client.token_ngay_het_han || '',
-      token_noi_giu: client.token_noi_giu || 'Văn phòng giữ',
+      token_noi_giu: client.token_noi_giu || '',
       token_ghi_chu: client.token_ghi_chu || '',
     });
+  };
+
+  const startInlineEdit = (
+    client: AccountingClient,
+    field: 'token_code' | 'token_noi_giu'
+  ) => {
+    if (!client.docId) return;
+    setInlineEdit({
+      docId: client.docId,
+      field,
+      value: field === 'token_code' ? client.token_code || '' : client.token_noi_giu || '',
+    });
+  };
+
+  const cancelInlineEdit = () => {
+    if (isSavingInline) return;
+    setInlineEdit(null);
+  };
+
+  const commitInlineEdit = async (client: AccountingClient) => {
+    if (!inlineEdit || !client.docId || inlineEdit.docId !== client.docId) return;
+    const trimmed = inlineEdit.value.trim();
+    const prevValue =
+      inlineEdit.field === 'token_code'
+        ? (client.token_code || '').trim()
+        : (client.token_noi_giu || '').trim();
+
+    if (trimmed === prevValue) {
+      setInlineEdit(null);
+      return;
+    }
+
+    setIsSavingInline(true);
+    try {
+      await onQuickUpdateTokenDevice(
+        client,
+        inlineEdit.field === 'token_code'
+          ? { token_code: trimmed }
+          : { token_noi_giu: trimmed }
+      );
+      setInlineEdit(null);
+    } catch {
+      // Keep inline input open so user can retry; parent displays error toast
+    } finally {
+      setIsSavingInline(false);
+    }
   };
 
   const handleSubmitRenew = async (e: React.FormEvent) => {
@@ -400,6 +545,193 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     }
   };
 
+  const renderInlineTokenCode = (client: AccountingClient, keyPrefix: string) => {
+    const rowId = client.docId || client.mst;
+    const isEditing =
+      Boolean(client.docId) &&
+      inlineEdit?.docId === client.docId &&
+      inlineEdit?.field === 'token_code';
+    const normCode = (client.token_code || '').trim().toUpperCase();
+    const isDup = Boolean(normCode) && duplicateTokenCodeSet.has(normCode);
+
+    if (isEditing && inlineEdit) {
+      return (
+        <div className="flex items-center gap-1">
+          <input
+            type="text"
+            value={inlineEdit.value}
+            maxLength={60}
+            autoFocus
+            disabled={isSavingInline}
+            onChange={(e) =>
+              setInlineEdit((prev) => (prev ? { ...prev, value: e.target.value } : null))
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitInlineEdit(client);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                cancelInlineEdit();
+              }
+            }}
+            placeholder="VD: T01, A12..."
+            className="w-24 px-1.5 py-0.5 text-xs font-mono bg-white border border-[#1D4ED8] rounded focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+          />
+          <button
+            type="button"
+            disabled={isSavingInline}
+            onClick={() => commitInlineEdit(client)}
+            className="p-1 text-[#16A34A] hover:bg-[#F0FDF4] rounded"
+            title="Lưu Mã số Token (Enter)"
+          >
+            <Check className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={isSavingInline}
+            onClick={cancelInlineEdit}
+            className="p-1 text-[#64748B] hover:bg-[#F1F5F9] rounded"
+            title="Hủy (Esc)"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      );
+    }
+
+    if (client.token_code) {
+      return (
+        <div className="flex items-center gap-1 group">
+          <button
+            type="button"
+            onClick={() => startInlineEdit(client, 'token_code')}
+            title={
+              isDup
+                ? 'Cảnh báo: Mã số Token đang trùng với doanh nghiệp khác. Bấm để sửa nhanh'
+                : 'Bấm để sửa nhanh Mã số Token'
+            }
+            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-xs font-semibold tabular-nums transition-colors ${
+              isDup
+                ? 'bg-[#FFFBEB] border-[#FCD34D] text-[#B45309] hover:border-[#F59E0B]'
+                : 'bg-[#F8FAFC] border-[#CBD5E1] text-[#0F172A] hover:border-[#1D4ED8] hover:text-[#1D4ED8]'
+            }`}
+          >
+            {isDup ? (
+              <AlertTriangle className="w-3 h-3 shrink-0 text-[#D97706]" />
+            ) : (
+              <Tag className="w-3 h-3 shrink-0 text-[#64748B]" />
+            )}
+            <span>{client.token_code}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => copyText(client.token_code, `${keyPrefix}-tcode-${rowId}`, 'Mã số Token')}
+            className="text-[#94A3B8] hover:text-[#1D4ED8] opacity-70 group-hover:opacity-100"
+            title="Sao chép Mã số Token"
+          >
+            {copiedKey === `${keyPrefix}-tcode-${rowId}` ? (
+              <Check className="w-3 h-3 text-[#16A34A]" />
+            ) : (
+              <Copy className="w-3 h-3" />
+            )}
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={() => startInlineEdit(client, 'token_code')}
+        className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[11px] font-medium text-[#64748B] hover:text-[#1D4ED8] border border-dashed border-[#CBD5E1] hover:border-[#93C5FD] rounded transition-colors"
+        title="Bấm để nhập nhanh Mã số dán lên USB Token"
+      >
+        <Plus className="w-3 h-3 shrink-0" />
+        <span>Gắn mã</span>
+      </button>
+    );
+  };
+
+  const renderInlineTokenLocation = (client: AccountingClient) => {
+    const isEditing =
+      Boolean(client.docId) &&
+      inlineEdit?.docId === client.docId &&
+      inlineEdit?.field === 'token_noi_giu';
+    const loc = (client.token_noi_giu || '').trim();
+    const isClientHeld = removeVietnameseTones(loc.toLowerCase()).includes('khach');
+
+    if (isEditing && inlineEdit) {
+      return (
+        <div className="flex items-center gap-1 mt-1">
+          <input
+            type="text"
+            list="token-location-datalist"
+            value={inlineEdit.value}
+            maxLength={120}
+            autoFocus
+            disabled={isSavingInline}
+            onChange={(e) =>
+              setInlineEdit((prev) => (prev ? { ...prev, value: e.target.value } : null))
+            }
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                commitInlineEdit(client);
+              } else if (e.key === 'Escape') {
+                e.preventDefault();
+                cancelInlineEdit();
+              }
+            }}
+            placeholder="Hộp 1, Bàn Lan, Khách giữ..."
+            className="w-36 px-1.5 py-0.5 text-[11px] bg-white border border-[#1D4ED8] rounded focus:outline-none focus:ring-2 focus:ring-[#1D4ED8]/20"
+          />
+          <button
+            type="button"
+            disabled={isSavingInline}
+            onClick={() => commitInlineEdit(client)}
+            className="p-0.5 text-[#16A34A] hover:bg-[#F0FDF4] rounded"
+            title="Lưu Nơi cất Token (Enter)"
+          >
+            <Check className="w-3.5 h-3.5" />
+          </button>
+          <button
+            type="button"
+            disabled={isSavingInline}
+            onClick={cancelInlineEdit}
+            className="p-0.5 text-[#64748B] hover:bg-[#F1F5F9] rounded"
+            title="Hủy (Esc)"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={() => startInlineEdit(client, 'token_noi_giu')}
+        title={
+          loc
+            ? `Nơi cất Token: ${loc} (bấm để đổi nhanh)`
+            : 'Bấm để ghi nơi cất / vị trí USB Token'
+        }
+        className={`mt-1 inline-flex items-center gap-1 text-[11px] max-w-[165px] group text-left transition-colors ${
+          loc
+            ? isClientHeld
+              ? 'text-[#B45309] hover:text-[#92400E] font-medium'
+              : 'text-[#475569] hover:text-[#1D4ED8]'
+            : 'text-[#94A3B8] hover:text-[#1D4ED8]'
+        }`}
+      >
+        <MapPin className="w-3 h-3 shrink-0 opacity-75" />
+        <span className="truncate">{loc || '+ Nơi cất'}</span>
+        <Pencil className="w-2.5 h-2.5 shrink-0 opacity-0 group-hover:opacity-75" />
+      </button>
+    );
+  };
+
   if (isLoading && clients.length === 0) {
     return (
       <div className="space-y-4">
@@ -415,6 +747,13 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
 
   return (
     <div className="space-y-5">
+      {/* Shared free-text Token storage location suggestions */}
+      <datalist id="token-location-datalist">
+        {tokenLocationSuggestions.map((loc) => (
+          <option key={loc} value={loc} />
+        ))}
+      </datalist>
+
       {/* Hidden Excel File Input */}
       <input
         ref={fileInputRef}
@@ -719,8 +1058,8 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 activeTab === 'accounts'
                   ? 'Tìm theo MST, tên công ty, cổng web, tên đăng nhập...'
                   : activeTab === 'tokens'
-                  ? 'Tìm theo MST, công ty, nhà cung cấp Token, số serial...'
-                  : 'Tìm theo MST, tên công ty, khách hàng, SĐT...'
+                  ? 'Tìm theo MST, mã số Token, nơi cất, NCC, số serial...'
+                  : 'Tìm theo MST, mã số Token, nơi cất, tên công ty, SĐT...'
               }
               className="w-full pl-9 pr-3 py-1.5 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg focus:outline-none focus:bg-white focus:border-[#1D4ED8]"
             />
@@ -740,6 +1079,32 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                     {opt}
                   </option>
                 ))}
+              </select>
+
+              <select
+                value={tokenCodeFilter}
+                onChange={(e) =>
+                  setTokenCodeFilter(e.target.value as 'all' | 'has_code' | 'missing_code')
+                }
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+              >
+                <option value="all">Mọi Mã Token</option>
+                <option value="has_code">Đã gắn mã Token</option>
+                <option value="missing_code">Chưa gắn mã Token</option>
+              </select>
+
+              <select
+                value={tokenLocationFilter}
+                onChange={(e) => setTokenLocationFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155] max-w-[180px]"
+              >
+                <option value="all">Mọi nơi cất Token</option>
+                {tokenLocationOptions.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+                <option value="__empty__">Chưa ghi nơi cất</option>
               </select>
 
               <select
@@ -824,6 +1189,32 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 </option>
                 <option value="ok">Còn hạn an toàn ({kpis.okCount})</option>
                 <option value="unknown">Chưa có hạn ({kpis.unknownCount})</option>
+              </select>
+
+              <select
+                value={tokenLocationFilter}
+                onChange={(e) => setTokenLocationFilter(e.target.value)}
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155] max-w-[180px]"
+              >
+                <option value="all">Mọi nơi cất Token</option>
+                {tokenLocationOptions.map((loc) => (
+                  <option key={loc} value={loc}>
+                    {loc}
+                  </option>
+                ))}
+                <option value="__empty__">Chưa ghi nơi cất</option>
+              </select>
+
+              <select
+                value={tokenCodeFilter}
+                onChange={(e) =>
+                  setTokenCodeFilter(e.target.value as 'all' | 'has_code' | 'missing_code')
+                }
+                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+              >
+                <option value="all">Mọi Mã Token</option>
+                <option value="has_code">Đã gắn mã</option>
+                <option value="missing_code">Chưa gắn mã</option>
               </select>
 
               {tokenProviderOptions.length > 0 && (
@@ -938,6 +1329,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                         </th>
                         <th className="py-2.5 px-1 w-8" />
                         <th className="py-2.5 px-3 whitespace-nowrap">MST</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Mã & Nơi cất Token</th>
                         <th className="py-2.5 px-3">Doanh nghiệp</th>
                         <th className="py-2.5 px-3 whitespace-nowrap">Liên hệ / Phụ trách</th>
                         <th className="py-2.5 px-3 whitespace-nowrap text-right">Phí định kỳ</th>
@@ -1022,7 +1414,12 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                               </div>
                             </td>
 
-                            <td className="py-3 px-3 align-top max-w-[280px]">
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              {renderInlineTokenCode(client, 'dir')}
+                              <div>{renderInlineTokenLocation(client)}</div>
+                            </td>
+
+                            <td className="py-3 px-3 align-top max-w-[260px]">
                               <button
                                 type="button"
                                 onClick={() => toggleExpand(rowId)}
@@ -1145,7 +1542,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                           {/* Expanded drawer: Token details + Web Accounts list */}
                           {isExpanded && (
                             <tr className="bg-[#F8FAFC]/80">
-                              <td colSpan={9} className="px-6 py-4 border-t border-[#E2E8F0]">
+                              <td colSpan={10} className="px-6 py-4 border-t border-[#E2E8F0]">
                                 <div className="space-y-4">
                                   {/* Token Strip */}
                                   <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
@@ -1153,6 +1550,12 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                       <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A]">
                                         <KeyRound className="w-3.5 h-3.5 text-[#1D4ED8]" />
                                         Chữ ký số (Token):
+                                      </span>
+                                      <span className="text-[#334155]">
+                                        Mã dán USB:{' '}
+                                        <strong className="font-mono text-[#0F172A]">
+                                          {client.token_code || '—'}
+                                        </strong>
                                       </span>
                                       <span className="text-[#334155]">
                                         NCC: <strong>{client.token_nha_cung_cap || '—'}</strong>
@@ -1201,7 +1604,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                         )}
                                       </span>
                                       <span className="text-[#64748B]">
-                                        Nơi giữ: {client.token_noi_giu || 'Văn phòng giữ'}
+                                        Nơi cất: <strong className="text-[#334155]">{client.token_noi_giu || 'Chưa ghi'}</strong>
                                       </span>
                                     </div>
                                     <button
@@ -1662,8 +2065,9 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                   <thead>
                     <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                       <th className="py-2.5 px-4 whitespace-nowrap">MST / Doanh nghiệp</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Mã số Token</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">NCC & Serial</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Mã PIN / Nơi giữ</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Mã PIN / Nơi cất</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Ngày hết hạn</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Trạng thái cảnh báo</th>
                       <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác nhanh</th>
@@ -1684,7 +2088,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
 
                       return (
                         <tr key={rowId} className={`transition-colors ${rowTint}`}>
-                          <td className="py-3 px-4 max-w-[260px]">
+                          <td className="py-3 px-4 max-w-[240px]">
                             <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
                               {client.mst}
                             </div>
@@ -1696,6 +2100,10 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                 {[client.ten_khach, client.sdt].filter(Boolean).join(' · ')}
                               </div>
                             )}
+                          </td>
+
+                          <td className="py-3 px-3 whitespace-nowrap align-top">
+                            {renderInlineTokenCode(client, 'tok')}
                           </td>
 
                           <td className="py-3 px-3 whitespace-nowrap">
@@ -1743,9 +2151,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                 </>
                               )}
                             </div>
-                            <div className="text-[11px] text-[#64748B] mt-0.5">
-                              {client.token_noi_giu || 'Văn phòng giữ'}
-                            </div>
+                            <div>{renderInlineTokenLocation(client)}</div>
                           </td>
 
                           <td className="py-3 px-3 whitespace-nowrap font-mono tabular-nums">
@@ -1867,6 +2273,44 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                 <div>
                   <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Mã số Token (nhãn dán USB)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={60}
+                    value={renewForm.token_code}
+                    onChange={(e) =>
+                      setRenewForm((p) => ({ ...p, token_code: e.target.value }))
+                    }
+                    placeholder="VD: T01, VP-12, K1-08..."
+                    className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Nơi cất / giữ Token (tự do)
+                  </label>
+                  <input
+                    type="text"
+                    list="token-location-datalist"
+                    maxLength={120}
+                    value={renewForm.token_noi_giu}
+                    onChange={(e) =>
+                      setRenewForm((p) => ({
+                        ...p,
+                        token_noi_giu: e.target.value,
+                      }))
+                    }
+                    placeholder="VD: Hộp 1 - Bàn Lan, Khách hàng giữ..."
+                    className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
                     Nhà cung cấp (CA)
                   </label>
                   <input
@@ -1888,7 +2332,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
 
                 <div>
                   <label className="block text-xs font-medium text-[#334155] mb-1">
-                    Số Serial Token
+                    Số Serial chứng thư CA
                   </label>
                   <input
                     type="text"
@@ -1896,55 +2340,32 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                     onChange={(e) =>
                       setRenewForm((p) => ({ ...p, token_serial: e.target.value }))
                     }
+                    placeholder="VD: 5401-0123-ABCD"
                     className="w-full px-3 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
                   />
                 </div>
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                <div>
-                  <label className="block text-xs font-medium text-[#334155] mb-1">
-                    Mã PIN Token
-                  </label>
-                  <div className="relative">
-                    <input
-                      type={showRenewPin ? 'text' : 'password'}
-                      value={renewForm.token_pin}
-                      onChange={(e) =>
-                        setRenewForm((p) => ({ ...p, token_pin: e.target.value }))
-                      }
-                      className="w-full pl-3 pr-8 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setShowRenewPin((v) => !v)}
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B]"
-                    >
-                      {showRenewPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                    </button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-medium text-[#334155] mb-1">
-                    Nơi giữ Token
-                  </label>
-                  <select
-                    value={renewForm.token_noi_giu}
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">
+                  Mã PIN Token
+                </label>
+                <div className="relative">
+                  <input
+                    type={showRenewPin ? 'text' : 'password'}
+                    value={renewForm.token_pin}
                     onChange={(e) =>
-                      setRenewForm((p) => ({
-                        ...p,
-                        token_noi_giu: e.target.value as TokenHolderType,
-                      }))
+                      setRenewForm((p) => ({ ...p, token_pin: e.target.value }))
                     }
-                    className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg"
+                    className="w-full pl-3 pr-8 py-2 text-xs font-mono bg-white border border-[#E2E8F0] rounded-lg"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowRenewPin((v) => !v)}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B]"
                   >
-                    {TOKEN_HOLDER_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
+                    {showRenewPin ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                  </button>
                 </div>
               </div>
 

@@ -70,7 +70,7 @@ export const AccountingExcelImportModal: React.FC<AccountingExcelImportModalProp
         </div>
 
         {/* Summary Strip */}
-        <div className="px-5 py-3.5 bg-[#F8FAFC] border-b border-[#E2E8F0] grid grid-cols-2 sm:grid-cols-4 gap-3 shrink-0">
+        <div className="px-5 py-3.5 bg-[#F8FAFC] border-b border-[#E2E8F0] grid grid-cols-2 sm:grid-cols-5 gap-3 shrink-0">
           <div>
             <div className="text-[11px] text-[#64748B]">Thêm mới MST</div>
             <div className="text-lg font-bold font-mono tabular-nums text-[#16A34A]">
@@ -84,7 +84,13 @@ export const AccountingExcelImportModal: React.FC<AccountingExcelImportModalProp
             </div>
           </div>
           <div>
-            <div className="text-[11px] text-[#64748B]">Tài khoản web đọc được</div>
+            <div className="text-[11px] text-[#64748B]">Có Mã số Token</div>
+            <div className="text-lg font-bold font-mono tabular-nums text-[#0F172A]">
+              {parseResult.totalWithTokenCode}
+            </div>
+          </div>
+          <div>
+            <div className="text-[11px] text-[#64748B]">Tài khoản web</div>
             <div className="text-lg font-bold font-mono tabular-nums text-[#0F172A]">
               {parseResult.totalWebAccounts}
             </div>
@@ -99,6 +105,26 @@ export const AccountingExcelImportModal: React.FC<AccountingExcelImportModalProp
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          {parseResult.duplicateTokenCodes.length > 0 && (
+            <div className="p-3 bg-[#FFFBEB] border border-[#FDE68A] rounded-lg space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#B45309]">
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                <span>
+                  Phát hiện {parseResult.duplicateTokenCodes.length} Mã số Token trùng nhau giữa nhiều MST:
+                </span>
+              </div>
+              <div className="text-[11px] text-[#92400E] font-mono">
+                {parseResult.duplicateTokenCodes.slice(0, 12).join(', ')}
+                {parseResult.duplicateTokenCodes.length > 12
+                  ? ` (+${parseResult.duplicateTokenCodes.length - 12} mã khác)`
+                  : ''}
+              </div>
+              <div className="text-[11px] text-[#92400E]">
+                Bạn vẫn có thể nhập và chỉnh sửa lại sau, nhưng nên kiểm tra để tránh dán trùng tem vật lý lên USB.
+              </div>
+            </div>
+          )}
+
           {parseResult.warnings.length > 0 && (
             <div className="p-3 bg-[#FFFBEB] border border-[#FDE68A] rounded-lg space-y-1">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#B45309]">
@@ -167,6 +193,7 @@ export const AccountingExcelImportModal: React.FC<AccountingExcelImportModalProp
                     <tr>
                       <th className="py-2.5 px-3 whitespace-nowrap">Hành động</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">MST</th>
+                      <th className="py-2.5 px-3 whitespace-nowrap">Mã & Nơi cất Token</th>
                       <th className="py-2.5 px-3">Doanh nghiệp</th>
                       <th className="py-2.5 px-3 whitespace-nowrap text-right">Phí / Kỳ</th>
                       <th className="py-2.5 px-3 whitespace-nowrap">Hạn Token</th>
@@ -174,30 +201,55 @@ export const AccountingExcelImportModal: React.FC<AccountingExcelImportModalProp
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F1F5F9] text-xs">
-                    {parseResult.clients.slice(0, 100).map((c) => (
-                      <tr key={c.normalizedMst} className="hover:bg-[#F8FAFC]">
-                        <td className="py-2.5 px-3 whitespace-nowrap font-semibold">
-                          {c.isExisting ? (
-                            <span className="text-[#1D4ED8]">Cập nhật</span>
-                          ) : (
-                            <span className="text-[#16A34A]">Thêm mới</span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono font-semibold text-[#0F172A] whitespace-nowrap">
-                          {c.mst}
-                        </td>
-                        <td className="py-2.5 px-3 max-w-[260px]">
-                          <div className="font-medium text-[#0F172A] truncate">
-                            {c.ten_cty}
-                          </div>
-                          {(c.ten_khach || c.sdt || c.nhan_vien) && (
-                            <div className="text-[11px] text-[#64748B] truncate">
-                              {[c.ten_khach, c.sdt, c.nhan_vien ? `NV: ${c.nhan_vien}` : '']
-                                .filter(Boolean)
-                                .join(' · ')}
+                    {parseResult.clients.slice(0, 100).map((c) => {
+                      const normCode = c.token_code.trim().toUpperCase();
+                      const isDupCode =
+                        Boolean(normCode) && parseResult.duplicateTokenCodes.includes(normCode);
+                      return (
+                        <tr key={c.normalizedMst} className="hover:bg-[#F8FAFC]">
+                          <td className="py-2.5 px-3 whitespace-nowrap font-semibold">
+                            {c.isExisting ? (
+                              <span className="text-[#1D4ED8]">Cập nhật</span>
+                            ) : (
+                              <span className="text-[#16A34A]">Thêm mới</span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono font-semibold text-[#0F172A] whitespace-nowrap">
+                            {c.mst}
+                          </td>
+                          <td className="py-2.5 px-3 whitespace-nowrap">
+                            {c.token_code ? (
+                              <span
+                                className={`inline-block font-mono font-semibold px-1.5 py-0.5 rounded border text-[11px] ${
+                                  isDupCode
+                                    ? 'bg-[#FFFBEB] text-[#B45309] border-[#FDE68A]'
+                                    : 'bg-[#F8FAFC] text-[#0F172A] border-[#CBD5E1]'
+                                }`}
+                                title={isDupCode ? 'Mã số Token này đang trùng với MST khác' : undefined}
+                              >
+                                {c.token_code}
+                              </span>
+                            ) : (
+                              <span className="text-[#94A3B8]">—</span>
+                            )}
+                            {c.token_noi_giu && (
+                              <div className="text-[11px] text-[#64748B] truncate max-w-[160px] mt-0.5">
+                                {c.token_noi_giu}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 max-w-[260px]">
+                            <div className="font-medium text-[#0F172A] truncate">
+                              {c.ten_cty}
                             </div>
-                          )}
-                        </td>
+                            {(c.ten_khach || c.sdt || c.nhan_vien) && (
+                              <div className="text-[11px] text-[#64748B] truncate">
+                                {[c.ten_khach, c.sdt, c.nhan_vien ? `NV: ${c.nhan_vien}` : '']
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </div>
+                            )}
+                          </td>
                         <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
                           {c.phi_dich_vu > 0 ? `${formatFee(c.phi_dich_vu)} đ` : '—'}
                           <span className="text-[11px] text-[#64748B] font-sans ml-1">
@@ -218,11 +270,12 @@ export const AccountingExcelImportModal: React.FC<AccountingExcelImportModalProp
                             '—'
                           )}
                         </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A] whitespace-nowrap">
-                          {c.web_accounts.length} cổng
-                        </td>
-                      </tr>
-                    ))}
+                          <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A] whitespace-nowrap">
+                            {c.web_accounts.length} cổng
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>

@@ -35,6 +35,7 @@ import {
   SuspensionRecord,
   TaxFilingPeriodType,
   ToastItem,
+  TOKEN_HOLDER_OPTIONS,
   TokenHolderType,
   TokenWarningDays,
   ViewKey,
@@ -76,6 +77,7 @@ import {
   importSuspensionsToFirestore,
   logSentEmailAudit,
   quickRenewClientTokenDoc,
+  quickUpdateClientTokenDeviceDoc,
   recordAccountingDebtPaymentDoc,
   recordJobPaymentDoc,
   removeAllowedMemberDoc,
@@ -655,12 +657,13 @@ export default function App() {
               ? data.custom_tax_types.filter((x: unknown): x is string => typeof x === 'string')
               : [],
             ghi_chu: data.ghi_chu || '',
+            token_code: data.token_code || '',
             token_nha_cung_cap: data.token_nha_cung_cap || '',
             token_serial: data.token_serial || '',
             token_pin: data.token_pin || '',
             token_ngay_cap: data.token_ngay_cap || '',
             token_ngay_het_han: data.token_ngay_het_han || '',
-            token_noi_giu: (data.token_noi_giu || 'Văn phòng giữ') as TokenHolderType,
+            token_noi_giu: (data.token_noi_giu ?? '') as TokenHolderType,
             token_ghi_chu: data.token_ghi_chu || '',
             web_accounts: rawAccounts,
             updatedByEmail: data.updatedByEmail || '',
@@ -1017,6 +1020,24 @@ export default function App() {
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
   }, [jobs, accountingClients]);
+
+  const tokenLocationSuggestions = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const add = (val: string) => {
+      const clean = val.trim();
+      if (!clean) return;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(clean);
+    };
+    TOKEN_HOLDER_OPTIONS.forEach(add);
+    accountingClients.forEach((c) => {
+      if (c.token_noi_giu) add(c.token_noi_giu);
+    });
+    return list;
+  }, [accountingClients]);
 
   const profileTypeSuggestions = useMemo(() => {
     const set = new Set<string>();
@@ -1655,6 +1676,7 @@ export default function App() {
   const handleQuickRenewToken = async (
     client: AccountingClient,
     input: {
+      token_code: string;
       token_nha_cung_cap: string;
       token_serial: string;
       token_pin: string;
@@ -1671,6 +1693,31 @@ export default function App() {
       'success',
       `${client.ten_cty} · Hạn mới: ${input.token_ngay_het_han}`
     );
+  };
+
+  const handleQuickUpdateTokenDevice = async (
+    client: AccountingClient,
+    patch: {
+      token_code?: string;
+      token_noi_giu?: string;
+    }
+  ) => {
+    if (!user) return;
+    try {
+      await quickUpdateClientTokenDeviceDoc(user, client, patch);
+      const label =
+        patch.token_code !== undefined
+          ? `Mã Token: ${patch.token_code || '(đã xóa)'}`
+          : `Nơi cất: ${patch.token_noi_giu || '(đã xóa)'}`;
+      pushToast('Đã cập nhật thiết bị Token', 'success', `${client.mst} · ${label}`);
+    } catch (err) {
+      pushToast(
+        'Không thể cập nhật thiết bị Token',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+      throw err;
+    }
   };
 
   const handleDeleteAccountingClient = (client: AccountingClient) => {
@@ -2426,6 +2473,7 @@ export default function App() {
               onDelete={handleDeleteAccountingClient}
               onBulkDelete={handleBulkDeleteAccountingClients}
               onQuickRenewToken={handleQuickRenewToken}
+              onQuickUpdateTokenDevice={handleQuickUpdateTokenDevice}
               onImportExcel={handleImportAccountingExcel}
               onNotify={pushToast}
             />
@@ -2536,6 +2584,7 @@ export default function App() {
         initialTab={accountingClientModalTab}
         companyDirectory={companyDirectory}
         staffSuggestions={staffSuggestions}
+        tokenLocationSuggestions={tokenLocationSuggestions}
         onClose={() => {
           setAccountingClientModalOpen(false);
           setEditingAccountingClient(null);

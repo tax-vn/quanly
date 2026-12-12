@@ -35,6 +35,7 @@ interface AccountingClientModalProps {
   initialTab?: 'general' | 'token' | 'accounts';
   companyDirectory: CompanyDirectoryEntry[];
   staffSuggestions: string[];
+  tokenLocationSuggestions?: string[];
   onClose: () => void;
   onSave: (entry: AccountingClient) => Promise<void> | void;
 }
@@ -55,6 +56,7 @@ function emptyClient(): AccountingClient {
     phi_dich_vu: 0,
     custom_tax_types: [],
     ghi_chu: '',
+    token_code: '',
     token_nha_cung_cap: '',
     token_serial: '',
     token_pin: '',
@@ -72,6 +74,7 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
   initialTab = 'general',
   companyDirectory,
   staffSuggestions,
+  tokenLocationSuggestions = TOKEN_HOLDER_OPTIONS,
   onClose,
   onSave,
 }) => {
@@ -531,6 +534,49 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="block text-xs font-medium text-[#334155] mb-1">
+                      Mã số Token (nhãn dán lên USB)
+                    </label>
+                    <input
+                      type="text"
+                      maxLength={60}
+                      value={form.token_code}
+                      onChange={(e) =>
+                        setForm((prev) => ({ ...prev, token_code: e.target.value }))
+                      }
+                      placeholder="VD: T01, VP-12, K1-08..."
+                      className="w-full px-3 py-2 text-[13px] font-mono bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-medium text-[#334155] mb-1">
+                      Nơi cất / giữ thiết bị Token (tự do)
+                    </label>
+                    <input
+                      type="text"
+                      list="modal-token-location-datalist"
+                      maxLength={120}
+                      value={form.token_noi_giu}
+                      onChange={(e) =>
+                        setForm((prev) => ({
+                          ...prev,
+                          token_noi_giu: e.target.value as TokenHolderType,
+                        }))
+                      }
+                      placeholder="VD: Hộp 1 - Bàn Lan, Khách hàng giữ..."
+                      className="w-full px-3 py-2 text-[13px] bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                    />
+                    <datalist id="modal-token-location-datalist">
+                      {tokenLocationSuggestions.map((opt) => (
+                        <option key={opt} value={opt} />
+                      ))}
+                    </datalist>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-medium text-[#334155] mb-1">
                       Nhà cung cấp Chữ ký số (CA)
                     </label>
                     <input
@@ -552,7 +598,7 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
 
                   <div>
                     <label className="block text-xs font-medium text-[#334155] mb-1">
-                      Số Serial / Mã thiết bị Token
+                      Số Serial chứng thư CA
                     </label>
                     <input
                       type="text"
@@ -566,56 +612,32 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-medium text-[#334155] mb-1">
-                      Mã PIN Token
-                    </label>
-                    <div className="relative">
-                      <input
-                        type={showTokenPin ? 'text' : 'password'}
-                        value={form.token_pin}
-                        onChange={(e) =>
-                          setForm((prev) => ({ ...prev, token_pin: e.target.value }))
-                        }
-                        placeholder="Nhập mã PIN đăng nhập Token"
-                        className="w-full pl-3 pr-9 py-2 text-[13px] font-mono bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowTokenPin((v) => !v)}
-                        aria-label={showTokenPin ? 'Ẩn mã PIN' : 'Hiện mã PIN'}
-                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F172A]"
-                      >
-                        {showTokenPin ? (
-                          <EyeOff className="w-4 h-4" />
-                        ) : (
-                          <Eye className="w-4 h-4" />
-                        )}
-                      </button>
-                    </div>
-                  </div>
-
-                  <div>
-                    <label className="block text-xs font-medium text-[#334155] mb-1">
-                      Nơi giữ thiết bị Token
-                    </label>
-                    <select
-                      value={form.token_noi_giu}
+                <div>
+                  <label className="block text-xs font-medium text-[#334155] mb-1">
+                    Mã PIN Token
+                  </label>
+                  <div className="relative">
+                    <input
+                      type={showTokenPin ? 'text' : 'password'}
+                      value={form.token_pin}
                       onChange={(e) =>
-                        setForm((prev) => ({
-                          ...prev,
-                          token_noi_giu: e.target.value as TokenHolderType,
-                        }))
+                        setForm((prev) => ({ ...prev, token_pin: e.target.value }))
                       }
-                      className="w-full px-3 py-2 text-[13px] bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      placeholder="Nhập mã PIN đăng nhập Token"
+                      className="w-full pl-3 pr-9 py-2 text-[13px] font-mono bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTokenPin((v) => !v)}
+                      aria-label={showTokenPin ? 'Ẩn mã PIN' : 'Hiện mã PIN'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#64748B] hover:text-[#0F172A]"
                     >
-                      {TOKEN_HOLDER_OPTIONS.map((opt) => (
-                        <option key={opt} value={opt}>
-                          {opt}
-                        </option>
-                      ))}
-                    </select>
+                      {showTokenPin ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
                   </div>
                 </div>
 

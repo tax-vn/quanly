@@ -1104,7 +1104,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                         }`}
                       >
                         <td className="py-3 px-4 font-mono text-xs font-semibold text-[#1D4ED8] whitespace-nowrap align-top">
-                          {client.mst}
+                          <div>{client.mst}</div>
+                          {client.token_code && (
+                            <div className="mt-0.5 inline-block px-1.5 py-0.5 text-[10px] font-semibold bg-[#F8FAFC] text-[#0F172A] border border-[#CBD5E1] rounded">
+                              {client.token_code}
+                            </div>
+                          )}
                         </td>
                         <td className="py-3 px-4 align-top max-w-[280px]">
                           <div className="text-xs font-semibold text-[#0F172A] leading-snug">
@@ -1125,7 +1130,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                             {client.token_nha_cung_cap || 'Chưa rõ NCC'}
                           </div>
                           <div className="text-[11px] text-[#64748B] mt-0.5">
-                            {client.token_noi_giu || 'Văn phòng giữ'}
+                            {client.token_noi_giu || 'Chưa ghi nơi cất'}
                           </div>
                         </td>
                         <td className="py-3 px-4 align-top whitespace-nowrap font-mono text-xs font-semibold text-[#0F172A] tabular-nums">

@@ -743,10 +743,7 @@ function normalizeClientStatus(raw: unknown): AccountingClientStatus {
 }
 
 function normalizeTokenHolder(raw: unknown): TokenHolderType {
-  const norm = normalizeHeaderKey(String(raw || ''));
-  if (norm.includes('khach')) return 'Khách hàng giữ';
-  if (norm.includes('khac')) return 'Khác';
-  return 'Văn phòng giữ';
+  return String(raw ?? '').trim().slice(0, 120);
 }
 
 function normalizeWebGroup(raw: unknown, pageName = ''): AccountingWebAccountGroup {
@@ -812,6 +809,7 @@ export interface ParsedExcelClientDraft {
   chu_ky_phi: AccountingFilingCycle;
   phi_dich_vu: number;
   ghi_chu: string;
+  token_code: string;
   token_nha_cung_cap: string;
   token_serial: string;
   token_pin: string;
@@ -829,6 +827,8 @@ export interface ExcelImportParseResult {
   updateCount: number;
   totalWebAccounts: number;
   totalTokensWithExpiry: number;
+  totalWithTokenCode: number;
+  duplicateTokenCodes: string[];
   skippedRows: number;
   warnings: string[];
 }
@@ -908,12 +908,13 @@ export async function parseAccountingExcelFile(
         chu_ky_phi: existing?.chu_ky_phi || 'Quý',
         phi_dich_vu: existing?.phi_dich_vu || 0,
         ghi_chu: existing?.ghi_chu || '',
+        token_code: existing?.token_code || '',
         token_nha_cung_cap: existing?.token_nha_cung_cap || '',
         token_serial: existing?.token_serial || '',
         token_pin: existing?.token_pin || '',
         token_ngay_cap: existing?.token_ngay_cap || '',
         token_ngay_het_han: existing?.token_ngay_het_han || '',
-        token_noi_giu: existing?.token_noi_giu || 'Văn phòng giữ',
+        token_noi_giu: existing?.token_noi_giu || '',
         token_ghi_chu: existing?.token_ghi_chu || '',
         web_accounts: [],
       };
@@ -957,10 +958,25 @@ export async function parseAccountingExcelFile(
       const ghiChu = pickCell(row, ['ghi chu chung', 'ghi chu dn', 'ghi chu']);
       if (ghiChu && !draft.ghi_chu) draft.ghi_chu = ghiChu;
 
-      // Token columns
+      // Token columns (separate physical USB label code vs CA certificate serial)
+      const tokenCode = pickCell(row, [
+        'ma so token',
+        'ma token',
+        'ma dan token',
+        'ma dan usb',
+        'ma usb',
+        'ma thiet bi',
+        'so token',
+        'nhan token',
+        'token code',
+        'ma cks',
+        'so hieu token',
+      ]);
+      if (tokenCode) draft.token_code = tokenCode.slice(0, 60);
+
       const tokenNcc = pickCell(row, ['nha cung cap token', 'ncc token', 'ncc cks', 'nha cung cap cks', 'loai token']);
       if (tokenNcc) draft.token_nha_cung_cap = tokenNcc;
-      const tokenSerial = pickCell(row, ['serial token', 'so serial', 'ma token', 'serial cks']);
+      const tokenSerial = pickCell(row, ['serial token', 'so serial', 'serial cks', 'serial chung thu', 'so chung thu']);
       if (tokenSerial) draft.token_serial = tokenSerial;
       const tokenPin = pickCell(row, ['pin token', 'ma pin token', 'ma pin cks', 'mat khau token', 'pin cks', 'ma pin']);
       if (tokenPin) draft.token_pin = tokenPin;
@@ -972,7 +988,19 @@ export async function parseAccountingExcelFile(
         pickRawCell(row, ['het han token', 'ngay het han token', 'han token', 'het han cks', 'han cks', 'ngay het han'])
       );
       if (tokenHetHan) draft.token_ngay_het_han = tokenHetHan;
-      const tokenHolder = pickCell(row, ['noi giu token', 'giu token', 'noi giu cks']);
+      const tokenHolder = pickCell(row, [
+        'noi cat token',
+        'noi cat',
+        'vi tri token',
+        'vi tri cat',
+        'vi tri usb',
+        'noi giu token',
+        'giu token',
+        'noi giu cks',
+        'noi giu',
+        'nguoi giu token',
+        'nguoi giu',
+      ]);
       if (tokenHolder) draft.token_noi_giu = normalizeTokenHolder(tokenHolder);
       const tokenNote = pickCell(row, ['ghi chu token', 'ghi chu cks']);
       if (tokenNote) draft.token_ghi_chu = tokenNote;
@@ -1123,6 +1151,26 @@ export async function parseAccountingExcelFile(
     ten_cty: c.ten_cty || `Doanh nghiệp MST ${c.mst}`,
   }));
 
+  // Detect duplicate physical USB token codes across merged state
+  const codeOwners = new Map<string, Set<string>>();
+  for (const existing of existingClients) {
+    const nm = normalizeMst(existing.mst);
+    if (!nm || draftMap.has(nm)) continue;
+    const normCode = (existing.token_code || '').trim().toUpperCase();
+    if (!normCode) continue;
+    if (!codeOwners.has(normCode)) codeOwners.set(normCode, new Set());
+    codeOwners.get(normCode)!.add(nm);
+  }
+  for (const c of clients) {
+    const normCode = (c.token_code || '').trim().toUpperCase();
+    if (!normCode) continue;
+    if (!codeOwners.has(normCode)) codeOwners.set(normCode, new Set());
+    codeOwners.get(normCode)!.add(c.normalizedMst);
+  }
+  const duplicateTokenCodes = Array.from(codeOwners.entries())
+    .filter(([, msts]) => msts.size > 1)
+    .map(([code]) => code);
+
   return {
     filename: file.name,
     clients,
@@ -1130,6 +1178,8 @@ export async function parseAccountingExcelFile(
     updateCount: clients.filter((c) => c.isExisting).length,
     totalWebAccounts: clients.reduce((sum, c) => sum + c.web_accounts.length, 0),
     totalTokensWithExpiry: clients.filter((c) => Boolean(c.token_ngay_het_han)).length,
+    totalWithTokenCode: clients.filter((c) => Boolean(c.token_code.trim())).length,
+    duplicateTokenCodes,
     skippedRows,
     warnings,
   };
@@ -1141,6 +1191,8 @@ export function downloadAccountingExcelTemplate(): void {
   const clientsSheetData = [
     {
       MST: '0312345678',
+      'Mã số Token': 'T01',
+      'Nơi cất Token': 'Hộp 1 - Kệ A (Bàn Lan)',
       'Tên công ty': 'CÔNG TY TNHH THƯƠNG MẠI DỊCH VỤ MẪU A',
       'Khách hàng': 'Anh Minh',
       'SĐT': '0909123456',
@@ -1155,12 +1207,13 @@ export function downloadAccountingExcelTemplate(): void {
       'Mã PIN Token': '12345678',
       'Ngày cấp Token': '01/04/2024',
       'Ngày hết hạn Token': '01/04/2027',
-      'Nơi giữ Token': 'Văn phòng giữ',
       'Ghi chú Token': 'Gói 3 năm',
       'Ghi chú': 'Hợp đồng trọn gói quý',
     },
     {
       MST: '0318765432',
+      'Mã số Token': 'T02',
+      'Nơi cất Token': 'Khách hàng giữ',
       'Tên công ty': 'CÔNG TY CỔ PHẦN XÂY DỰNG MẪU B',
       'Khách hàng': 'Chị Hoa',
       'SĐT': '0912345678',
@@ -1175,7 +1228,6 @@ export function downloadAccountingExcelTemplate(): void {
       'Mã PIN Token': '88888888',
       'Ngày cấp Token': '15/01/2025',
       'Ngày hết hạn Token': '15/01/2027',
-      'Nơi giữ Token': 'Khách hàng giữ',
       'Ghi chú Token': 'Khách tự cắm ký từ xa',
       'Ghi chú': '',
     },
@@ -1227,6 +1279,8 @@ export function downloadAccountingExcelTemplate(): void {
   const wsClients = XLSX.utils.json_to_sheet(clientsSheetData);
   wsClients['!cols'] = [
     { wch: 15 },
+    { wch: 14 },
+    { wch: 22 },
     { wch: 36 },
     { wch: 18 },
     { wch: 14 },
@@ -1240,7 +1294,6 @@ export function downloadAccountingExcelTemplate(): void {
     { wch: 18 },
     { wch: 14 },
     { wch: 14 },
-    { wch: 16 },
     { wch: 16 },
     { wch: 18 },
     { wch: 26 },
@@ -1275,6 +1328,8 @@ export function exportAccountingClientsExcel(
     return {
       STT: idx + 1,
       MST: c.mst,
+      'Mã số Token': c.token_code || '',
+      'Nơi cất Token': c.token_noi_giu || '',
       'Tên công ty': c.ten_cty,
       'Khách hàng': c.ten_khach,
       'SĐT': c.sdt,
@@ -1289,7 +1344,6 @@ export function exportAccountingClientsExcel(
       'Mã PIN Token': includePasswords ? c.token_pin : c.token_pin ? '••••••••' : '',
       'Ngày hết hạn Token': c.token_ngay_het_han ? formatDateDisplay(c.token_ngay_het_han) : '',
       'Cảnh báo Token': tokenAlert.label,
-      'Nơi giữ Token': c.token_noi_giu,
       'Số TK Web': c.web_accounts.length,
       'Ghi chú': c.ghi_chu,
     };
@@ -1316,6 +1370,8 @@ export function exportAccountingClientsExcel(
   ws1['!cols'] = [
     { wch: 5 },
     { wch: 15 },
+    { wch: 14 },
+    { wch: 22 },
     { wch: 36 },
     { wch: 18 },
     { wch: 14 },
@@ -1330,7 +1386,6 @@ export function exportAccountingClientsExcel(
     { wch: 14 },
     { wch: 16 },
     { wch: 28 },
-    { wch: 16 },
     { wch: 10 },
     { wch: 26 },
   ];
