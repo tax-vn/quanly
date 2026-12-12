@@ -28,6 +28,7 @@ interface AccountingDebtImportModalProps {
     consolidatedLabel: string;
     autoCreateMissingClients: boolean;
     settlePaidImportedDebts: boolean;
+    onProgress?: (label: string) => void;
   }) => Promise<void>;
 }
 
@@ -46,6 +47,8 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
   const [selectedMsts, setSelectedMsts] = useState<Record<string, boolean>>({});
   const [expandedMsts, setExpandedMsts] = useState<Record<string, boolean>>({});
   const [isImporting, setIsImporting] = useState(false);
+  const [importProgress, setImportProgress] = useState('');
+  const [importError, setImportError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!result) return;
@@ -55,6 +58,8 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
     setSettlePaidImportedDebts(true);
     setShowZeroOrNegative(false);
     setSearchTerm('');
+    setImportError(null);
+    setImportProgress('');
     const initSel: Record<string, boolean> = {};
     result.companies.forEach((c) => {
       if (c.netBalance > 0) {
@@ -151,6 +156,8 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
   const handleSubmit = async () => {
     if (effectiveSummary.selectedCompanies.length === 0 && !settlePaidImportedDebts) return;
     setIsImporting(true);
+    setImportError(null);
+    setImportProgress('Đang chuẩn bị dữ liệu...');
     try {
       await onConfirm({
         selectedCompanies: effectiveSummary.selectedCompanies,
@@ -159,10 +166,18 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
         consolidatedLabel: consolidatedLabel.trim() || 'Công nợ hiện có (Excel)',
         autoCreateMissingClients,
         settlePaidImportedDebts,
+        onProgress: (label) => setImportProgress(label),
       });
       onClose();
+    } catch (err) {
+      setImportError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Không thể lưu công nợ lên máy chủ. Vui lòng thử lại.'
+      );
     } finally {
       setIsImporting(false);
+      setImportProgress('');
     }
   };
 
@@ -260,6 +275,17 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
               </div>
             </div>
           </div>
+
+          {/* Error Banner */}
+          {importError && (
+            <div className="p-3 bg-[#FFF1F2] border border-[#FECDD3] rounded-lg flex items-start gap-2 text-xs text-[#BE123C]">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-[#DC2626]" />
+              <div className="min-w-0">
+                <div className="font-semibold">Lỗi khi lưu công nợ lên đám mây</div>
+                <div className="mt-0.5 break-words">{importError}</div>
+              </div>
+            </div>
+          )}
 
           {/* Warnings */}
           {result.warnings.length > 0 && (
@@ -645,7 +671,7 @@ export const AccountingDebtImportModal: React.FC<AccountingDebtImportModalProps>
               <Upload className="w-3.5 h-3.5 shrink-0" />
               <span>
                 {isImporting
-                  ? 'Đang cập nhật lên đám mây...'
+                  ? importProgress || 'Đang cập nhật lên đám mây...'
                   : `Cập nhật ${effectiveSummary.selectedCompanies.length} DN (${effectiveSummary.itemCount} khoản)`}
               </span>
             </button>

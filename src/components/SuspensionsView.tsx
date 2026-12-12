@@ -37,6 +37,7 @@ interface SuspensionsViewProps {
   onAdd: () => void;
   onEdit: (originalIndex: number) => void;
   onDelete: (originalIndex: number) => void;
+  onBulkDelete: (itemsToDelete: SuspensionRecord[], onDone?: () => void) => void;
   onImportFile: (file: File) => void;
   onExportNotify: (label: string) => void;
 }
@@ -47,6 +48,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
   onAdd,
   onEdit,
   onDelete,
+  onBulkDelete,
   onImportFile,
   onExportNotify,
 }) => {
@@ -61,6 +63,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
   const [sortDir, setSortDir] = useState<SortDir>('asc');
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -417,12 +420,106 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
         </div>
       )}
 
+      {/* Bulk Selection Bar */}
+      {(() => {
+        const selectableFiltered = filteredItems
+          .map((item) => item.row)
+          .filter((s) => Boolean(s.docId));
+        const selectedItems = suspensions.filter((s) => Boolean(s.docId && selectedIds[s.docId]));
+        const allSelected =
+          selectableFiltered.length > 0 &&
+          selectableFiltered.every((s) => Boolean(selectedIds[s.docId!]));
+
+        const toggleAll = () => {
+          setSelectedIds((prev) => {
+            const next = { ...prev };
+            if (allSelected) {
+              selectableFiltered.forEach((s) => delete next[s.docId!]);
+            } else {
+              selectableFiltered.forEach((s) => {
+                next[s.docId!] = true;
+              });
+            }
+            return next;
+          });
+        };
+
+        if (selectedItems.length === 0) return null;
+        return (
+          <div className="px-4 py-2.5 bg-[#FFF1F2] border-b border-[#FECDD3] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-[#BE123C]">
+              <span className="font-semibold">
+                Đã chọn <span className="font-mono tabular-nums">{selectedItems.length}</span> công ty tạm ngưng
+              </span>
+              {!allSelected && selectableFiltered.length > selectedItems.length && (
+                <button
+                  type="button"
+                  onClick={toggleAll}
+                  className="text-[#1D4ED8] hover:underline font-medium"
+                >
+                  Chọn tất cả {selectableFiltered.length} dòng đang lọc
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedIds({})}
+                className="px-2.5 py-1 text-xs font-medium text-[#475569] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-md"
+              >
+                Bỏ chọn
+              </button>
+              <button
+                type="button"
+                onClick={() => onBulkDelete(selectedItems, () => setSelectedIds({}))}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-md transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Xóa {selectedItems.length} dòng đã chọn</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Data Table */}
       <div className="overflow-x-auto max-h-[calc(100vh-250px)] overflow-y-auto">
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 z-10 bg-[#F8FAFC] border-b border-[#E2E8F0]">
             <tr className="text-[12px] font-semibold text-[#475569]">
-              <th className="py-3 px-3 text-center whitespace-nowrap w-12">STT</th>
+              <th className="py-3 pl-3 pr-1 text-center w-9">
+                {(() => {
+                  const selectableFiltered = filteredItems
+                    .map((item) => item.row)
+                    .filter((s) => Boolean(s.docId));
+                  const allSelected =
+                    selectableFiltered.length > 0 &&
+                    selectableFiltered.every((s) => Boolean(selectedIds[s.docId!]));
+                  if (selectableFiltered.length === 0) return null;
+                  return (
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={() => {
+                        setSelectedIds((prev) => {
+                          const next = { ...prev };
+                          if (allSelected) {
+                            selectableFiltered.forEach((s) => delete next[s.docId!]);
+                          } else {
+                            selectableFiltered.forEach((s) => {
+                              next[s.docId!] = true;
+                            });
+                          }
+                          return next;
+                        });
+                      }}
+                      aria-label="Chọn tất cả công ty tạm ngưng đang hiển thị"
+                      className="accent-[#1D4ED8] cursor-pointer"
+                    />
+                  );
+                })()}
+              </th>
+              <th className="py-3 px-2 text-center whitespace-nowrap w-11">STT</th>
               <th className="py-3 px-3 whitespace-nowrap">ID</th>
               <th className="py-3 px-3 whitespace-nowrap">
                 <button
@@ -481,7 +578,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
             {isLoading && suspensions.length === 0 ? (
               Array.from({ length: 6 }).map((_, idx) => (
                 <tr key={idx} className="animate-pulse">
-                  {Array.from({ length: 12 }).map((__, col) => (
+                  {Array.from({ length: 13 }).map((__, col) => (
                     <td key={col} className="py-3.5 px-3">
                       <div className="h-3.5 bg-[#F1F5F9] rounded w-16" />
                     </td>
@@ -490,7 +587,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
               ))
             ) : suspensions.length === 0 ? (
               <tr>
-                <td colSpan={12} className="py-14 px-6 text-center">
+                <td colSpan={13} className="py-14 px-6 text-center">
                   <p className="text-sm font-semibold text-[#0F172A]">
                     Chưa có danh sách công ty tạm ngưng
                   </p>
@@ -519,7 +616,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
               </tr>
             ) : filteredItems.length === 0 ? (
               <tr>
-                <td colSpan={12} className="py-12 px-6 text-center">
+                <td colSpan={13} className="py-12 px-6 text-center">
                   <p className="text-sm font-medium text-[#0F172A]">
                     Không tìm thấy doanh nghiệp nào khớp với điều kiện lọc
                   </p>
@@ -534,12 +631,34 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
                 </td>
               </tr>
             ) : (
-              filteredItems.map(({ row, originalIndex }, idx) => (
+              filteredItems.map(({ row, originalIndex }, idx) => {
+                const isChecked = Boolean(row.docId && selectedIds[row.docId]);
+                return (
                 <tr
                   key={`${row.mst}-${row.id || originalIndex}`}
-                  className="hover:bg-[#F8FAFC] transition-colors align-middle"
+                  className={`transition-colors align-middle ${
+                    isChecked ? 'bg-[#EFF6FF]/70' : 'hover:bg-[#F8FAFC]'
+                  }`}
                 >
-                  <td className="py-3 px-3 text-center font-mono tabular-nums text-xs text-[#64748B]">
+                  <td className="py-3 pl-3 pr-1 text-center">
+                    {row.docId && (
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() =>
+                          setSelectedIds((prev) => {
+                            const next = { ...prev };
+                            if (next[row.docId!]) delete next[row.docId!];
+                            else next[row.docId!] = true;
+                            return next;
+                          })
+                        }
+                        aria-label={`Chọn ${row.ten_cty}`}
+                        className="accent-[#1D4ED8] cursor-pointer"
+                      />
+                    )}
+                  </td>
+                  <td className="py-3 px-2 text-center font-mono tabular-nums text-xs text-[#64748B]">
                     {idx + 1}
                   </td>
                   <td className="py-3 px-3 font-mono tabular-nums text-[#475569] whitespace-nowrap">
@@ -599,14 +718,15 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
                     </div>
                   </td>
                 </tr>
-              ))
+                );
+              })
             )}
           </tbody>
 
           {filteredItems.length > 0 && (
             <tfoot className="sticky bottom-0 z-10 bg-[#F8FAFC] border-t-2 border-[#CBD5E1]">
               <tr className="text-[13px] font-semibold text-[#0F172A]">
-                <td colSpan={4} className="py-3.5 px-3 text-right">
+                <td colSpan={5} className="py-3.5 px-3 text-right">
                   TỔNG CỘNG:
                 </td>
                 <td colSpan={4} className="py-3.5 px-3 text-left text-xs text-[#475569]">

@@ -59,11 +59,15 @@ import {
   createJobDoc,
   createSuspensionDoc,
   deleteAccountingClientDoc,
+  deleteAccountingClientsBatch,
   deleteAccountingDebtDoc,
+  deleteAccountingDebtsBatch,
   deleteJobDoc,
+  deleteJobsBatch,
   deleteSavedEmailDoc,
   deleteSavedEmailsBatch,
   deleteSuspensionDoc,
+  deleteSuspensionsBatch,
   deleteVirtualMailboxDoc,
   generateAccountingDebtsBatch,
   importAccountingClientsFromExcel,
@@ -720,7 +724,7 @@ export default function App() {
     const accountingDebtsQuery = query(
       collection(db, 'accountingDebts'),
       orderBy('updatedAt', 'desc'),
-      limit(1000)
+      limit(2000)
     );
     const unsubAccountingDebts = onSnapshot(
       accountingDebtsQuery,
@@ -1854,6 +1858,154 @@ export default function App() {
     });
   };
 
+  const handleBulkDeleteAccountingClients = (
+    clientsToDelete: AccountingClient[],
+    onDone?: () => void
+  ) => {
+    if (!user || clientsToDelete.length === 0) return;
+    const clientIds = new Set(clientsToDelete.map((c) => c.docId).filter(Boolean));
+    const linkedDebtsCount = accountingDebts.filter((d) => clientIds.has(d.clientId)).length;
+    const linkedFilingsCount = accountingTaxFilings.filter((f) => clientIds.has(f.clientId)).length;
+    const extraNotice = [
+      linkedDebtsCount > 0 ? `${linkedDebtsCount} khoản công nợ kế toán` : '',
+      linkedFilingsCount > 0 ? `${linkedFilingsCount} kỳ kê khai thuế` : '',
+    ]
+      .filter(Boolean)
+      .join(' và ');
+
+    setDialog({
+      isOpen: true,
+      title: `Xác nhận xóa hàng loạt ${clientsToDelete.length} khách hàng kế toán`,
+      message: `Bạn có chắc muốn xóa ${clientsToDelete.length} doanh nghiệp khỏi danh bạ Khách hàng Kế toán?${
+        extraNotice
+          ? `\nHệ thống cũng sẽ xóa sạch ${extraNotice} gắn với các doanh nghiệp này.`
+          : ''
+      }\n(Hồ sơ bên mục Công việc & Khách hàng sẽ KHÔNG bị ảnh hưởng.)\nThao tác này không thể hoàn tác.`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: `Xóa ${clientsToDelete.length} doanh nghiệp`,
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              const res = await deleteAccountingClientsBatch(user, clientsToDelete, {
+                relatedDebts: accountingDebts,
+                relatedTaxFilings: accountingTaxFilings,
+              });
+              onDone?.();
+              const parts = [
+                `${res.deletedClients} KH`,
+                res.deletedDebts > 0 ? `${res.deletedDebts} khoản nợ` : '',
+                res.deletedFilings > 0 ? `${res.deletedFilings} kỳ thuế` : '',
+              ].filter(Boolean);
+              pushToast(
+                'Đã xóa hàng loạt khách hàng kế toán',
+                'info',
+                `Đã xóa ${parts.join(' · ')}`
+              );
+            } catch {
+              pushToast('Không thể xóa hàng loạt khách hàng kế toán', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  const handleBulkDeleteAccountingDebts = (
+    debtsToDelete: AccountingDebt[],
+    reasonLabel: string,
+    onDone?: () => void
+  ) => {
+    if (!user || debtsToDelete.length === 0) return;
+    const totalRem = debtsToDelete.reduce(
+      (sum, d) => sum + Math.max(0, d.tong_phi - d.da_thu),
+      0
+    );
+    setDialog({
+      isOpen: true,
+      title: `Xác nhận xóa hàng loạt ${debtsToDelete.length} khoản công nợ`,
+      message: `${reasonLabel} (${debtsToDelete.length} khoản · tổng còn nợ ${formatFee(totalRem)} VNĐ).\nDanh sách Khách hàng Kế toán và hồ sơ bên Công việc & Khách hàng vẫn được giữ nguyên.\nThao tác này không thể hoàn tác.`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: `Xóa ${debtsToDelete.length} khoản`,
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              const deleted = await deleteAccountingDebtsBatch(user, debtsToDelete, reasonLabel);
+              onDone?.();
+              pushToast(
+                `Đã xóa hàng loạt ${deleted} khoản công nợ kế toán`,
+                'info',
+                reasonLabel
+              );
+            } catch {
+              pushToast('Không thể xóa hàng loạt công nợ kế toán', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  const handleBulkDeleteJobs = (jobsToDelete: JobRecord[], onDone?: () => void) => {
+    if (!user || jobsToDelete.length === 0) return;
+    setDialog({
+      isOpen: true,
+      title: `Xác nhận xóa hàng loạt ${jobsToDelete.length} hồ sơ công việc`,
+      message: `Bạn có chắc muốn xóa vĩnh viễn ${jobsToDelete.length} hồ sơ đã chọn khỏi Công việc & Khách hàng?\nThao tác này không thể hoàn tác.`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: `Xóa ${jobsToDelete.length} hồ sơ`,
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              const deleted = await deleteJobsBatch(user, jobsToDelete);
+              onDone?.();
+              pushToast(`Đã xóa hàng loạt ${deleted} hồ sơ công việc`, 'info');
+            } catch {
+              pushToast('Không thể xóa hàng loạt hồ sơ công việc', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  const handleBulkDeleteSuspensions = (
+    itemsToDelete: SuspensionRecord[],
+    onDone?: () => void
+  ) => {
+    if (!user || itemsToDelete.length === 0) return;
+    setDialog({
+      isOpen: true,
+      title: `Xác nhận xóa hàng loạt ${itemsToDelete.length} công ty tạm ngưng`,
+      message: `Bạn có chắc muốn xóa vĩnh viễn ${itemsToDelete.length} dòng đã chọn khỏi Công ty Tạm ngưng?\nThao tác này không thể hoàn tác.`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: `Xóa ${itemsToDelete.length} dòng`,
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              const deleted = await deleteSuspensionsBatch(user, itemsToDelete);
+              onDone?.();
+              pushToast(`Đã xóa hàng loạt ${deleted} hồ sơ công ty tạm ngưng`, 'info');
+            } catch {
+              pushToast('Không thể xóa hàng loạt công ty tạm ngưng', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
   const handleImportAccountingDebtsExcel = async (options: {
     selectedCompanies: ParsedDebtCompanySummary[];
     allExcelCompanies: ParsedDebtCompanySummary[];
@@ -1862,6 +2014,7 @@ export default function App() {
     autoCreateMissingClients: boolean;
     settlePaidImportedDebts: boolean;
     filename: string;
+    onProgress?: (label: string) => void;
   }) => {
     if (!user) return;
     try {
@@ -1881,8 +2034,19 @@ export default function App() {
         'success',
         `${parts.join(' · ') || 'Đã đồng bộ xong'} · Tổng còn nợ ${formatFee(res.totalRemaining)} VNĐ`
       );
-    } catch {
-      pushToast('Không thể cập nhật công nợ từ file Excel', 'error');
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : '';
+      let shortErr = 'Vui lòng kiểm tra kết nối và thử lại.';
+      try {
+        const parsed = JSON.parse(rawMsg) as { error?: string; path?: string };
+        if (parsed?.error) {
+          shortErr = `${parsed.error}${parsed.path ? ` (${parsed.path})` : ''}`;
+        }
+      } catch {
+        if (rawMsg) shortErr = rawMsg.slice(0, 180);
+      }
+      pushToast('Không thể cập nhật công nợ từ file Excel', 'error', shortErr);
+      throw new Error(shortErr);
     }
   };
 
@@ -2153,6 +2317,7 @@ export default function App() {
                 setJobModalOpen(true);
               }}
               onDelete={handleDeleteJob}
+              onBulkDelete={handleBulkDeleteJobs}
               onInlineProgressChange={handleInlineProgressChange}
               onOpenDebtPayment={(idx) => setDebtPaymentJobIndex(idx)}
               onImportFile={handleImportJobsFile}
@@ -2173,6 +2338,7 @@ export default function App() {
                 setSuspensionModalOpen(true);
               }}
               onDelete={handleDeleteSuspension}
+              onBulkDelete={handleBulkDeleteSuspensions}
               onImportFile={handleImportSuspensionsFile}
               onExportNotify={(label) => pushToast(label, 'success')}
             />
@@ -2258,6 +2424,7 @@ export default function App() {
                 setAccountingClientModalOpen(true);
               }}
               onDelete={handleDeleteAccountingClient}
+              onBulkDelete={handleBulkDeleteAccountingClients}
               onQuickRenewToken={handleQuickRenewToken}
               onImportExcel={handleImportAccountingExcel}
               onNotify={pushToast}
@@ -2289,6 +2456,7 @@ export default function App() {
               onSaveDebt={handleSaveAccountingDebt}
               onRecordAccountingPayment={handleRecordAccountingPayment}
               onDeleteDebt={handleDeleteAccountingDebt}
+              onBulkDeleteDebts={handleBulkDeleteAccountingDebts}
               onImportExcel={handleImportAccountingDebtsExcel}
               onOpenJobDebtPayment={(jobIdx) => setDebtPaymentJobIndex(jobIdx)}
               onNotify={pushToast}

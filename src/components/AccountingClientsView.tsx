@@ -68,6 +68,7 @@ interface AccountingClientsViewProps {
   onAdd: () => void;
   onEdit: (client: AccountingClient, tab?: 'general' | 'token' | 'accounts') => void;
   onDelete: (client: AccountingClient) => void;
+  onBulkDelete: (clientsToDelete: AccountingClient[], onDone?: () => void) => void;
   onQuickRenewToken: (
     client: AccountingClient,
     input: {
@@ -105,6 +106,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   onAdd,
   onEdit,
   onDelete,
+  onBulkDelete,
   onQuickRenewToken,
   onImportExcel,
   onNotify,
@@ -122,6 +124,8 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   const [revealedSecrets, setRevealedSecrets] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [showExportMenu, setShowExportMenu] = useState(false);
+  const [showBulkDeleteMenu, setShowBulkDeleteMenu] = useState(false);
+  const [selectedClientIds, setSelectedClientIds] = useState<Record<string, boolean>>({});
 
   // Excel import state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -244,6 +248,46 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
       return true;
     });
   }, [enrichedClients, statusFilter, staffFilter, cycleFilter, normalizedSearch]);
+
+  // Selection helpers for bulk delete
+  const selectableFilteredClients = useMemo(
+    () => filteredClients.map((x) => x.client).filter((c) => Boolean(c.docId)),
+    [filteredClients]
+  );
+
+  const selectedClients = useMemo(
+    () => clients.filter((c) => Boolean(c.docId && selectedClientIds[c.docId])),
+    [clients, selectedClientIds]
+  );
+
+  const allFilteredClientsSelected =
+    selectableFilteredClients.length > 0 &&
+    selectableFilteredClients.every((c) => Boolean(selectedClientIds[c.docId!]));
+
+  const toggleSelectAllFilteredClients = () => {
+    setSelectedClientIds((prev) => {
+      const next = { ...prev };
+      if (allFilteredClientsSelected) {
+        selectableFilteredClients.forEach((c) => {
+          delete next[c.docId!];
+        });
+      } else {
+        selectableFilteredClients.forEach((c) => {
+          next[c.docId!] = true;
+        });
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectClient = (docId: string) => {
+    setSelectedClientIds((prev) => {
+      const next = { ...prev };
+      if (next[docId]) delete next[docId];
+      else next[docId] = true;
+      return next;
+    });
+  };
 
   // Flattened web accounts for Tab 2
   const flattenedAccounts = useMemo<FlattenedAccountRow[]>(() => {
@@ -536,10 +580,86 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
           </div>
 
           <div className="flex items-center gap-2 pb-2.5 shrink-0">
+            {clients.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowExportMenu(false);
+                    setShowBulkDeleteMenu((v) => !v);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#DC2626] bg-[#FFF1F2] hover:bg-[#FFE4E6] border border-[#FECDD3] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                  title="Xóa hàng loạt khách hàng kế toán nếu nhập nhầm dữ liệu"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Xóa hàng loạt</span>
+                  <ChevronDown className="w-3 h-3 shrink-0" />
+                </button>
+                {showBulkDeleteMenu && (
+                  <div className="absolute right-0 top-full mt-1 w-64 bg-white border border-[#E2E8F0] rounded-lg shadow-lg z-20 py-1 text-xs">
+                    {selectedClients.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowBulkDeleteMenu(false);
+                          onBulkDelete(selectedClients, () => setSelectedClientIds({}));
+                        }}
+                        className="w-full text-left px-3.5 py-2 hover:bg-[#FFF1F2] text-[#BE123C]"
+                      >
+                        <div className="font-semibold">
+                          Xóa các DN đã tích chọn ({selectedClients.length})
+                        </div>
+                        <div className="text-[11px] text-[#64748B]">
+                          Chỉ xóa những dòng bạn đang đánh dấu
+                        </div>
+                      </button>
+                    )}
+                    {activeTab === 'clients' &&
+                      selectableFilteredClients.length > 0 &&
+                      selectableFilteredClients.length < clients.length && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowBulkDeleteMenu(false);
+                            onBulkDelete(selectableFilteredClients, () => setSelectedClientIds({}));
+                          }}
+                          className="w-full text-left px-3.5 py-2 hover:bg-[#FFF1F2] text-[#BE123C] border-t border-[#F1F5F9] first:border-t-0"
+                        >
+                          <div className="font-semibold">
+                            Xóa DN theo bộ lọc hiện tại ({selectableFilteredClients.length})
+                          </div>
+                          <div className="text-[11px] text-[#64748B]">
+                            Xóa toàn bộ kết quả đang lọc ở bảng
+                          </div>
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBulkDeleteMenu(false);
+                        onBulkDelete(clients, () => setSelectedClientIds({}));
+                      }}
+                      className="w-full text-left px-3.5 py-2 hover:bg-[#FFF1F2] text-[#DC2626] border-t border-[#F1F5F9] first:border-t-0"
+                    >
+                      <div className="font-semibold">
+                        Xóa toàn bộ KH Kế toán ({clients.length} DN)
+                      </div>
+                      <div className="text-[11px] text-[#B91C1C]">
+                        Dùng khi nhập nhầm file Excel để nhập lại sạch sẽ
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setShowExportMenu((v) => !v)}
+                onClick={() => {
+                  setShowBulkDeleteMenu(false);
+                  setShowExportMenu((v) => !v);
+                }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
@@ -764,48 +884,112 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 )}
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
-                      <th className="py-2.5 pl-4 pr-2 w-8" />
-                      <th className="py-2.5 px-3 whitespace-nowrap">MST</th>
-                      <th className="py-2.5 px-3">Doanh nghiệp</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Liên hệ / Phụ trách</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap text-right">Phí định kỳ</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Hạn Token (CKS)</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap text-right">TK Web</th>
-                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F1F5F9] text-[13px]">
-                    {filteredClients.map(({ client, tokenAlert }) => {
-                      const rowId = client.docId || client.mst;
-                      const isExpanded = Boolean(expandedClientIds[rowId]);
-                      const pinKey = `client-pin-${rowId}`;
-                      const showPin = Boolean(revealedSecrets[pinKey]);
+              <>
+                {selectedClients.length > 0 && (
+                  <div className="px-4 sm:px-5 py-2.5 bg-[#FFF1F2] border-b border-[#FECDD3] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 text-[#BE123C]">
+                      <span className="font-semibold">
+                        Đã chọn <span className="font-mono tabular-nums">{selectedClients.length}</span> doanh nghiệp
+                      </span>
+                      {!allFilteredClientsSelected && selectableFilteredClients.length > selectedClients.length && (
+                        <button
+                          type="button"
+                          onClick={toggleSelectAllFilteredClients}
+                          className="text-[#1D4ED8] hover:underline font-medium"
+                        >
+                          Chọn tất cả {selectableFilteredClients.length} DN đang lọc
+                        </button>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedClientIds({})}
+                        className="px-2.5 py-1 text-xs font-medium text-[#475569] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-md"
+                      >
+                        Bỏ chọn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onBulkDelete(selectedClients, () => setSelectedClientIds({}))
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-md transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Xóa {selectedClients.length} DN đã chọn</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
 
-                      return (
-                        <React.Fragment key={rowId}>
-                          <tr
-                            className={`transition-colors ${
-                              isExpanded ? 'bg-[#F8FAFC]' : 'hover:bg-[#F8FAFC]/80'
-                            }`}
-                          >
-                            <td className="py-3 pl-4 pr-2 align-top">
-                              <button
-                                type="button"
-                                onClick={() => toggleExpand(rowId)}
-                                aria-label={isExpanded ? 'Thu gọn chi tiết' : 'Mở rộng chi tiết'}
-                                className="p-1 rounded text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60"
-                              >
-                                {isExpanded ? (
-                                  <ChevronDown className="w-4 h-4" />
-                                ) : (
-                                  <ChevronRight className="w-4 h-4" />
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                        <th className="py-2.5 pl-4 pr-1 w-8 text-center">
+                          <input
+                            type="checkbox"
+                            checked={allFilteredClientsSelected}
+                            onChange={toggleSelectAllFilteredClients}
+                            aria-label="Chọn tất cả doanh nghiệp đang hiển thị"
+                            className="accent-[#1D4ED8] cursor-pointer"
+                          />
+                        </th>
+                        <th className="py-2.5 px-1 w-8" />
+                        <th className="py-2.5 px-3 whitespace-nowrap">MST</th>
+                        <th className="py-2.5 px-3">Doanh nghiệp</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Liên hệ / Phụ trách</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap text-right">Phí định kỳ</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Hạn Token (CKS)</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap text-right">TK Web</th>
+                        <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9] text-[13px]">
+                      {filteredClients.map(({ client, tokenAlert }) => {
+                        const rowId = client.docId || client.mst;
+                        const isExpanded = Boolean(expandedClientIds[rowId]);
+                        const isChecked = Boolean(client.docId && selectedClientIds[client.docId]);
+                        const pinKey = `client-pin-${rowId}`;
+                        const showPin = Boolean(revealedSecrets[pinKey]);
+
+                        return (
+                          <React.Fragment key={rowId}>
+                            <tr
+                              className={`transition-colors ${
+                                isChecked
+                                  ? 'bg-[#EFF6FF]/60'
+                                  : isExpanded
+                                  ? 'bg-[#F8FAFC]'
+                                  : 'hover:bg-[#F8FAFC]/80'
+                              }`}
+                            >
+                              <td className="py-3 pl-4 pr-1 align-top text-center">
+                                {client.docId && (
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => toggleSelectClient(client.docId!)}
+                                    aria-label={`Chọn ${client.ten_cty}`}
+                                    className="mt-1 accent-[#1D4ED8] cursor-pointer"
+                                  />
                                 )}
-                              </button>
-                            </td>
+                              </td>
+                              <td className="py-3 px-1 align-top">
+                                <button
+                                  type="button"
+                                  onClick={() => toggleExpand(rowId)}
+                                  aria-label={isExpanded ? 'Thu gọn chi tiết' : 'Mở rộng chi tiết'}
+                                  className="p-1 rounded text-[#64748B] hover:text-[#0F172A] hover:bg-[#E2E8F0]/60"
+                                >
+                                  {isExpanded ? (
+                                    <ChevronDown className="w-4 h-4" />
+                                  ) : (
+                                    <ChevronRight className="w-4 h-4" />
+                                  )}
+                                </button>
+                              </td>
 
                             <td className="py-3 px-3 align-top whitespace-nowrap">
                               <div className="flex items-center gap-1.5">
@@ -961,7 +1145,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                           {/* Expanded drawer: Token details + Web Accounts list */}
                           {isExpanded && (
                             <tr className="bg-[#F8FAFC]/80">
-                              <td colSpan={8} className="px-6 py-4 border-t border-[#E2E8F0]">
+                              <td colSpan={9} className="px-6 py-4 border-t border-[#E2E8F0]">
                                 <div className="space-y-4">
                                   {/* Token Strip */}
                                   <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E2E8F0]">
@@ -1205,6 +1389,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </>
         )}

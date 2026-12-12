@@ -2028,7 +2028,14 @@ export async function parseAccountingDebtExcelFile(
 
       const periodText = (colPeriod >= 0 ? getFmt(r, colPeriod) : '') || descRaw;
       const info = extractPeriodInfoFromDescription(periodText, dateIso);
-      const periodKey = makeExcelDebtPeriodKey(sttStr, dateIso, r + 1);
+      const baseSummaryKey = makeExcelDebtPeriodKey(sttStr, dateIso, r + 1);
+      const existingSummaryKeys = new Set(group.summaryItems.map((it) => it.periodKey));
+      let periodKey = baseSummaryKey;
+      let dedupSummary = 2;
+      while (existingSummaryKeys.has(periodKey)) {
+        periodKey = `${baseSummaryKey.slice(0, 28)}_${dedupSummary}`;
+        dedupSummary += 1;
+      }
       const fullNote = [
         sttStr ? `[STT ${sttStr}]` : '',
         descRaw && descRaw !== info.periodLabel ? descRaw : '',

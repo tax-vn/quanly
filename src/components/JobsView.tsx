@@ -52,6 +52,7 @@ interface JobsViewProps {
   onEdit: (originalIndex: number) => void;
   onDuplicate: (originalIndex: number) => void;
   onDelete: (originalIndex: number) => void;
+  onBulkDelete: (jobsToDelete: JobRecord[], onDone?: () => void) => void;
   onInlineProgressChange: (originalIndex: number, nextProgress: JobProgress) => void;
   onOpenDebtPayment: (originalIndex: number) => void;
   onImportFile: (file: File) => void;
@@ -68,6 +69,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   onEdit,
   onDuplicate,
   onDelete,
+  onBulkDelete,
   onInlineProgressChange,
   onOpenDebtPayment,
   onImportFile,
@@ -87,6 +89,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   const [sortDir, setSortDir] = useState<SortDir>('asc');
 
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [selectedJobIds, setSelectedJobIds] = useState<Record<string, boolean>>({});
   const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -608,12 +611,106 @@ export const JobsView: React.FC<JobsViewProps> = ({
         </div>
       )}
 
+      {/* Bulk Selection Bar */}
+      {(() => {
+        const selectableFiltered = filteredItems
+          .map((item) => item.row)
+          .filter((j) => Boolean(j.docId));
+        const selectedJobs = jobs.filter((j) => Boolean(j.docId && selectedJobIds[j.docId]));
+        const allSelected =
+          selectableFiltered.length > 0 &&
+          selectableFiltered.every((j) => Boolean(selectedJobIds[j.docId!]));
+
+        const toggleAll = () => {
+          setSelectedJobIds((prev) => {
+            const next = { ...prev };
+            if (allSelected) {
+              selectableFiltered.forEach((j) => delete next[j.docId!]);
+            } else {
+              selectableFiltered.forEach((j) => {
+                next[j.docId!] = true;
+              });
+            }
+            return next;
+          });
+        };
+
+        if (selectedJobs.length === 0) return null;
+        return (
+          <div className="px-4 py-2.5 bg-[#FFF1F2] border-b border-[#FECDD3] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-[#BE123C]">
+              <span className="font-semibold">
+                Đã chọn <span className="font-mono tabular-nums">{selectedJobs.length}</span> hồ sơ công việc
+              </span>
+              {!allSelected && selectableFiltered.length > selectedJobs.length && (
+                <button
+                  type="button"
+                  onClick={toggleAll}
+                  className="text-[#1D4ED8] hover:underline font-medium"
+                >
+                  Chọn tất cả {selectableFiltered.length} hồ sơ đang lọc
+                </button>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setSelectedJobIds({})}
+                className="px-2.5 py-1 text-xs font-medium text-[#475569] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-md"
+              >
+                Bỏ chọn
+              </button>
+              <button
+                type="button"
+                onClick={() => onBulkDelete(selectedJobs, () => setSelectedJobIds({}))}
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-md transition-colors"
+              >
+                <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Xóa {selectedJobs.length} hồ sơ đã chọn</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Data Table */}
       <div className="overflow-x-auto max-h-[calc(100vh-250px)] overflow-y-auto">
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 z-10 bg-[#F8FAFC] border-b border-[#E2E8F0]">
             <tr className="text-[12px] font-semibold text-[#475569]">
-              <th className="py-3 px-3 text-center whitespace-nowrap w-12">STT</th>
+              <th className="py-3 pl-3 pr-1 text-center w-9">
+                {(() => {
+                  const selectableFiltered = filteredItems
+                    .map((item) => item.row)
+                    .filter((j) => Boolean(j.docId));
+                  const allSelected =
+                    selectableFiltered.length > 0 &&
+                    selectableFiltered.every((j) => Boolean(selectedJobIds[j.docId!]));
+                  if (selectableFiltered.length === 0) return null;
+                  return (
+                    <input
+                      type="checkbox"
+                      checked={allSelected}
+                      onChange={() => {
+                        setSelectedJobIds((prev) => {
+                          const next = { ...prev };
+                          if (allSelected) {
+                            selectableFiltered.forEach((j) => delete next[j.docId!]);
+                          } else {
+                            selectableFiltered.forEach((j) => {
+                              next[j.docId!] = true;
+                            });
+                          }
+                          return next;
+                        });
+                      }}
+                      aria-label="Chọn tất cả hồ sơ công việc đang hiển thị"
+                      className="accent-[#1D4ED8] cursor-pointer"
+                    />
+                  );
+                })()}
+              </th>
+              <th className="py-3 px-2 text-center whitespace-nowrap w-11">STT</th>
               <th className="py-3 px-3 whitespace-nowrap">
                 <button
                   type="button"
@@ -675,7 +772,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
             {isLoading && jobs.length === 0 ? (
               Array.from({ length: 6 }).map((_, idx) => (
                 <tr key={idx} className="animate-pulse">
-                  {Array.from({ length: 15 }).map((__, col) => (
+                  {Array.from({ length: 16 }).map((__, col) => (
                     <td key={col} className="py-3.5 px-3">
                       <div className="h-3.5 bg-[#F1F5F9] rounded w-16" />
                     </td>
@@ -684,7 +781,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               ))
             ) : jobs.length === 0 ? (
               <tr>
-                <td colSpan={15} className="py-14 px-6 text-center">
+                <td colSpan={16} className="py-14 px-6 text-center">
                   <p className="text-sm font-semibold text-[#0F172A]">
                     Chưa có hồ sơ công việc nào
                   </p>
@@ -713,7 +810,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
               </tr>
             ) : filteredItems.length === 0 ? (
               <tr>
-                <td colSpan={15} className="py-12 px-6 text-center">
+                <td colSpan={16} className="py-12 px-6 text-center">
                   <p className="text-sm font-medium text-[#0F172A]">
                     Không tìm thấy hồ sơ nào khớp với điều kiện lọc
                   </p>
@@ -729,18 +826,40 @@ export const JobsView: React.FC<JobsViewProps> = ({
               </tr>
             ) : (
               filteredItems.map(
-                ({ row, originalIndex, progress, deadline, debt, links }, idx) => (
+                ({ row, originalIndex, progress, deadline, debt, links }, idx) => {
+                  const isChecked = Boolean(row.docId && selectedJobIds[row.docId]);
+                  return (
                   <tr
                   key={`${row.mst}-${originalIndex}`}
                   className={`transition-colors align-middle ${
-                    progress === 'Ghi công nợ'
+                    isChecked
+                      ? 'bg-[#EFF6FF]/70'
+                      : progress === 'Ghi công nợ'
                       ? 'bg-[#FFF1F2]/35 hover:bg-[#FFF1F2]/70'
                       : progress === 'Đã trả KQ'
                       ? 'bg-[#FFFBEB]/45 hover:bg-[#FFFBEB]/85'
                       : 'hover:bg-[#F8FAFC]'
                   }`}
                 >
-                  <td className="py-3 px-3 text-center font-mono tabular-nums text-xs text-[#64748B]">
+                  <td className="py-3 pl-3 pr-1 text-center">
+                    {row.docId && (
+                      <input
+                        type="checkbox"
+                        checked={isChecked}
+                        onChange={() =>
+                          setSelectedJobIds((prev) => {
+                            const next = { ...prev };
+                            if (next[row.docId!]) delete next[row.docId!];
+                            else next[row.docId!] = true;
+                            return next;
+                          })
+                        }
+                        aria-label={`Chọn hồ sơ ${row.ten_cty}`}
+                        className="accent-[#1D4ED8] cursor-pointer"
+                      />
+                    )}
+                  </td>
+                  <td className="py-3 px-2 text-center font-mono tabular-nums text-xs text-[#64748B]">
                     {idx + 1}
                   </td>
                   <td className="py-3 px-3 font-mono tabular-nums font-medium text-[#1D4ED8] whitespace-nowrap">
@@ -920,7 +1039,8 @@ export const JobsView: React.FC<JobsViewProps> = ({
                     </div>
                   </td>
                 </tr>
-                )
+                  );
+                }
               )
             )}
           </tbody>
@@ -928,7 +1048,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
           {filteredItems.length > 0 && (
             <tfoot className="sticky bottom-0 z-10 bg-[#F8FAFC] border-t-2 border-[#CBD5E1]">
               <tr className="text-[13px] font-semibold text-[#0F172A]">
-                <td colSpan={3} className="py-3.5 px-3 text-right">
+                <td colSpan={4} className="py-3.5 px-3 text-right">
                   TỔNG CỘNG:
                 </td>
                 <td colSpan={8} className="py-3.5 px-3 text-left text-xs text-[#475569]">

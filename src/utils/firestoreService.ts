@@ -1270,7 +1270,8 @@ export async function importAccountingClientsFromExcel(
 
   let created = 0;
   let updated = 0;
-  const CHUNK_SIZE = 350;
+  const CHUNK_SIZE = 200;
+  const seenNewDocIds = new Set<string>();
 
   try {
     for (let i = 0; i < drafts.length; i += CHUNK_SIZE) {
@@ -1324,6 +1325,8 @@ export async function importAccountingClientsFromExcel(
           updated += 1;
         } else {
           const docId = clientMstToDocId(core.mst);
+          if (seenNewDocIds.has(docId)) return;
+          seenNewDocIds.add(docId);
           batch.set(doc(db, 'accountingClients', docId), {
             ...core,
             createdByUid: actor.uid,
@@ -1473,7 +1476,10 @@ export async function generateAccountingDebtsBatch(
 ): Promise<number> {
   if (entries.length === 0) return 0;
   const actor = getActorInfo(user);
-  const CHUNK_SIZE = 350;
+  // Firestore security rules limit exists()/get() calls to 20 per writeBatch.
+  // Each accountingDebts create checks exists(/accountingClients/$(clientId)),
+  // so cap each batch to 10 docs to stay safely below the 20-call limit.
+  const CHUNK_SIZE = 10;
 
   try {
     for (let i = 0; i < entries.length; i += CHUNK_SIZE) {
@@ -1695,6 +1701,180 @@ export async function deleteAccountingDebtDoc(
   });
 }
 
+export async function deleteAccountingClientsBatch(
+  user: User,
+  clientsToDelete: AccountingClient[],
+  options?: {
+    relatedDebts?: AccountingDebt[];
+    relatedTaxFilings?: AccountingTaxFiling[];
+  }
+): Promise<{
+  deletedClients: number;
+  deletedDebts: number;
+  deletedFilings: number;
+}> {
+  const validClients = clientsToDelete.filter((c) => Boolean(c.docId));
+  if (validClients.length === 0) {
+    return { deletedClients: 0, deletedDebts: 0, deletedFilings: 0 };
+  }
+
+  const clientIds = new Set(validClients.map((c) => c.docId!));
+  const debtsToDelete = (options?.relatedDebts || []).filter(
+    (d) => Boolean(d.docId) && clientIds.has(d.clientId)
+  );
+  const filingsToDelete = (options?.relatedTaxFilings || []).filter(
+    (f) => Boolean(f.docId) && clientIds.has(f.clientId)
+  );
+
+  const CHUNK_SIZE = 300;
+
+  try {
+    // Delete linked accountingDebts first
+    for (let i = 0; i < debtsToDelete.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      debtsToDelete.slice(i, i + CHUNK_SIZE).forEach((d) => {
+        batch.delete(doc(db, 'accountingDebts', d.docId!));
+      });
+      await batch.commit();
+    }
+
+    // Delete linked accountingTaxFilings
+    for (let i = 0; i < filingsToDelete.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      filingsToDelete.slice(i, i + CHUNK_SIZE).forEach((f) => {
+        batch.delete(doc(db, 'accountingTaxFilings', f.docId!));
+      });
+      await batch.commit();
+    }
+
+    // Delete accountingClients
+    for (let i = 0; i < validClients.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      validClients.slice(i, i + CHUNK_SIZE).forEach((c) => {
+        batch.delete(doc(db, 'accountingClients', c.docId!));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'accountingClients');
+  }
+
+  const extraParts = [
+    debtsToDelete.length > 0 ? `${debtsToDelete.length} khoản công nợ` : '',
+    filingsToDelete.length > 0 ? `${filingsToDelete.length} kỳ kê khai` : '',
+  ].filter(Boolean);
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'accounting',
+    mst: '',
+    ten_cty: `Xóa hàng loạt (${validClients.length} DN)`,
+    summary: `Xóa hàng loạt ${validClients.length} khách hàng kế toán${
+      extraParts.length > 0 ? ` kèm ${extraParts.join(' và ')}` : ''
+    }`,
+  });
+
+  return {
+    deletedClients: validClients.length,
+    deletedDebts: debtsToDelete.length,
+    deletedFilings: filingsToDelete.length,
+  };
+}
+
+export async function deleteAccountingDebtsBatch(
+  user: User,
+  debtsToDelete: AccountingDebt[],
+  reasonLabel?: string
+): Promise<number> {
+  const validDebts = debtsToDelete.filter((d) => Boolean(d.docId));
+  if (validDebts.length === 0) return 0;
+  const CHUNK_SIZE = 300;
+
+  try {
+    for (let i = 0; i < validDebts.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      validDebts.slice(i, i + CHUNK_SIZE).forEach((d) => {
+        batch.delete(doc(db, 'accountingDebts', d.docId!));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'accountingDebts');
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'accounting',
+    mst: '',
+    ten_cty: `Xóa hàng loạt (${validDebts.length} khoản)`,
+    summary: `${reasonLabel || 'Xóa hàng loạt công nợ kế toán'}: đã xóa ${validDebts.length} khoản`,
+  });
+
+  return validDebts.length;
+}
+
+export async function deleteJobsBatch(
+  user: User,
+  jobsToDelete: JobRecord[]
+): Promise<number> {
+  const validJobs = jobsToDelete.filter((j) => Boolean(j.docId));
+  if (validJobs.length === 0) return 0;
+  const CHUNK_SIZE = 300;
+
+  try {
+    for (let i = 0; i < validJobs.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      validJobs.slice(i, i + CHUNK_SIZE).forEach((j) => {
+        batch.delete(doc(db, 'jobs', j.docId!));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'jobs');
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'jobs',
+    mst: '',
+    ten_cty: `Xóa hàng loạt (${validJobs.length} hồ sơ)`,
+    summary: `Xóa hàng loạt ${validJobs.length} hồ sơ công việc & khách hàng`,
+  });
+
+  return validJobs.length;
+}
+
+export async function deleteSuspensionsBatch(
+  user: User,
+  itemsToDelete: SuspensionRecord[]
+): Promise<number> {
+  const validItems = itemsToDelete.filter((s) => Boolean(s.docId));
+  if (validItems.length === 0) return 0;
+  const CHUNK_SIZE = 300;
+
+  try {
+    for (let i = 0; i < validItems.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      validItems.slice(i, i + CHUNK_SIZE).forEach((s) => {
+        batch.delete(doc(db, 'suspensions', s.docId!));
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, 'suspensions');
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'suspensions',
+    mst: '',
+    ten_cty: `Xóa hàng loạt (${validItems.length} DN)`,
+    summary: `Xóa hàng loạt ${validItems.length} hồ sơ công ty tạm ngưng`,
+  });
+
+  return validItems.length;
+}
+
 export interface ImportAccountingDebtsResult {
   createdClients: number;
   createdDebts: number;
@@ -1715,10 +1895,16 @@ export async function importAccountingDebtsFromExcel(
     existingClients: AccountingClient[];
     existingDebts: AccountingDebt[];
     filename: string;
+    onProgress?: (label: string) => void;
   }
 ): Promise<ImportAccountingDebtsResult> {
   const actor = getActorInfo(user);
-  const CHUNK_SIZE = 350;
+  const CLIENT_CHUNK_SIZE = 200;
+  // Firestore Security Rules allow max 20 get()/exists() calls per writeBatch.
+  // Each accountingDebts create calls exists(/accountingClients/$(clientId)).
+  // Keep distinct clientIds per batch <= 10 (plus <= 2 allowedMembers lookups = 12 <= 20).
+  const MAX_DISTINCT_CREATE_CLIENTS_PER_BATCH = 10;
+  const MAX_DEBT_OPS_PER_BATCH = 100;
 
   const clientByNormMst = new Map<string, AccountingClient>();
   params.existingClients.forEach((c) => {
@@ -1734,6 +1920,7 @@ export async function importAccountingDebtsFromExcel(
   // Step 1: Identify & batch-create missing accountingClients FIRST so Firestore
   // exists(/accountingClients/$(clientId)) rule passes atomically on Step 2.
   const clientsToCreate: Array<{ docId: string; company: ParsedDebtCompanySummary }> = [];
+  const plannedClientDocIds = new Set<string>();
   const resolvedClientIdByMst = new Map<string, string>();
   const resolvedMetaByMst = new Map<
     string,
@@ -1753,7 +1940,10 @@ export async function importAccountingDebtsFromExcel(
       });
     } else if (params.autoCreateMissingClients && company.netBalance > 0) {
       const newClientId = clientMstToDocId(company.mst);
-      clientsToCreate.push({ docId: newClientId, company });
+      if (!plannedClientDocIds.has(newClientId)) {
+        plannedClientDocIds.add(newClientId);
+        clientsToCreate.push({ docId: newClientId, company });
+      }
       resolvedClientIdByMst.set(company.normalizedMst, newClientId);
       resolvedMetaByMst.set(company.normalizedMst, {
         mst: company.mst,
@@ -1767,10 +1957,15 @@ export async function importAccountingDebtsFromExcel(
 
   let createdClients = 0;
   if (clientsToCreate.length > 0) {
+    const totalClientBatches = Math.ceil(clientsToCreate.length / CLIENT_CHUNK_SIZE);
     try {
-      for (let i = 0; i < clientsToCreate.length; i += CHUNK_SIZE) {
+      for (let i = 0; i < clientsToCreate.length; i += CLIENT_CHUNK_SIZE) {
+        const batchNum = Math.floor(i / CLIENT_CHUNK_SIZE) + 1;
+        params.onProgress?.(
+          `Đang tạo khách hàng kế toán (${batchNum}/${totalClientBatches})...`
+        );
         const batch = writeBatch(db);
-        clientsToCreate.slice(i, i + CHUNK_SIZE).forEach(({ docId, company }) => {
+        clientsToCreate.slice(i, i + CLIENT_CHUNK_SIZE).forEach(({ docId, company }) => {
           const core = sanitizeAccountingClientCore({
             mst: company.mst,
             ten_cty: company.ten_cty,
@@ -1813,12 +2008,12 @@ export async function importAccountingDebtsFromExcel(
     }
   }
 
-  // Step 2: Build debt upserts (create or update)
+  // Step 2: Build deduplicated debt upserts (create or update)
   type DebtWriteOp =
-    | { type: 'create'; docId: string; payload: Record<string, unknown> }
-    | { type: 'update'; docId: string; payload: Record<string, unknown> };
+    | { type: 'create'; docId: string; clientId: string; payload: Record<string, unknown> }
+    | { type: 'update'; docId: string; clientId: string; payload: Record<string, unknown> };
 
-  const debtOps: DebtWriteOp[] = [];
+  const debtOpsMap = new Map<string, DebtWriteOp>();
   const activeUpsertedDocIds = new Set<string>();
   let createdDebts = 0;
   let updatedDebts = 0;
@@ -1851,6 +2046,8 @@ export async function importAccountingDebtsFromExcel(
     for (const item of itemsToImport) {
       const cleanPeriodKey = clampStr(item.periodKey, 32) || 'CONG_NO_HIEN_CO';
       const docId = accountingDebtDocId(clientId, cleanPeriodKey);
+      if (debtOpsMap.has(docId)) continue;
+
       const phiDinhKy = clampFee(item.phi_dinh_ky);
       const phiPhatSinh = clampFee(item.phi_phat_sinh);
       const tongPhi = clampFee(phiDinhKy + phiPhatSinh);
@@ -1863,9 +2060,10 @@ export async function importAccountingDebtsFromExcel(
 
       const existingDebt = existingDebtByDocId.get(docId);
       if (existingDebt) {
-        debtOps.push({
+        debtOpsMap.set(docId, {
           type: 'update',
           docId,
+          clientId,
           payload: {
             mst: clampStr(meta.mst, 40) || 'CHUA_CO_MST',
             ten_cty: clampStr(meta.ten_cty, 300) || 'Chưa đặt tên',
@@ -1889,9 +2087,10 @@ export async function importAccountingDebtsFromExcel(
         });
         updatedDebts += 1;
       } else {
-        debtOps.push({
+        debtOpsMap.set(docId, {
           type: 'create',
           docId,
+          clientId,
           payload: {
             clientId,
             mst: clampStr(meta.mst, 40) || 'CHUA_CO_MST',
@@ -1934,7 +2133,7 @@ export async function importAccountingDebtsFromExcel(
     const todayIso = new Date().toISOString().slice(0, 10);
     for (const oldDebt of params.existingDebts) {
       if (!oldDebt.docId) continue;
-      if (activeUpsertedDocIds.has(oldDebt.docId)) continue;
+      if (activeUpsertedDocIds.has(oldDebt.docId) || debtOpsMap.has(oldDebt.docId)) continue;
       const isExcelImported =
         oldDebt.periodKey.startsWith('XL_') || oldDebt.periodKey === 'CONG_NO_HIEN_CO';
       if (!isExcelImported) continue;
@@ -1944,16 +2143,15 @@ export async function importAccountingDebtsFromExcel(
       const excelCompany = excelByMst.get(nm);
       if (!excelCompany) continue;
 
-      // Settle if company is now paid off (<= 0), OR in FIFO mode this specific XL_* item
-      // was covered by newer payments in Excel.
       const shouldSettle =
         excelCompany.netBalance <= 0 ||
         (params.importMode === 'fifo_detail' && oldDebt.periodKey.startsWith('XL_'));
       if (!shouldSettle) continue;
 
-      debtOps.push({
+      debtOpsMap.set(oldDebt.docId, {
         type: 'update',
         docId: oldDebt.docId,
+        clientId: oldDebt.clientId,
         payload: {
           da_thu: clampFee(oldDebt.tong_phi),
           ngay_thu: clampStr(excelCompany.latestPaymentDate || todayIso, 32),
@@ -1972,11 +2170,43 @@ export async function importAccountingDebtsFromExcel(
     }
   }
 
-  if (debtOps.length > 0) {
+  // Partition debtOps into safe Firestore batches (<= 10 distinct create clientIds & <= 100 ops)
+  const debtOps = Array.from(debtOpsMap.values());
+  const debtBatches: DebtWriteOp[][] = [];
+  let currentBatch: DebtWriteOp[] = [];
+  let currentCreateClientIds = new Set<string>();
+
+  for (const op of debtOps) {
+    const addsNewCreateClient =
+      op.type === 'create' && !currentCreateClientIds.has(op.clientId);
+    const exceedsClients =
+      addsNewCreateClient &&
+      currentCreateClientIds.size >= MAX_DISTINCT_CREATE_CLIENTS_PER_BATCH;
+    const exceedsOps = currentBatch.length >= MAX_DEBT_OPS_PER_BATCH;
+
+    if (currentBatch.length > 0 && (exceedsClients || exceedsOps)) {
+      debtBatches.push(currentBatch);
+      currentBatch = [];
+      currentCreateClientIds = new Set<string>();
+    }
+
+    currentBatch.push(op);
+    if (op.type === 'create') {
+      currentCreateClientIds.add(op.clientId);
+    }
+  }
+  if (currentBatch.length > 0) {
+    debtBatches.push(currentBatch);
+  }
+
+  if (debtBatches.length > 0) {
     try {
-      for (let i = 0; i < debtOps.length; i += CHUNK_SIZE) {
+      for (let bIdx = 0; bIdx < debtBatches.length; bIdx += 1) {
+        params.onProgress?.(
+          `Đang lưu công nợ lên đám mây (lô ${bIdx + 1}/${debtBatches.length})...`
+        );
         const batch = writeBatch(db);
-        debtOps.slice(i, i + CHUNK_SIZE).forEach((op) => {
+        debtBatches[bIdx].forEach((op) => {
           const ref = doc(db, 'accountingDebts', op.docId);
           if (op.type === 'create') {
             batch.set(ref, op.payload);

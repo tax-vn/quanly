@@ -94,6 +94,11 @@ interface AccountingDebtViewProps {
     }
   ) => Promise<void>;
   onDeleteDebt: (debt: AccountingDebt) => void;
+  onBulkDeleteDebts: (
+    debtsToDelete: AccountingDebt[],
+    reasonLabel: string,
+    onDone?: () => void
+  ) => void;
   onImportExcel: (options: {
     selectedCompanies: ParsedDebtCompanySummary[];
     allExcelCompanies: ParsedDebtCompanySummary[];
@@ -102,6 +107,7 @@ interface AccountingDebtViewProps {
     autoCreateMissingClients: boolean;
     settlePaidImportedDebts: boolean;
     filename: string;
+    onProgress?: (label: string) => void;
   }) => Promise<void>;
   onOpenJobDebtPayment: (jobIndex: number) => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
@@ -116,6 +122,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   onSaveDebt,
   onRecordAccountingPayment,
   onDeleteDebt,
+  onBulkDeleteDebts,
   onImportExcel,
   onOpenJobDebtPayment,
   onNotify,
@@ -128,6 +135,8 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   const [searchTerm, setSearchTerm] = useState('');
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [selectedDebtIds, setSelectedDebtIds] = useState<Record<string, boolean>>({});
+  const [showBulkDeleteMenu, setShowBulkDeleteMenu] = useState(false);
 
   // Excel Debt Import state
   const excelInputRef = useRef<HTMLInputElement | null>(null);
@@ -248,6 +257,59 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   }, [allUnifiedItems, sourceFilter, statusFilter, periodFilter, staffFilter, searchTerm]);
 
   const groupedByMst = useMemo(() => groupUnifiedDebtsByMst(filteredItems), [filteredItems]);
+
+  // Selection helpers for bulk deleting accounting debts
+  const selectableFilteredDebts = useMemo(
+    () =>
+      filteredItems
+        .filter((i) => i.source === 'accounting' && Boolean(i.accountingDebt?.docId))
+        .map((i) => i.accountingDebt!),
+    [filteredItems]
+  );
+
+  const excelImportedDebts = useMemo(
+    () =>
+      debts.filter(
+        (d) =>
+          Boolean(d.docId) &&
+          (d.periodKey.startsWith('XL_') || d.periodKey === 'CONG_NO_HIEN_CO')
+      ),
+    [debts]
+  );
+
+  const selectedDebts = useMemo(
+    () => debts.filter((d) => Boolean(d.docId && selectedDebtIds[d.docId])),
+    [debts, selectedDebtIds]
+  );
+
+  const allFilteredDebtsSelected =
+    selectableFilteredDebts.length > 0 &&
+    selectableFilteredDebts.every((d) => Boolean(selectedDebtIds[d.docId!]));
+
+  const toggleSelectAllFilteredDebts = () => {
+    setSelectedDebtIds((prev) => {
+      const next = { ...prev };
+      if (allFilteredDebtsSelected) {
+        selectableFilteredDebts.forEach((d) => {
+          delete next[d.docId!];
+        });
+      } else {
+        selectableFilteredDebts.forEach((d) => {
+          next[d.docId!] = true;
+        });
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectDebt = (docId: string) => {
+    setSelectedDebtIds((prev) => {
+      const next = { ...prev };
+      if (next[docId]) delete next[docId];
+      else next[docId] = true;
+      return next;
+    });
+  };
 
   const kpis = useMemo(() => {
     let totalRemaining = 0;
@@ -679,6 +741,108 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
               <span>Thêm khoản thu</span>
             </button>
 
+            {debts.length > 0 && (
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setShowBulkDeleteMenu((v) => !v)}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#DC2626] bg-[#FFF1F2] hover:bg-[#FFE4E6] border border-[#FECDD3] rounded-lg transition-colors whitespace-nowrap"
+                  title="Xóa hàng loạt các khoản công nợ kế toán nếu nhập khẩu bị sai"
+                >
+                  <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                  <span>Xóa hàng loạt</span>
+                  <ChevronDown className="w-3 h-3 shrink-0" />
+                </button>
+                {showBulkDeleteMenu && (
+                  <div className="absolute right-0 top-full mt-1 w-72 bg-white border border-[#E2E8F0] rounded-lg shadow-lg z-30 py-1 text-xs">
+                    {selectedDebts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowBulkDeleteMenu(false);
+                          onBulkDeleteDebts(
+                            selectedDebts,
+                            'Xóa các khoản công nợ đã chọn',
+                            () => setSelectedDebtIds({})
+                          );
+                        }}
+                        className="w-full text-left px-3.5 py-2 hover:bg-[#FFF1F2] text-[#BE123C]"
+                      >
+                        <div className="font-semibold">
+                          Xóa các khoản đã tích chọn ({selectedDebts.length})
+                        </div>
+                        <div className="text-[11px] text-[#64748B]">
+                          Chỉ xóa những dòng bạn đang đánh dấu
+                        </div>
+                      </button>
+                    )}
+                    {excelImportedDebts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowBulkDeleteMenu(false);
+                          onBulkDeleteDebts(
+                            excelImportedDebts,
+                            'Xóa toàn bộ công nợ đã nhập từ Excel',
+                            () => setSelectedDebtIds({})
+                          );
+                        }}
+                        className="w-full text-left px-3.5 py-2 hover:bg-[#FFF1F2] text-[#BE123C] border-t border-[#F1F5F9] first:border-t-0"
+                      >
+                        <div className="font-semibold">
+                          Xóa các khoản nhập từ Excel ({excelImportedDebts.length} khoản)
+                        </div>
+                        <div className="text-[11px] text-[#64748B]">
+                          Xóa sạch dữ liệu công nợ Excel nhập sai để nhập lại
+                        </div>
+                      </button>
+                    )}
+                    {selectableFilteredDebts.length > 0 &&
+                      selectableFilteredDebts.length < debts.length && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowBulkDeleteMenu(false);
+                            onBulkDeleteDebts(
+                              selectableFilteredDebts,
+                              'Xóa các khoản công nợ kế toán theo bộ lọc hiện tại',
+                              () => setSelectedDebtIds({})
+                            );
+                          }}
+                          className="w-full text-left px-3.5 py-2 hover:bg-[#FFF1F2] text-[#BE123C] border-t border-[#F1F5F9] first:border-t-0"
+                        >
+                          <div className="font-semibold">
+                            Xóa khoản Kế toán đang lọc ({selectableFilteredDebts.length})
+                          </div>
+                          <div className="text-[11px] text-[#64748B]">
+                            Không ảnh hưởng hồ sơ bên Công việc &amp; KH
+                          </div>
+                        </button>
+                      )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBulkDeleteMenu(false);
+                        onBulkDeleteDebts(
+                          debts,
+                          'Xóa toàn bộ sổ công nợ phí Kế toán',
+                          () => setSelectedDebtIds({})
+                        );
+                      }}
+                      className="w-full text-left px-3.5 py-2 hover:bg-[#FFF1F2] text-[#DC2626] border-t border-[#F1F5F9] first:border-t-0"
+                    >
+                      <div className="font-semibold">
+                        Xóa toàn bộ công nợ phí Kế toán ({debts.length} khoản)
+                      </div>
+                      <div className="text-[11px] text-[#B91C1C]">
+                        Giữ nguyên hồ sơ bên Công việc &amp; KH
+                      </div>
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -777,47 +941,123 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
-                      <th className="py-2.5 px-4 whitespace-nowrap">MST / Nguồn</th>
-                      <th className="py-2.5 px-3">Doanh nghiệp & Nội dung</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Kỳ / Hạn thu</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng phí</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Đã thu</th>
-                      <th className="py-2.5 px-3 text-right whitespace-nowrap">Còn nợ</th>
-                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F1F5F9] text-xs">
-                    {filteredItems.map((item) => {
-                      const copyId = `single-${item.id}`;
-                      return (
-                        <tr
-                          key={item.id}
-                          className={`transition-colors ${
-                            item.con_no > 0
-                              ? item.source === 'jobs'
-                                ? 'bg-[#FFFBEB]/35 hover:bg-[#FEF3C7]/40'
-                                : 'hover:bg-[#FFF1F2]/30'
-                              : 'hover:bg-[#F8FAFC]'
-                          }`}
-                        >
-                          <td className="py-3 px-4 align-top whitespace-nowrap">
-                            <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
-                              {item.mst}
-                            </div>
-                            <div
-                              className={`text-[11px] font-semibold mt-0.5 ${
-                                item.source === 'jobs' ? 'text-[#B45309]' : 'text-[#0F766E]'
-                              }`}
-                            >
-                              {item.source === 'jobs'
-                                ? 'Từ Công việc & KH'
-                                : 'Phí định kỳ Kế toán'}
-                            </div>
-                          </td>
+              <>
+                {selectedDebts.length > 0 && (
+                  <div className="px-4 sm:px-5 py-2.5 bg-[#FFF1F2] border-b border-[#FECDD3] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 text-[#BE123C]">
+                      <span className="font-semibold">
+                        Đã chọn <span className="font-mono tabular-nums">{selectedDebts.length}</span> khoản công nợ kế toán
+                      </span>
+                      {!allFilteredDebtsSelected &&
+                        selectableFilteredDebts.length > selectedDebts.length && (
+                          <button
+                            type="button"
+                            onClick={toggleSelectAllFilteredDebts}
+                            className="text-[#1D4ED8] hover:underline font-medium"
+                          >
+                            Chọn tất cả {selectableFilteredDebts.length} khoản đang lọc
+                          </button>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedDebtIds({})}
+                        className="px-2.5 py-1 text-xs font-medium text-[#475569] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-md"
+                      >
+                        Bỏ chọn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onBulkDeleteDebts(
+                            selectedDebts,
+                            'Xóa các khoản công nợ đã chọn',
+                            () => setSelectedDebtIds({})
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-md transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Xóa {selectedDebts.length} khoản đã chọn</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                        <th className="py-2.5 pl-4 pr-1 w-8 text-center">
+                          {selectableFilteredDebts.length > 0 && (
+                            <input
+                              type="checkbox"
+                              checked={allFilteredDebtsSelected}
+                              onChange={toggleSelectAllFilteredDebts}
+                              aria-label="Chọn tất cả khoản công nợ kế toán đang hiển thị"
+                              className="accent-[#1D4ED8] cursor-pointer"
+                            />
+                          )}
+                        </th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">MST / Nguồn</th>
+                        <th className="py-2.5 px-3">Doanh nghiệp & Nội dung</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Kỳ / Hạn thu</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Tổng phí</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Đã thu</th>
+                        <th className="py-2.5 px-3 text-right whitespace-nowrap">Còn nợ</th>
+                        <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9] text-xs">
+                      {filteredItems.map((item) => {
+                        const copyId = `single-${item.id}`;
+                        const debtDocId =
+                          item.source === 'accounting' ? item.accountingDebt?.docId : undefined;
+                        const isChecked = Boolean(debtDocId && selectedDebtIds[debtDocId]);
+                        return (
+                          <tr
+                            key={item.id}
+                            className={`transition-colors ${
+                              isChecked
+                                ? 'bg-[#EFF6FF]/65'
+                                : item.con_no > 0
+                                ? item.source === 'jobs'
+                                  ? 'bg-[#FFFBEB]/35 hover:bg-[#FEF3C7]/40'
+                                  : 'hover:bg-[#FFF1F2]/30'
+                                : 'hover:bg-[#F8FAFC]'
+                            }`}
+                          >
+                            <td className="py-3 pl-4 pr-1 align-top text-center">
+                              {debtDocId ? (
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectDebt(debtDocId)}
+                                  aria-label={`Chọn khoản ${item.periodLabel} của ${item.ten_cty}`}
+                                  className="mt-0.5 accent-[#1D4ED8] cursor-pointer"
+                                />
+                              ) : (
+                                <span
+                                  className="inline-block w-3.5 h-3.5 rounded border border-dashed border-[#CBD5E1] mt-0.5"
+                                  title="Kéo từ Công việc & KH — quản lý tại mục Công việc & Khách hàng"
+                                />
+                              )}
+                            </td>
+                            <td className="py-3 px-3 align-top whitespace-nowrap">
+                              <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                                {item.mst}
+                              </div>
+                              <div
+                                className={`text-[11px] font-semibold mt-0.5 ${
+                                  item.source === 'jobs' ? 'text-[#B45309]' : 'text-[#0F766E]'
+                                }`}
+                              >
+                                {item.source === 'jobs'
+                                  ? 'Từ Công việc & KH'
+                                  : 'Phí định kỳ Kế toán'}
+                              </div>
+                            </td>
 
                           <td className="py-3 px-3 align-top max-w-[300px]">
                             <div className="font-semibold text-[#0F172A] truncate" title={item.ten_cty}>
@@ -938,7 +1178,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                   </tbody>
                   <tfoot className="bg-[#F8FAFC] border-t border-[#E2E8F0]">
                     <tr className="text-xs font-semibold text-[#0F172A]">
-                      <td colSpan={3} className="py-3 px-4 text-right">
+                      <td colSpan={4} className="py-3 px-4 text-right">
                         TỔNG CỘNG ({filteredItems.length} khoản):
                       </td>
                       <td className="py-3 px-3 text-right font-mono tabular-nums">
@@ -955,6 +1195,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                   </tfoot>
                 </table>
               </div>
+              </>
             )}
           </>
         )}
