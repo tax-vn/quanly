@@ -675,27 +675,42 @@ export function buildSingleDebtReminderMessage(item: UnifiedDebtItem): string {
 
   if (item.con_no < 0) {
     const advanceAmt = Math.abs(item.con_no);
-    const feeDetail =
-      item.tong_phi > 0
-        ? ` (Phí phát sinh ${formatFee(item.tong_phi)} VNĐ, đã nhận ${formatFee(item.da_thu)} VNĐ)`
-        : '';
+    const feeLines: string[] = [];
+    if (item.tong_phi > 0) {
+      feeLines.push(`- Phí dịch vụ theo hợp đồng (chưa VAT): ${formatFee(item.tong_phi)} VNĐ.`);
+    }
+    if (item.da_thu > 0) {
+      feeLines.push(`- Công nợ đã thu / đã nhận: ${formatFee(item.da_thu)} VNĐ.`);
+    }
+    feeLines.push(`- Số tiền khách hàng đang ứng trước (dư Có): ${formatFee(advanceAmt)} VNĐ.`);
     return (
       `Kính chào ${greeting},\n` +
       `Bên em xin gửi xác nhận số dư ứng trước ${sourceDesc} của ${item.ten_cty} (MST: ${item.mst}):\n` +
-      `- Số tiền khách hàng đang ứng trước (dư Có): ${formatFee(advanceAmt)} VNĐ${feeDetail}.\n` +
+      `${feeLines.join('\n')}\n` +
       invoiceNote +
       `Số tiền ứng trước này sẽ được tự động cấn trừ vào các kỳ phí dịch vụ tiếp theo. Trân trọng cảm ơn!`
     );
   }
 
-  const paidNote =
-    item.da_thu > 0
-      ? ` (Tổng phí ${formatFee(item.tong_phi)} VNĐ, đã thanh toán ${formatFee(item.da_thu)} VNĐ)`
-      : '';
+  const amountBeforeVat = item.con_no;
+  const vat8 = Math.round(amountBeforeVat * 0.08);
+  const totalWithVat = amountBeforeVat + vat8;
+
+  const lines: string[] = [];
+  if (item.da_thu > 0) {
+    lines.push(`- Phí dịch vụ theo hợp đồng (chưa thuế): ${formatFee(item.tong_phi)} VNĐ.`);
+    lines.push(`- Công nợ đã thu: -${formatFee(item.da_thu)} VNĐ.`);
+    lines.push(`- Số tiền còn cần thanh toán (chưa thuế): ${formatFee(amountBeforeVat)} VNĐ.`);
+  } else {
+    lines.push(`- Số tiền cần thanh toán theo hợp đồng (chưa thuế): ${formatFee(amountBeforeVat)} VNĐ.`);
+  }
+  lines.push(`- Thuế GTGT (8%): ${formatFee(vat8)} VNĐ.`);
+  lines.push(`- Tổng cộng số tiền cần thanh toán (đã bao gồm thuế 8%): ${formatFee(totalWithVat)} VNĐ.`);
+
   return (
     `Kính chào ${greeting},\n` +
     `Bên em xin gửi thông báo đối chiếu ${sourceDesc} của ${item.ten_cty} (MST: ${item.mst}):\n` +
-    `- Số tiền còn thanh toán: ${formatFee(item.con_no)} VNĐ${paidNote}.\n` +
+    `${lines.join('\n')}\n` +
     invoiceNote +
     `Nhờ Anh/Chị sắp xếp chuyển khoản giúp bên em trong thời gian sớm nhất nhé. Trân trọng cảm ơn!`
   );
@@ -704,37 +719,166 @@ export function buildSingleDebtReminderMessage(item: UnifiedDebtItem): string {
 export function buildConsolidatedDebtReminderMessage(group: GroupedMstDebtSummary): string {
   const greeting = group.ten_khach ? `Anh/Chị ${group.ten_khach}` : 'Anh/Chị';
   const nonZeroItems = group.items.filter((i) => i.con_no !== 0);
-  const lines = nonZeroItems.map((i, idx) => {
+
+  // List full contract/period fees without deducting paid amounts inline,
+  // then show paid/advance amounts on separate dedicated lines so period fees are never misread as reduced.
+  const feeItems = nonZeroItems.filter((i) => i.tong_phi > 0);
+  const feeLines = feeItems.map((i, idx) => {
     const label =
       i.source === 'accounting'
-        ? i.con_no < 0
-          ? `Ứng trước (${i.periodLabel})`
-          : `Phí dịch vụ kế toán ${i.periodLabel}`
+        ? `Phí dịch vụ kế toán ${i.periodLabel}`
         : `Hồ sơ phát sinh: ${i.periodLabel}`;
-    const amtText =
-      i.con_no < 0
-        ? `-${formatFee(Math.abs(i.con_no))} VNĐ (Khách ứng trước)`
-        : `${formatFee(i.con_no)} VNĐ`;
-    return `${idx + 1}. ${label}: ${amtText}`;
+    return `${idx + 1}. ${label}: ${formatFee(i.tong_phi)} VNĐ`;
   });
+
+  const paidOnFeeItems = feeItems.filter((i) => i.da_thu > 0);
+  const totalPaidOnFees = paidOnFeeItems.reduce((sum, i) => sum + i.da_thu, 0);
+
+  const pureAdvanceItems = nonZeroItems.filter((i) => i.tong_phi === 0 && i.da_thu > 0);
+  const totalPureAdvance = pureAdvanceItems.reduce((sum, i) => sum + i.da_thu, 0);
+
+  const deductionLines: string[] = [];
+  if (totalPaidOnFees > 0) {
+    const detail =
+      paidOnFeeItems.length > 0
+        ? ` (${paidOnFeeItems.map((i) => `${i.periodLabel}: ${formatFee(i.da_thu)} đ`).join('; ')})`
+        : '';
+    deductionLines.push(`- Công nợ đã thu: -${formatFee(totalPaidOnFees)} VNĐ${detail}`);
+  }
+  if (totalPureAdvance > 0) {
+    const detail =
+      pureAdvanceItems.length > 0
+        ? ` (${pureAdvanceItems.map((i) => `${i.periodLabel}: ${formatFee(i.da_thu)} đ`).join('; ')})`
+        : '';
+    deductionLines.push(`- Khách hàng ứng trước (cấn trừ): -${formatFee(totalPureAdvance)} VNĐ${detail}`);
+  }
+
+  const bodyLines = [...feeLines, ...deductionLines];
+
+  const invoiceLinks = nonZeroItems
+    .filter((i) => i.invoice_link && isSafeHttpUrl(i.invoice_link))
+    .map((i) => `- Bản chụp hóa đơn (${i.periodLabel}): ${i.invoice_link}`);
+  const invoiceSection = invoiceLinks.length > 0 ? `${invoiceLinks.join('\n')}\n` : '';
 
   if (group.totalRemainingDebt < 0) {
     return (
       `Kính chào ${greeting},\n` +
       `Bên em xin gửi bảng đối chiếu công nợ hiện tại của ${group.ten_cty} (MST: ${group.mst}):\n` +
-      `${lines.join('\n')}\n` +
+      `${bodyLines.join('\n')}\n` +
       `=> Số dư khách hàng còn ứng trước sau đối trừ: ${formatFee(Math.abs(group.totalRemainingDebt))} VNĐ (sẽ cấn trừ vào kỳ phí tiếp theo).\n` +
+      invoiceSection +
       `Trân trọng cảm ơn Anh/Chị!`
     );
   }
 
+  const amountBeforeVat = group.totalRemainingDebt;
+  const vat8 = Math.round(amountBeforeVat * 0.08);
+  const totalWithVat = amountBeforeVat + vat8;
+
   return (
     `Kính chào ${greeting},\n` +
     `Bên em xin gửi bảng đối chiếu tổng công nợ hiện tại của ${group.ten_cty} (MST: ${group.mst}):\n` +
-    `${lines.join('\n')}\n` +
-    `=> Tổng cộng cần thanh toán: ${formatFee(group.totalRemainingDebt)} VNĐ.\n` +
+    `${bodyLines.join('\n')}\n` +
+    `=> Số tiền cần thanh toán (chưa thuế): ${formatFee(amountBeforeVat)} VNĐ.\n` +
+    `=> Thuế GTGT (8%): ${formatFee(vat8)} VNĐ.\n` +
+    `=> Tổng cộng số tiền cần thanh toán (đã bao gồm thuế 8%): ${formatFee(totalWithVat)} VNĐ.\n` +
+    invoiceSection +
     `Nhờ Anh/Chị kiểm tra và sắp xếp chuyển khoản giúp bên em nhé. Trân trọng cảm ơn!`
   );
+}
+
+export interface ClientCredentialsMessageOptions {
+  includeToken?: boolean;
+  includeTokenPin?: boolean;
+  includeWebPin?: boolean;
+  selectedAccountIds?: string[];
+}
+
+export function buildClientCredentialsMessage(
+  client: AccountingClient,
+  tokenWarningDays: TokenWarningDays = 30,
+  options?: ClientCredentialsMessageOptions
+): string {
+  const includeToken = options?.includeToken !== false;
+  const includeTokenPin = options?.includeTokenPin !== false;
+  const includeWebPin = options?.includeWebPin !== false;
+  const selectedIds = options?.selectedAccountIds
+    ? new Set(options.selectedAccountIds)
+    : null;
+
+  const accounts = (client.web_accounts || []).filter((acc) =>
+    selectedIds ? selectedIds.has(acc.id) : true
+  );
+  const greeting = client.ten_khach ? `Anh/Chị ${client.ten_khach}` : 'Anh/Chị';
+
+  const sections: string[] = [];
+  sections.push(
+    `Kính chào ${greeting},\nBên em xin gửi thông tin các cổng tài khoản điện tử và Chữ ký số (Token) của ${client.ten_cty} (MST: ${client.mst}):`
+  );
+
+  if (includeToken) {
+    const tokenAlert = computeTokenExpiryAlert(client.token_ngay_het_han, tokenWarningDays);
+    const tokenLines: string[] = ['1. THÔNG TIN CHỮ KÝ SỐ (TOKEN / CKS):'];
+    if (client.token_nha_cung_cap) {
+      tokenLines.push(`- Nhà cung cấp: ${client.token_nha_cung_cap}`);
+    }
+    if (client.token_code) {
+      tokenLines.push(`- Mã số Token: ${client.token_code}`);
+    }
+    if (client.token_serial) {
+      tokenLines.push(`- Số Serial chứng thư: ${client.token_serial}`);
+    }
+    if (includeTokenPin && client.token_pin) {
+      tokenLines.push(`- Mã PIN Token: ${client.token_pin}`);
+    }
+    if (client.token_ngay_cap) {
+      tokenLines.push(`- Ngày cấp: ${formatDateDisplay(client.token_ngay_cap)}`);
+    }
+    if (client.token_ngay_het_han) {
+      tokenLines.push(
+        `- Thời hạn Token (ngày hết hạn): ${formatDateDisplay(client.token_ngay_het_han)} (${tokenAlert.shortLabel})`
+      );
+    } else {
+      tokenLines.push('- Thời hạn Token (ngày hết hạn): Chưa cập nhật');
+    }
+    if (client.token_noi_giu) {
+      tokenLines.push(`- Nơi lưu giữ: ${client.token_noi_giu}`);
+    }
+    sections.push(tokenLines.join('\n'));
+  }
+
+  const webHeadingNum = includeToken ? '2' : '1';
+  if (accounts.length > 0) {
+    const webLines: string[] = [
+      `${webHeadingNum}. THÔNG TIN TÀI KHOẢN CÁC CỔNG WEB (${accounts.length} cổng):`,
+    ];
+    accounts.forEach((acc, idx) => {
+      const title = acc.ten_trang
+        ? `${acc.ten_trang}${acc.nhom && acc.nhom !== acc.ten_trang ? ` (${acc.nhom})` : ''}`
+        : acc.nhom || 'Cổng điện tử';
+      webLines.push(`${idx + 1}) ${title}`);
+      webLines.push(`   - Link: ${acc.url || '(Chưa cập nhật)'}`);
+      webLines.push(`   - Tên đăng nhập (User): ${acc.ten_dang_nhap || '(Chưa cập nhật)'}`);
+      webLines.push(`   - Mật khẩu (Pass): ${acc.mat_khau || '(Chưa cập nhật)'}`);
+      if (includeWebPin && acc.ma_pin) {
+        webLines.push(`   - Mã PIN: ${acc.ma_pin}`);
+      }
+      if (acc.ghi_chu) {
+        webLines.push(`   - Ghi chú: ${acc.ghi_chu}`);
+      }
+    });
+    sections.push(webLines.join('\n'));
+  } else {
+    sections.push(
+      `${webHeadingNum}. THÔNG TIN TÀI KHOẢN CÁC CỔNG WEB:\n- Hiện chưa có tài khoản web nào được lưu.`
+    );
+  }
+
+  sections.push(
+    'Anh/Chị vui lòng bảo mật các thông tin đăng nhập trên. Nếu cần hỗ trợ thêm, Anh/Chị nhắn lại giúp bên em nhé. Trân trọng!'
+  );
+
+  return sections.join('\n\n');
 }
 
 // --- EXCEL TEMPLATE, SMART PARSER & EXPORTS ---
@@ -815,29 +959,51 @@ function normalizeWebGroup(raw: unknown, pageName = ''): AccountingWebAccountGro
   return 'Khác';
 }
 
-function pickCell(row: Record<string, unknown>, patterns: string[]): string {
-  for (const [k, v] of Object.entries(row)) {
-    const nk = normalizeHeaderKey(k);
-    if (!nk) continue;
-    for (const p of patterns) {
-      if (nk === p || nk.includes(p)) {
-        const s = String(v ?? '').trim();
-        if (s) return s;
-      }
-    }
+function pickCell(
+  row: Record<string, unknown>,
+  patterns: string[],
+  excludePatterns: string[] = []
+): string {
+  const entries = Object.entries(row)
+    .map(([k, v]) => ({ nk: normalizeHeaderKey(k), s: String(v ?? '').trim() }))
+    .filter(({ nk, s }) => Boolean(nk) && Boolean(s))
+    .filter(({ nk }) => !excludePatterns.some((ex) => nk.includes(ex)));
+
+  // Pass 1: exact normalized header match in pattern priority order
+  for (const p of patterns) {
+    const exact = entries.find(({ nk }) => nk === p);
+    if (exact) return exact.s;
+  }
+  // Pass 2: substring match in pattern priority order
+  for (const p of patterns) {
+    const partial = entries.find(({ nk }) => nk.includes(p));
+    if (partial) return partial.s;
   }
   return '';
 }
 
-function pickRawCell(row: Record<string, unknown>, patterns: string[]): unknown {
-  for (const [k, v] of Object.entries(row)) {
-    const nk = normalizeHeaderKey(k);
-    if (!nk) continue;
-    for (const p of patterns) {
-      if (nk === p || nk.includes(p)) {
-        if (v !== null && v !== undefined && String(v).trim() !== '') return v;
-      }
-    }
+function pickRawCell(
+  row: Record<string, unknown>,
+  patterns: string[],
+  excludePatterns: string[] = []
+): unknown {
+  const entries = Object.entries(row)
+    .map(([k, v]) => ({ nk: normalizeHeaderKey(k), v }))
+    .filter(
+      ({ nk, v }) =>
+        Boolean(nk) && v !== null && v !== undefined && String(v).trim() !== ''
+    )
+    .filter(({ nk }) => !excludePatterns.some((ex) => nk.includes(ex)));
+
+  // Pass 1: exact normalized header match in pattern priority order
+  for (const p of patterns) {
+    const exact = entries.find(({ nk }) => nk === p);
+    if (exact) return exact.v;
+  }
+  // Pass 2: substring match in pattern priority order
+  for (const p of patterns) {
+    const partial = entries.find(({ nk }) => nk.includes(p));
+    if (partial) return partial.v;
   }
   return '';
 }
@@ -1001,9 +1167,28 @@ export async function parseAccountingExcelFile(
       const chuKyPhi = pickCell(row, ['chu ky phi', 'ky thu phi', 'chu ky thu']);
       if (chuKyPhi) draft.chu_ky_phi = normalizeCycle(chuKyPhi);
 
-      const phiRaw = pickRawCell(row, ['phi dich vu', 'muc phi', 'phi dinh ky', 'don gia', 'phi']);
+      const phiRaw = pickRawCell(
+        row,
+        [
+          'phi dich vu',
+          'phi dich vu vnd',
+          'muc phi',
+          'phi dinh ky',
+          'phi ke toan',
+          'phi dv',
+          'phi kt',
+          'gia dich vu',
+          'don gia',
+          'phi ky',
+          'phi thang',
+          'phi quy',
+          'phi',
+        ],
+        ['chu ky', 'ky thu']
+      );
       if (phiRaw !== '' && phiRaw !== null && phiRaw !== undefined) {
-        const parsedFee = parseFee(String(phiRaw));
+        const parsedFee =
+          typeof phiRaw === 'number' ? parseFee(phiRaw) : parseFee(String(phiRaw));
         if (parsedFee > 0) draft.phi_dich_vu = parsedFee;
       }
 

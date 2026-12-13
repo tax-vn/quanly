@@ -46,6 +46,7 @@ import {
 } from '../types';
 import {
   addYearsToIsoDate,
+  buildClientCredentialsMessage,
   buildTokenRenewalMessage,
   computeTokenExpiryAlert,
   downloadAccountingExcelTemplate,
@@ -80,6 +81,10 @@ interface AccountingClientsViewProps {
   onEdit: (client: AccountingClient, tab?: 'general' | 'token' | 'accounts') => void;
   onDelete: (client: AccountingClient) => void;
   onBulkDelete: (clientsToDelete: AccountingClient[], onDone?: () => void) => void;
+  onBulkDeleteWebAccounts: (
+    items: Array<{ client: AccountingClient; account: AccountingWebAccount }>,
+    onDone?: () => void
+  ) => void;
   onQuickRenewToken: (
     client: AccountingClient,
     input: {
@@ -133,6 +138,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   onEdit,
   onDelete,
   onBulkDelete,
+  onBulkDeleteWebAccounts,
   onQuickRenewToken,
   onQuickUpdateTokenDevice,
   onQuickUpdateDriveLink,
@@ -165,6 +171,16 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [showBulkDeleteMenu, setShowBulkDeleteMenu] = useState(false);
   const [selectedClientIds, setSelectedClientIds] = useState<Record<string, boolean>>({});
+  const [selectedAccountKeys, setSelectedAccountKeys] = useState<Record<string, boolean>>({});
+
+  // Compose credentials & Token (CKS) message modal state
+  const [composeClientId, setComposeClientId] = useState<string | null>(null);
+  const [composeIncludeToken, setComposeIncludeToken] = useState(true);
+  const [composeIncludeTokenPin, setComposeIncludeTokenPin] = useState(true);
+  const [composeIncludeWebPin, setComposeIncludeWebPin] = useState(true);
+  const [composeSelectedAccIds, setComposeSelectedAccIds] = useState<Record<string, boolean>>({});
+  const [composeText, setComposeText] = useState('');
+  const [composeCopied, setComposeCopied] = useState(false);
 
   // Inline quick-edit state for Token label code & storage location on table
   const [inlineEdit, setInlineEdit] = useState<{
@@ -529,6 +545,112 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     }
     return rows;
   }, [clients, webGroupFilter, normalizedSearch]);
+
+  // Selection helpers for bulk deleting web accounts in Tab 2
+  const allAccountRowsMap = useMemo(() => {
+    const map = new Map<string, FlattenedAccountRow>();
+    for (const client of clients) {
+      if (!client.docId) continue;
+      for (const account of client.web_accounts || []) {
+        const key = `${client.docId}_${account.id}`;
+        map.set(key, { client, account, rowKey: key });
+      }
+    }
+    return map;
+  }, [clients]);
+
+  const selectableFilteredAccountRows = useMemo(
+    () => flattenedAccounts.filter((r) => Boolean(r.client.docId)),
+    [flattenedAccounts]
+  );
+
+  const selectedAccountRows = useMemo(
+    () =>
+      Object.keys(selectedAccountKeys)
+        .filter((k) => selectedAccountKeys[k])
+        .map((k) => allAccountRowsMap.get(k))
+        .filter((r): r is FlattenedAccountRow => Boolean(r)),
+    [selectedAccountKeys, allAccountRowsMap]
+  );
+
+  const allFilteredAccountsSelected =
+    selectableFilteredAccountRows.length > 0 &&
+    selectableFilteredAccountRows.every((r) => Boolean(selectedAccountKeys[r.rowKey]));
+
+  const toggleSelectAllFilteredAccounts = () => {
+    setSelectedAccountKeys((prev) => {
+      const next = { ...prev };
+      if (allFilteredAccountsSelected) {
+        selectableFilteredAccountRows.forEach((r) => {
+          delete next[r.rowKey];
+        });
+      } else {
+        selectableFilteredAccountRows.forEach((r) => {
+          next[r.rowKey] = true;
+        });
+      }
+      return next;
+    });
+  };
+
+  const toggleSelectAccountRow = (rowKey: string) => {
+    setSelectedAccountKeys((prev) => {
+      const next = { ...prev };
+      if (next[rowKey]) delete next[rowKey];
+      else next[rowKey] = true;
+      return next;
+    });
+  };
+
+  // Compose credentials & Token (CKS) message helpers
+  const composeClient = useMemo(
+    () =>
+      composeClientId
+        ? clients.find((c) => (c.docId || c.mst) === composeClientId) || null
+        : null,
+    [clients, composeClientId]
+  );
+
+  const regenerateComposeMessage = (
+    target: AccountingClient,
+    incToken: boolean,
+    incTokenPin: boolean,
+    incWebPin: boolean,
+    accSelection: Record<string, boolean>
+  ) => {
+    const selectedIds = (target.web_accounts || [])
+      .filter((acc) => accSelection[acc.id] !== false)
+      .map((acc) => acc.id);
+    setComposeText(
+      buildClientCredentialsMessage(target, tokenWarningDays, {
+        includeToken: incToken,
+        includeTokenPin: incTokenPin,
+        includeWebPin: incWebPin,
+        selectedAccountIds: selectedIds,
+      })
+    );
+  };
+
+  const openComposeCredentialsModal = (targetClient: AccountingClient) => {
+    const id = targetClient.docId || targetClient.mst;
+    const initAccSelection: Record<string, boolean> = {};
+    (targetClient.web_accounts || []).forEach((acc) => {
+      initAccSelection[acc.id] = true;
+    });
+    setComposeClientId(id);
+    setComposeIncludeToken(true);
+    setComposeIncludeTokenPin(true);
+    setComposeIncludeWebPin(true);
+    setComposeSelectedAccIds(initAccSelection);
+    setComposeCopied(false);
+    regenerateComposeMessage(targetClient, true, true, true, initAccSelection);
+  };
+
+  const handleSwitchComposeClient = (nextId: string) => {
+    const nextClient = clients.find((c) => (c.docId || c.mst) === nextId);
+    if (!nextClient) return;
+    openComposeCredentialsModal(nextClient);
+  };
 
   // Filtered & urgency-sorted tokens for Tab 3
   const filteredTokens = useMemo(() => {
@@ -1324,6 +1446,24 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                   </option>
                 ))}
               </select>
+
+              {clients.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const defaultClient =
+                      flattenedAccounts[0]?.client ||
+                      clients.find((c) => (c.web_accounts?.length || 0) > 0) ||
+                      clients[0];
+                    if (defaultClient) openComposeCredentialsModal(defaultClient);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap"
+                  title="Soạn tin nhắn lấy toàn bộ link, tài khoản, mật khẩu các cổng và thời hạn Token (CKS) để gửi cho khách hàng"
+                >
+                  <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                  <span>Soạn tin nhắn gửi KH</span>
+                </button>
+              )}
             </div>
           )}
 
@@ -1941,17 +2081,28 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
 
                                   {/* Web Accounts Table */}
                                   <div>
-                                    <div className="flex items-center justify-between gap-2 mb-2">
+                                    <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
                                       <span className="text-xs font-semibold text-[#0F172A]">
                                         Danh sách tài khoản trang web ({client.web_accounts.length})
                                       </span>
-                                      <button
-                                        type="button"
-                                        onClick={() => onEdit(client, 'accounts')}
-                                        className="text-xs font-medium text-[#1D4ED8] hover:underline"
-                                      >
-                                        + Thêm / sửa tài khoản web
-                                      </button>
+                                      <div className="flex items-center gap-3">
+                                        <button
+                                          type="button"
+                                          onClick={() => openComposeCredentialsModal(client)}
+                                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-md transition-colors whitespace-nowrap"
+                                          title="Soạn tin nhắn tổng hợp link/user/pass các cổng và thời hạn Token (CKS) để gửi khách hàng"
+                                        >
+                                          <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                                          <span>Soạn tin gửi TK &amp; CKS</span>
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => onEdit(client, 'accounts')}
+                                          className="text-xs font-medium text-[#1D4ED8] hover:underline"
+                                        >
+                                          + Thêm / sửa tài khoản web
+                                        </button>
+                                      </div>
                                     </div>
                                     {client.web_accounts.length === 0 ? (
                                       <div className="text-xs text-[#64748B] py-3">
@@ -2135,162 +2286,250 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
-                  <thead>
-                    <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
-                      <th className="py-2.5 px-4 whitespace-nowrap">MST / Doanh nghiệp</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Nhóm cổng</th>
-                      <th className="py-2.5 px-3">Trang web & Đường dẫn</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Tên đăng nhập</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Mật khẩu</th>
-                      <th className="py-2.5 px-3 whitespace-nowrap">Mã PIN</th>
-                      <th className="py-2.5 px-4 text-right whitespace-nowrap">Sửa</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F1F5F9] text-xs">
-                    {flattenedAccounts.map(({ client, account, rowKey }) => {
-                      const isVis = Boolean(revealedSecrets[rowKey]);
-                      const safeUrl = isSafeHttpUrl(account.url) ? account.url : '';
-                      return (
-                        <tr key={rowKey} className="hover:bg-[#F8FAFC]">
-                          <td className="py-3 px-4 max-w-[260px]">
-                            <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
-                              {client.mst}
-                            </div>
-                            <div className="text-[#0F172A] font-medium truncate" title={client.ten_cty}>
-                              {client.ten_cty}
-                            </div>
-                          </td>
-                          <td className="py-3 px-3 font-medium text-[#334155] whitespace-nowrap">
-                            {account.nhom}
-                          </td>
-                          <td className="py-3 px-3 max-w-[240px]">
-                            <div className="flex items-center gap-1.5">
-                              <span className="font-medium text-[#0F172A] truncate">
-                                {account.ten_trang || account.nhom}
-                              </span>
-                              {safeUrl && (
-                                <a
-                                  href={safeUrl}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-[#1D4ED8] hover:text-[#1E40AF] shrink-0"
-                                  title={`Mở ${safeUrl}`}
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </a>
+              <>
+                {selectedAccountRows.length > 0 && (
+                  <div className="px-4 sm:px-5 py-2.5 bg-[#FFF1F2] border-b border-[#FECDD3] flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 text-[#BE123C]">
+                      <span className="font-semibold">
+                        Đã chọn{' '}
+                        <span className="font-mono tabular-nums">
+                          {selectedAccountRows.length}
+                        </span>{' '}
+                        tài khoản web
+                      </span>
+                      {!allFilteredAccountsSelected &&
+                        selectableFilteredAccountRows.length > selectedAccountRows.length && (
+                          <button
+                            type="button"
+                            onClick={toggleSelectAllFilteredAccounts}
+                            className="text-[#1D4ED8] hover:underline font-medium"
+                          >
+                            Chọn tất cả {selectableFilteredAccountRows.length} tài khoản đang lọc
+                          </button>
+                        )}
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedAccountKeys({})}
+                        className="px-2.5 py-1 text-xs font-medium text-[#475569] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-md"
+                      >
+                        Bỏ chọn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onBulkDeleteWebAccounts(
+                            selectedAccountRows.map(({ client, account }) => ({
+                              client,
+                              account,
+                            })),
+                            () => setSelectedAccountKeys({})
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-[#DC2626] hover:bg-[#B91C1C] rounded-md transition-colors"
+                      >
+                        <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                        <span>Xóa {selectedAccountRows.length} tài khoản đã chọn</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left border-collapse">
+                    <thead>
+                      <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                        <th className="py-2.5 pl-4 pr-1 w-9 text-center">
+                          <input
+                            type="checkbox"
+                            checked={allFilteredAccountsSelected}
+                            onChange={toggleSelectAllFilteredAccounts}
+                            aria-label="Chọn tất cả tài khoản web đang hiển thị"
+                            className="accent-[#1D4ED8] cursor-pointer"
+                          />
+                        </th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">MST / Doanh nghiệp</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Nhóm cổng</th>
+                        <th className="py-2.5 px-3">Trang web &amp; Đường dẫn</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Tên đăng nhập</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Mật khẩu</th>
+                        <th className="py-2.5 px-3 whitespace-nowrap">Mã PIN</th>
+                        <th className="py-2.5 px-4 text-right whitespace-nowrap">Thao tác</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F1F5F9] text-xs">
+                      {flattenedAccounts.map(({ client, account, rowKey }) => {
+                        const isVis = Boolean(revealedSecrets[rowKey]);
+                        const safeUrl = isSafeHttpUrl(account.url) ? account.url : '';
+                        const isChecked = Boolean(selectedAccountKeys[rowKey]);
+                        return (
+                          <tr
+                            key={rowKey}
+                            className={
+                              isChecked ? 'bg-[#EFF6FF]/60' : 'hover:bg-[#F8FAFC]'
+                            }
+                          >
+                            <td className="py-3 pl-4 pr-1 text-center">
+                              {client.docId && (
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => toggleSelectAccountRow(rowKey)}
+                                  aria-label={`Chọn tài khoản ${account.ten_trang || account.nhom} của ${client.ten_cty}`}
+                                  className="accent-[#1D4ED8] cursor-pointer"
+                                />
                               )}
-                            </div>
-                            {account.ghi_chu && (
-                              <div className="text-[11px] text-[#64748B] truncate mt-0.5">
-                                {account.ghi_chu}
+                            </td>
+                            <td className="py-3 px-3 max-w-[260px]">
+                              <div className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                                {client.mst}
                               </div>
-                            )}
-                          </td>
-                          <td className="py-3 px-3 font-mono whitespace-nowrap">
-                            {account.ten_dang_nhap ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className="text-[#0F172A]">{account.ten_dang_nhap}</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    copyText(
-                                      account.ten_dang_nhap,
-                                      `vu-${rowKey}`,
-                                      'Tên đăng nhập'
-                                    )
-                                  }
-                                  className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
-                                  title="Sao chép tên đăng nhập"
-                                >
-                                  {copiedKey === `vu-${rowKey}` ? (
-                                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              </span>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                          <td className="py-3 px-3 font-mono whitespace-nowrap">
-                            {account.mat_khau ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className="text-[#0F172A]">
-                                  {isVis ? account.mat_khau : '••••••••'}
+                              <div className="text-[#0F172A] font-medium truncate" title={client.ten_cty}>
+                                {client.ten_cty}
+                              </div>
+                            </td>
+                            <td className="py-3 px-3 font-medium text-[#334155] whitespace-nowrap">
+                              {account.nhom}
+                            </td>
+                            <td className="py-3 px-3 max-w-[240px]">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-medium text-[#0F172A] truncate">
+                                  {account.ten_trang || account.nhom}
                                 </span>
+                                {safeUrl && (
+                                  <a
+                                    href={safeUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#1D4ED8] hover:text-[#1E40AF] shrink-0"
+                                    title={`Mở ${safeUrl}`}
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </a>
+                                )}
+                              </div>
+                              {account.ghi_chu && (
+                                <div className="text-[11px] text-[#64748B] truncate mt-0.5">
+                                  {account.ghi_chu}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-3 px-3 font-mono whitespace-nowrap">
+                              {account.ten_dang_nhap ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className="text-[#0F172A]">{account.ten_dang_nhap}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyText(
+                                        account.ten_dang_nhap,
+                                        `vu-${rowKey}`,
+                                        'Tên đăng nhập'
+                                      )
+                                    }
+                                    className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
+                                    title="Sao chép tên đăng nhập"
+                                  >
+                                    {copiedKey === `vu-${rowKey}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="py-3 px-3 font-mono whitespace-nowrap">
+                              {account.mat_khau ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className="text-[#0F172A]">
+                                    {isVis ? account.mat_khau : '••••••••'}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleSecret(rowKey)}
+                                    className="p-1 text-[#94A3B8] hover:text-[#0F172A] rounded"
+                                    title={isVis ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                                  >
+                                    {isVis ? (
+                                      <EyeOff className="w-3.5 h-3.5" />
+                                    ) : (
+                                      <Eye className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyText(account.mat_khau, `vp-${rowKey}`, 'Mật khẩu')
+                                    }
+                                    className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
+                                    title="Sao chép mật khẩu"
+                                  >
+                                    {copiedKey === `vp-${rowKey}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="py-3 px-3 font-mono whitespace-nowrap">
+                              {account.ma_pin ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span>{isVis ? account.ma_pin : '••••••'}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      copyText(account.ma_pin, `vpin-${rowKey}`, 'Mã PIN')
+                                    }
+                                    className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
+                                    title="Sao chép mã PIN"
+                                  >
+                                    {copiedKey === `vpin-${rowKey}` ? (
+                                      <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                                    ) : (
+                                      <Copy className="w-3.5 h-3.5" />
+                                    )}
+                                  </button>
+                                </span>
+                              ) : (
+                                '—'
+                              )}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1">
                                 <button
                                   type="button"
-                                  onClick={() => toggleSecret(rowKey)}
-                                  className="p-1 text-[#94A3B8] hover:text-[#0F172A] rounded"
-                                  title={isVis ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                                  onClick={() => openComposeCredentialsModal(client)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-md transition-colors whitespace-nowrap"
+                                  title="Soạn tin nhắn lấy toàn bộ link/user/pass các cổng & thời hạn Token (CKS) của doanh nghiệp này"
                                 >
-                                  {isVis ? (
-                                    <EyeOff className="w-3.5 h-3.5" />
-                                  ) : (
-                                    <Eye className="w-3.5 h-3.5" />
-                                  )}
+                                  <MessageSquareText className="w-3 h-3 shrink-0" />
+                                  <span>Soạn tin</span>
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    copyText(account.mat_khau, `vp-${rowKey}`, 'Mật khẩu')
-                                  }
-                                  className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
-                                  title="Sao chép mật khẩu"
+                                  onClick={() => onEdit(client, 'accounts')}
+                                  className="p-1.5 text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md"
+                                  title="Chỉnh sửa tài khoản của doanh nghiệp này"
                                 >
-                                  {copiedKey === `vp-${rowKey}` ? (
-                                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
+                                  <Pencil className="w-3.5 h-3.5" />
                                 </button>
-                              </span>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                          <td className="py-3 px-3 font-mono whitespace-nowrap">
-                            {account.ma_pin ? (
-                              <span className="inline-flex items-center gap-1.5">
-                                <span>{isVis ? account.ma_pin : '••••••'}</span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    copyText(account.ma_pin, `vpin-${rowKey}`, 'Mã PIN')
-                                  }
-                                  className="p-1 text-[#94A3B8] hover:text-[#1D4ED8] rounded"
-                                  title="Sao chép mã PIN"
-                                >
-                                  {copiedKey === `vpin-${rowKey}` ? (
-                                    <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                                  ) : (
-                                    <Copy className="w-3.5 h-3.5" />
-                                  )}
-                                </button>
-                              </span>
-                            ) : (
-                              '—'
-                            )}
-                          </td>
-                          <td className="py-3 px-4 text-right whitespace-nowrap">
-                            <button
-                              type="button"
-                              onClick={() => onEdit(client, 'accounts')}
-                              className="p-1.5 text-[#64748B] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] rounded-md"
-                              title="Chỉnh sửa tài khoản của doanh nghiệp này"
-                            >
-                              <Pencil className="w-3.5 h-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </>
             )}
           </>
         )}
@@ -2941,6 +3180,283 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 </div>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Compose Credentials & Token (CKS) Message Modal */}
+      {composeClient && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/45">
+          <div className="bg-white border border-[#E2E8F0] rounded-xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden shadow-xl">
+            <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3 shrink-0">
+              <div className="min-w-0">
+                <h3 className="text-sm font-semibold text-[#0F172A]">
+                  Soạn tin nhắn cung cấp thông tin cổng Web &amp; Token (CKS)
+                </h3>
+                <p className="text-xs text-[#64748B] mt-0.5 truncate">
+                  Tổng hợp link, tên đăng nhập, mật khẩu các cổng và thời hạn Chữ ký số để gửi khách hàng
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComposeClientId(null)}
+                aria-label="Đóng"
+                className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0F172A] hover:bg-[#F1F5F9]"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto p-5 space-y-4">
+              {/* Company Switcher */}
+              <div>
+                <label className="block text-xs font-medium text-[#334155] mb-1">
+                  Chọn doanh nghiệp cần gửi thông tin
+                </label>
+                <select
+                  value={composeClient.docId || composeClient.mst}
+                  onChange={(e) => handleSwitchComposeClient(e.target.value)}
+                  className="w-full px-3 py-2 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8]"
+                >
+                  {clients.map((c) => {
+                    const id = c.docId || c.mst;
+                    return (
+                      <option key={id} value={id}>
+                        {c.mst} — {c.ten_cty} ({c.web_accounts?.length || 0} cổng web)
+                      </option>
+                    );
+                  })}
+                </select>
+              </div>
+
+              {/* Content Toggles */}
+              <div className="p-3 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg space-y-2.5">
+                <div className="flex flex-wrap items-center gap-4 text-xs text-[#334155]">
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={composeIncludeToken}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setComposeIncludeToken(next);
+                        regenerateComposeMessage(
+                          composeClient,
+                          next,
+                          composeIncludeTokenPin,
+                          composeIncludeWebPin,
+                          composeSelectedAccIds
+                        );
+                      }}
+                      className="accent-[#1D4ED8]"
+                    />
+                    <span className="font-medium">Kèm thời hạn Token (CKS)</span>
+                  </label>
+
+                  {composeIncludeToken && (
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={composeIncludeTokenPin}
+                        onChange={(e) => {
+                          const next = e.target.checked;
+                          setComposeIncludeTokenPin(next);
+                          regenerateComposeMessage(
+                            composeClient,
+                            composeIncludeToken,
+                            next,
+                            composeIncludeWebPin,
+                            composeSelectedAccIds
+                          );
+                        }}
+                        className="accent-[#1D4ED8]"
+                      />
+                      <span>Kèm mã PIN Token</span>
+                    </label>
+                  )}
+
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={composeIncludeWebPin}
+                      onChange={(e) => {
+                        const next = e.target.checked;
+                        setComposeIncludeWebPin(next);
+                        regenerateComposeMessage(
+                          composeClient,
+                          composeIncludeToken,
+                          composeIncludeTokenPin,
+                          next,
+                          composeSelectedAccIds
+                        );
+                      }}
+                      className="accent-[#1D4ED8]"
+                    />
+                    <span>Kèm mã PIN cổng web</span>
+                  </label>
+                </div>
+
+                {(composeClient.web_accounts || []).length > 0 && (
+                  <div className="pt-2 border-t border-[#E2E8F0]">
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <span className="text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
+                        Chọn các cổng web đưa vào tin nhắn ({composeClient.web_accounts.length} cổng)
+                      </span>
+                      <div className="flex items-center gap-2 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: Record<string, boolean> = {};
+                            composeClient.web_accounts.forEach((a) => {
+                              next[a.id] = true;
+                            });
+                            setComposeSelectedAccIds(next);
+                            regenerateComposeMessage(
+                              composeClient,
+                              composeIncludeToken,
+                              composeIncludeTokenPin,
+                              composeIncludeWebPin,
+                              next
+                            );
+                          }}
+                          className="text-[#1D4ED8] hover:underline font-medium"
+                        >
+                          Chọn tất cả
+                        </button>
+                        <span className="text-[#CBD5E1]">|</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const next: Record<string, boolean> = {};
+                            composeClient.web_accounts.forEach((a) => {
+                              next[a.id] = false;
+                            });
+                            setComposeSelectedAccIds(next);
+                            regenerateComposeMessage(
+                              composeClient,
+                              composeIncludeToken,
+                              composeIncludeTokenPin,
+                              composeIncludeWebPin,
+                              next
+                            );
+                          }}
+                          className="text-[#64748B] hover:underline"
+                        >
+                          Bỏ chọn
+                        </button>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {composeClient.web_accounts.map((acc) => {
+                        const checked = composeSelectedAccIds[acc.id] !== false;
+                        return (
+                          <label
+                            key={acc.id}
+                            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-xs rounded-md border cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-white border-[#93C5FD] text-[#1E3A8A]'
+                                : 'bg-[#F1F5F9] border-[#E2E8F0] text-[#64748B]'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                const next = {
+                                  ...composeSelectedAccIds,
+                                  [acc.id]: e.target.checked,
+                                };
+                                setComposeSelectedAccIds(next);
+                                regenerateComposeMessage(
+                                  composeClient,
+                                  composeIncludeToken,
+                                  composeIncludeTokenPin,
+                                  composeIncludeWebPin,
+                                  next
+                                );
+                              }}
+                              className="accent-[#1D4ED8]"
+                            />
+                            <span>{acc.ten_trang || acc.nhom}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Editable Message Body */}
+              <div>
+                <div className="flex items-center justify-between gap-2 mb-1">
+                  <label className="text-xs font-medium text-[#334155]">
+                    Nội dung tin nhắn (có thể chỉnh sửa trước khi sao chép)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      regenerateComposeMessage(
+                        composeClient,
+                        composeIncludeToken,
+                        composeIncludeTokenPin,
+                        composeIncludeWebPin,
+                        composeSelectedAccIds
+                      )
+                    }
+                    className="text-[11px] font-medium text-[#1D4ED8] hover:underline"
+                  >
+                    Tạo lại từ dữ liệu gốc
+                  </button>
+                </div>
+                <textarea
+                  rows={14}
+                  value={composeText}
+                  onChange={(e) => setComposeText(e.target.value)}
+                  className="w-full px-3.5 py-2.5 text-xs font-mono leading-relaxed text-[#0F172A] bg-[#F8FAFC] focus:bg-white border border-[#E2E8F0] focus:border-[#1D4ED8] rounded-lg focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 border-t border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between gap-3 shrink-0">
+              <span className="text-[11px] text-[#64748B]">
+                Dán trực tiếp vào Zalo hoặc Email để gửi khách hàng.
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setComposeClientId(null)}
+                  className="px-3.5 py-2 text-xs font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg"
+                >
+                  Đóng
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(composeText).then(() => {
+                      setComposeCopied(true);
+                      onNotify(
+                        'Đã sao chép tin nhắn thông tin cổng Web & CKS',
+                        'success',
+                        `${composeClient.mst} · ${composeClient.ten_cty}`
+                      );
+                      window.setTimeout(() => setComposeCopied(false), 2000);
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  {composeCopied ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Đã sao chép tin nhắn</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Sao chép tin nhắn</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

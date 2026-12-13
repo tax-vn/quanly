@@ -633,3 +633,89 @@ export function getDriveFileTypeLabel(mimeType: string): string {
   if (mimeType === 'application/json') return 'JSON';
   return 'Tệp';
 }
+
+export const DRIVE_BACKUP_FOLDER_NAME = 'Hồ Sơ Doanh Nghiệp - Sao Lưu';
+
+export async function findDriveFolderByName(
+  accessToken: string,
+  name: string,
+  parentId?: string | null
+): Promise<DriveFileItem | null> {
+  const parent = parentId || 'root';
+  const safeName = escapeDriveQueryValue(name.trim());
+  const q = [
+    'trashed = false',
+    `mimeType = '${DRIVE_FOLDER_MIME}'`,
+    `name = '${safeName}'`,
+    `'${escapeDriveQueryValue(parent)}' in parents`,
+  ].join(' and ');
+
+  const params = new URLSearchParams({
+    q,
+    fields:
+      'files(id,name,mimeType,size,modifiedTime,createdTime,webViewLink,parents,owners(displayName,emailAddress),shared)',
+    pageSize: '1',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+
+  const res = await driveFetch(
+    accessToken,
+    `https://www.googleapis.com/drive/v3/files?${params.toString()}`
+  );
+  const data = (await res.json()) as { files?: RawDriveFile[] };
+  if (data.files && data.files.length > 0) {
+    return mapRawDriveFile(data.files[0]);
+  }
+  return null;
+}
+
+export async function listDriveBackupFiles(
+  accessToken: string,
+  options?: { includeAllDriveJson?: boolean }
+): Promise<{ folder: DriveFileItem | null; files: DriveFileItem[] }> {
+  const folder = await findDriveFolderByName(accessToken, DRIVE_BACKUP_FOLDER_NAME, 'root');
+  const clauses: string[] = [
+    'trashed = false',
+    `(mimeType = 'application/json' or name contains '.json')`,
+  ];
+
+  if (!options?.includeAllDriveJson) {
+    if (!folder) {
+      return { folder: null, files: [] };
+    }
+    clauses.push(`'${escapeDriveQueryValue(folder.id)}' in parents`);
+  }
+
+  const params = new URLSearchParams({
+    q: clauses.join(' and '),
+    fields:
+      'files(id,name,mimeType,size,modifiedTime,createdTime,webViewLink,webContentLink,parents,owners(displayName,emailAddress),shared)',
+    orderBy: 'modifiedTime desc',
+    pageSize: '50',
+    supportsAllDrives: 'true',
+    includeItemsFromAllDrives: 'true',
+  });
+
+  const res = await driveFetch(
+    accessToken,
+    `https://www.googleapis.com/drive/v3/files?${params.toString()}`
+  );
+  const data = (await res.json()) as { files?: RawDriveFile[] };
+  return {
+    folder,
+    files: (data.files || []).map(mapRawDriveFile).filter((f) => !f.isFolder),
+  };
+}
+
+export async function fetchDriveFileText(
+  accessToken: string,
+  fileId: string
+): Promise<string> {
+  const url = `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+    fileId
+  )}?alt=media&supportsAllDrives=true`;
+  const res = await driveFetch(accessToken, url);
+  return res.text();
+}
+

@@ -2386,4 +2386,897 @@ export async function importAccountingDebtsFromExcel(
   };
 }
 
+export async function deleteAccountingWebAccountsBatch(
+  user: User,
+  items: Array<{ client: AccountingClient; account: AccountingWebAccount }>
+): Promise<{ deletedAccounts: number; updatedClients: number }> {
+  if (items.length === 0) return { deletedAccounts: 0, updatedClients: 0 };
+  const actor = getActorInfo(user);
+
+  const byClient = new Map<
+    string,
+    { client: AccountingClient; idsToRemove: Set<string>; fallbackKeys: Set<string> }
+  >();
+  for (const { client, account } of items) {
+    if (!client.docId) continue;
+    let bucket = byClient.get(client.docId);
+    if (!bucket) {
+      bucket = {
+        client,
+        idsToRemove: new Set<string>(),
+        fallbackKeys: new Set<string>(),
+      };
+      byClient.set(client.docId, bucket);
+    }
+    if (account.id) {
+      bucket.idsToRemove.add(account.id);
+    } else {
+      bucket.fallbackKeys.add(
+        `${account.nhom}|${account.ten_trang}|${account.ten_dang_nhap}|${account.url}`
+      );
+    }
+  }
+
+  const updates: Array<{ docId: string; remaining: AccountingWebAccount[]; removedCount: number }> =
+    [];
+  for (const [docId, bucket] of byClient.entries()) {
+    const current = bucket.client.web_accounts || [];
+    const remaining = current.filter((acc) => {
+      if (acc.id && bucket.idsToRemove.has(acc.id)) return false;
+      if (
+        !acc.id &&
+        bucket.fallbackKeys.has(
+          `${acc.nhom}|${acc.ten_trang}|${acc.ten_dang_nhap}|${acc.url}`
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+    const removedCount = current.length - remaining.length;
+    if (removedCount > 0) {
+      updates.push({ docId, remaining: sanitizeWebAccounts(remaining), removedCount });
+    }
+  }
+
+  if (updates.length === 0) return { deletedAccounts: 0, updatedClients: 0 };
+
+  const CHUNK_SIZE = 250;
+  try {
+    for (let i = 0; i < updates.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      updates.slice(i, i + CHUNK_SIZE).forEach((u) => {
+        batch.update(doc(db, 'accountingClients', u.docId), {
+          web_accounts: u.remaining,
+          updatedByUid: actor.uid,
+          updatedByEmail: actor.email,
+          updatedByName: actor.name,
+          updatedAt: serverTimestamp(),
+        });
+      });
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'accountingClients');
+  }
+
+  const deletedAccounts = updates.reduce((sum, u) => sum + u.removedCount, 0);
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'accounting',
+    mst: '',
+    ten_cty: `Kho tài khoản Web (${updates.length} DN)`,
+    summary: `Xóa hàng loạt ${deletedAccounts} tài khoản web thuộc ${updates.length} doanh nghiệp`,
+  });
+
+  return { deletedAccounts, updatedClients: updates.length };
+}
+
+// =========================================================================
+// SYSTEM BACKUP PARSER & GOOGLE DRIVE RESTORE TO FIRESTORE
+// =========================================================================
+export type BackupSectionKey =
+  | 'jobs'
+  | 'suspensions'
+  | 'accountingClients'
+  | 'accountingTaxFilings'
+  | 'accountingDebts'
+  | 'virtualMailboxes'
+  | 'savedEmails';
+
+export interface SystemBackupPayload {
+  app?: string;
+  schemaVersion: number;
+  exportedAt?: string;
+  exportedBy?: string;
+  counts?: Partial<Record<BackupSectionKey, number>>;
+  jobs: JobRecord[];
+  suspensions: SuspensionRecord[];
+  accountingClients: AccountingClient[];
+  accountingTaxFilings: AccountingTaxFiling[];
+  accountingDebts: AccountingDebt[];
+  virtualMailboxes: VirtualMailbox[];
+  savedEmails: SavedEmailRecord[];
+}
+
+export interface RestoreBackupResult {
+  restored: Record<BackupSectionKey, number>;
+  skippedOrphans: number;
+  totalRestored: number;
+}
+
+const VALID_DOC_ID_RE = /^[a-zA-Z0-9._-]{1,128}$/;
+
+function toSafeRestoreDocId(rawId: unknown, fallbackPrefix: string): string {
+  if (typeof rawId === 'string') {
+    const trimmed = rawId.trim();
+    if (VALID_DOC_ID_RE.test(trimmed)) return trimmed;
+  }
+  return generateSafeId(fallbackPrefix);
+}
+
+export function parseSystemBackupJson(rawText: string): SystemBackupPayload {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new Error('File không phải định dạng JSON hợp lệ.');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(
+      'Cấu trúc file sao lưu không đúng. Vui lòng chọn file backup JSON được tạo từ mục Google Drive.'
+    );
+  }
+
+  const obj = parsed as Record<string, unknown>;
+  const jobs = Array.isArray(obj.jobs) ? (obj.jobs as JobRecord[]) : [];
+  const suspensions = Array.isArray(obj.suspensions)
+    ? (obj.suspensions as SuspensionRecord[])
+    : [];
+  const accountingClients = Array.isArray(obj.accountingClients)
+    ? (obj.accountingClients as AccountingClient[])
+    : [];
+  const accountingTaxFilings = Array.isArray(obj.accountingTaxFilings)
+    ? (obj.accountingTaxFilings as AccountingTaxFiling[])
+    : [];
+  const accountingDebts = Array.isArray(obj.accountingDebts)
+    ? (obj.accountingDebts as AccountingDebt[])
+    : [];
+  const virtualMailboxes = Array.isArray(obj.virtualMailboxes)
+    ? (obj.virtualMailboxes as VirtualMailbox[])
+    : [];
+  const savedEmails = Array.isArray(obj.savedEmails)
+    ? (obj.savedEmails as SavedEmailRecord[])
+    : [];
+
+  const recognizedKeys = [
+    'jobs',
+    'suspensions',
+    'accountingClients',
+    'accountingTaxFilings',
+    'accountingDebts',
+    'virtualMailboxes',
+    'savedEmails',
+  ];
+  const hasAnySection = recognizedKeys.some((k) => Array.isArray(obj[k]));
+  if (!hasAnySection) {
+    throw new Error(
+      'File JSON này không chứa các nhóm dữ liệu sao lưu của ứng dụng (jobs, suspensions, accountingClients, ...).'
+    );
+  }
+
+  const schemaVersion =
+    typeof obj.schemaVersion === 'number'
+      ? obj.schemaVersion
+      : Array.isArray(obj.accountingClients)
+      ? 2
+      : 1;
+
+  return {
+    app: typeof obj.app === 'string' ? obj.app : undefined,
+    schemaVersion,
+    exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : undefined,
+    exportedBy: typeof obj.exportedBy === 'string' ? obj.exportedBy : undefined,
+    jobs,
+    suspensions,
+    accountingClients,
+    accountingTaxFilings,
+    accountingDebts,
+    virtualMailboxes,
+    savedEmails,
+  };
+}
+
+export async function restoreSystemBackupToFirestore(
+  user: User,
+  params: {
+    backup: SystemBackupPayload;
+    sections: BackupSectionKey[];
+    mode: 'merge' | 'overwrite';
+    sourceLabel: string;
+    currentData: {
+      jobs: JobRecord[];
+      suspensions: SuspensionRecord[];
+      accountingClients: AccountingClient[];
+      accountingTaxFilings: AccountingTaxFiling[];
+      accountingDebts: AccountingDebt[];
+      virtualMailboxes: VirtualMailbox[];
+      savedEmails: SavedEmailRecord[];
+    };
+    onProgress?: (label: string) => void;
+  }
+): Promise<RestoreBackupResult> {
+  const actor = getActorInfo(user);
+  const selected = new Set<BackupSectionKey>(params.sections);
+  const isOverwrite = params.mode === 'overwrite';
+
+  const restored: Record<BackupSectionKey, number> = {
+    jobs: 0,
+    suspensions: 0,
+    accountingClients: 0,
+    accountingTaxFilings: 0,
+    accountingDebts: 0,
+    virtualMailboxes: 0,
+    savedEmails: 0,
+  };
+  let skippedOrphans = 0;
+
+  const DELETE_CHUNK = 300;
+  const WRITE_CHUNK = 200;
+
+  const batchDeleteIds = async (colName: string, ids: string[], label: string) => {
+    if (ids.length === 0) return;
+    for (let i = 0; i < ids.length; i += DELETE_CHUNK) {
+      params.onProgress?.(
+        `Đang xóa dữ liệu cũ (${label}: ${Math.min(i + DELETE_CHUNK, ids.length)}/${ids.length})...`
+      );
+      const batch = writeBatch(db);
+      ids.slice(i, i + DELETE_CHUNK).forEach((id) => {
+        batch.delete(doc(db, colName, id));
+      });
+      await batch.commit();
+    }
+  };
+
+  // STEP 1: Overwrite mode deletes selected collections first (child collections before accountingClients)
+  if (isOverwrite) {
+    if (selected.has('accountingDebts')) {
+      await batchDeleteIds(
+        'accountingDebts',
+        params.currentData.accountingDebts.map((d) => d.docId).filter(Boolean) as string[],
+        'Công nợ kế toán'
+      );
+    }
+    if (selected.has('accountingTaxFilings')) {
+      await batchDeleteIds(
+        'accountingTaxFilings',
+        params.currentData.accountingTaxFilings.map((f) => f.docId).filter(Boolean) as string[],
+        'Kê khai thuế'
+      );
+    }
+    if (selected.has('accountingClients')) {
+      await batchDeleteIds(
+        'accountingClients',
+        params.currentData.accountingClients.map((c) => c.docId).filter(Boolean) as string[],
+        'Khách hàng kế toán'
+      );
+    }
+    if (selected.has('jobs')) {
+      await batchDeleteIds(
+        'jobs',
+        params.currentData.jobs.map((j) => j.docId).filter(Boolean) as string[],
+        'Công việc & KH'
+      );
+    }
+    if (selected.has('suspensions')) {
+      await batchDeleteIds(
+        'suspensions',
+        params.currentData.suspensions.map((s) => s.docId).filter(Boolean) as string[],
+        'Công ty tạm ngưng'
+      );
+    }
+    if (selected.has('virtualMailboxes')) {
+      await batchDeleteIds(
+        'virtualMailboxes',
+        params.currentData.virtualMailboxes.map((m) => m.docId).filter(Boolean) as string[],
+        'Hòm thư ảo'
+      );
+    }
+    if (selected.has('savedEmails')) {
+      await batchDeleteIds(
+        'savedEmails',
+        params.currentData.savedEmails.map((e) => e.docId).filter(Boolean) as string[],
+        'Thư đã lưu'
+      );
+    }
+  }
+
+  // STEP 2: Restore Jobs
+  if (selected.has('jobs') && params.backup.jobs.length > 0) {
+    const existingJobIds = new Set(
+      isOverwrite ? [] : params.currentData.jobs.map((j) => j.docId).filter(Boolean)
+    );
+    const seenIds = new Set<string>();
+    const items = params.backup.jobs;
+    for (let i = 0; i < items.length; i += WRITE_CHUNK) {
+      params.onProgress?.(
+        `Đang khôi phục Công việc & KH (${Math.min(i + WRITE_CHUNK, items.length)}/${items.length})...`
+      );
+      const batch = writeBatch(db);
+      let ops = 0;
+      items.slice(i, i + WRITE_CHUNK).forEach((raw) => {
+        const core = sanitizeJobCore(raw);
+        const docId = toSafeRestoreDocId(raw.docId, 'job');
+        if (seenIds.has(docId)) return;
+        seenIds.add(docId);
+        const ref = doc(db, 'jobs', docId);
+        if (!isOverwrite && existingJobIds.has(docId)) {
+          batch.update(ref, {
+            ...core,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(ref, {
+            ...core,
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        ops += 1;
+        restored.jobs += 1;
+      });
+      if (ops > 0) await batch.commit();
+    }
+  }
+
+  // STEP 3: Restore Suspensions
+  if (selected.has('suspensions') && params.backup.suspensions.length > 0) {
+    const existingSuspIds = new Set(
+      isOverwrite ? [] : params.currentData.suspensions.map((s) => s.docId).filter(Boolean)
+    );
+    const seenIds = new Set<string>();
+    const items = params.backup.suspensions;
+    for (let i = 0; i < items.length; i += WRITE_CHUNK) {
+      params.onProgress?.(
+        `Đang khôi phục Công ty tạm ngưng (${Math.min(i + WRITE_CHUNK, items.length)}/${items.length})...`
+      );
+      const batch = writeBatch(db);
+      let ops = 0;
+      items.slice(i, i + WRITE_CHUNK).forEach((raw) => {
+        const core = sanitizeSuspensionCore(raw);
+        const docId = toSafeRestoreDocId(raw.docId, 'susp');
+        if (seenIds.has(docId)) return;
+        seenIds.add(docId);
+        const ref = doc(db, 'suspensions', docId);
+        if (!isOverwrite && existingSuspIds.has(docId)) {
+          batch.update(ref, {
+            ...core,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(ref, {
+            ...core,
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        ops += 1;
+        restored.suspensions += 1;
+      });
+      if (ops > 0) await batch.commit();
+    }
+  }
+
+  // STEP 4: Restore Accounting Clients FIRST (parent documents required by Firestore rules)
+  const validClientDocIds = new Set<string>();
+  const clientIdByOldId = new Map<string, string>();
+  const clientIdByNormMst = new Map<string, string>();
+
+  if (!isOverwrite || !selected.has('accountingClients')) {
+    params.currentData.accountingClients.forEach((c) => {
+      if (!c.docId) return;
+      validClientDocIds.add(c.docId);
+      clientIdByOldId.set(c.docId, c.docId);
+      const nm = normalizeMst(c.mst);
+      if (nm) clientIdByNormMst.set(nm, c.docId);
+    });
+  }
+
+  if (selected.has('accountingClients') && params.backup.accountingClients.length > 0) {
+    const existingClientIds = new Set(
+      isOverwrite
+        ? []
+        : params.currentData.accountingClients.map((c) => c.docId).filter(Boolean)
+    );
+    const seenIds = new Set<string>();
+    const items = params.backup.accountingClients;
+    for (let i = 0; i < items.length; i += WRITE_CHUNK) {
+      params.onProgress?.(
+        `Đang khôi phục Khách hàng kế toán (${Math.min(i + WRITE_CHUNK, items.length)}/${items.length})...`
+      );
+      const batch = writeBatch(db);
+      let ops = 0;
+      items.slice(i, i + WRITE_CHUNK).forEach((raw) => {
+        const core = sanitizeAccountingClientCore(raw);
+        const nm = normalizeMst(core.mst);
+        const existingByMstDocId = !isOverwrite && nm ? clientIdByNormMst.get(nm) : undefined;
+        const preferredId =
+          existingByMstDocId ||
+          (raw.docId && VALID_DOC_ID_RE.test(raw.docId.trim())
+            ? raw.docId.trim()
+            : clientMstToDocId(core.mst));
+        if (seenIds.has(preferredId)) {
+          if (raw.docId) clientIdByOldId.set(raw.docId, preferredId);
+          return;
+        }
+        seenIds.add(preferredId);
+        const ref = doc(db, 'accountingClients', preferredId);
+        if (!isOverwrite && existingClientIds.has(preferredId)) {
+          batch.update(ref, {
+            ...core,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(ref, {
+            ...core,
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        validClientDocIds.add(preferredId);
+        if (raw.docId) clientIdByOldId.set(raw.docId, preferredId);
+        if (nm) clientIdByNormMst.set(nm, preferredId);
+        ops += 1;
+        restored.accountingClients += 1;
+      });
+      if (ops > 0) await batch.commit();
+    }
+  }
+
+  // Helper to resolve parent clientId for tax filings & debts
+  const resolveParentClientId = (rawClientId: unknown, rawMst: unknown): string | null => {
+    const cid = typeof rawClientId === 'string' ? rawClientId.trim() : '';
+    if (cid && clientIdByOldId.has(cid)) {
+      const mapped = clientIdByOldId.get(cid)!;
+      if (validClientDocIds.has(mapped)) return mapped;
+    }
+    if (cid && validClientDocIds.has(cid)) return cid;
+    const nm = normalizeMst(String(rawMst || ''));
+    if (nm && clientIdByNormMst.has(nm)) {
+      const mapped = clientIdByNormMst.get(nm)!;
+      if (validClientDocIds.has(mapped)) return mapped;
+    }
+    return null;
+  };
+
+  // STEP 5: Restore Accounting Tax Filings (respect max 10 distinct create clientIds per batch)
+  if (selected.has('accountingTaxFilings') && params.backup.accountingTaxFilings.length > 0) {
+    const existingFilingIds = new Set(
+      isOverwrite
+        ? []
+        : params.currentData.accountingTaxFilings.map((f) => f.docId).filter(Boolean)
+    );
+    type ChildOp = {
+      type: 'create' | 'update';
+      docId: string;
+      clientId: string;
+      payload: Record<string, unknown>;
+    };
+    const ops: ChildOp[] = [];
+    const seenIds = new Set<string>();
+
+    for (const raw of params.backup.accountingTaxFilings) {
+      const resolvedClientId = resolveParentClientId(raw.clientId, raw.mst);
+      if (!resolvedClientId) {
+        skippedOrphans += 1;
+        continue;
+      }
+      const periodKey = clampStr(raw.periodKey, 32);
+      if (!periodKey) {
+        skippedOrphans += 1;
+        continue;
+      }
+      const docId =
+        raw.docId && VALID_DOC_ID_RE.test(raw.docId.trim()) && resolvedClientId === raw.clientId
+          ? raw.docId.trim()
+          : taxFilingDocId(resolvedClientId, periodKey);
+      if (seenIds.has(docId)) continue;
+      seenIds.add(docId);
+
+      const cleanItems = sanitizeTaxItems(Array.isArray(raw.items) ? raw.items : []);
+      const periodType: TaxFilingPeriodType =
+        raw.periodType === 'month' || raw.periodType === 'year' ? raw.periodType : 'quarter';
+
+      if (!isOverwrite && existingFilingIds.has(docId)) {
+        ops.push({
+          type: 'update',
+          docId,
+          clientId: resolvedClientId,
+          payload: {
+            mst: clampStr(raw.mst, 40) || 'CHUA_CO_MST',
+            ten_cty: clampStr(raw.ten_cty, 300) || 'Chưa đặt tên',
+            nhan_vien: clampStr(raw.nhan_vien, 120),
+            items: cleanItems,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            updatedAt: serverTimestamp(),
+          },
+        });
+      } else {
+        ops.push({
+          type: 'create',
+          docId,
+          clientId: resolvedClientId,
+          payload: {
+            clientId: resolvedClientId,
+            mst: clampStr(raw.mst, 40) || 'CHUA_CO_MST',
+            ten_cty: clampStr(raw.ten_cty, 300) || 'Chưa đặt tên',
+            periodType,
+            periodKey,
+            year: Math.min(2100, Math.max(2000, Math.round(Number(raw.year) || new Date().getFullYear()))),
+            periodNumber: Math.min(12, Math.max(0, Math.round(Number(raw.periodNumber) || 0))),
+            nhan_vien: clampStr(raw.nhan_vien, 120),
+            items: cleanItems,
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+    }
+
+    const batches: ChildOp[][] = [];
+    let cur: ChildOp[] = [];
+    let curClients = new Set<string>();
+    for (const op of ops) {
+      const addsNew = op.type === 'create' && !curClients.has(op.clientId);
+      if (cur.length > 0 && ((addsNew && curClients.size >= 10) || cur.length >= 100)) {
+        batches.push(cur);
+        cur = [];
+        curClients = new Set<string>();
+      }
+      cur.push(op);
+      if (op.type === 'create') curClients.add(op.clientId);
+    }
+    if (cur.length > 0) batches.push(cur);
+
+    for (let bIdx = 0; bIdx < batches.length; bIdx += 1) {
+      params.onProgress?.(
+        `Đang khôi phục Tiến độ Kê khai Thuế (lô ${bIdx + 1}/${batches.length})...`
+      );
+      const batch = writeBatch(db);
+      batches[bIdx].forEach((op) => {
+        const ref = doc(db, 'accountingTaxFilings', op.docId);
+        if (op.type === 'create') batch.set(ref, op.payload);
+        else batch.update(ref, op.payload);
+      });
+      await batch.commit();
+      restored.accountingTaxFilings += batches[bIdx].length;
+    }
+  }
+
+  // STEP 6: Restore Accounting Debts (respect max 10 distinct create clientIds per batch)
+  if (selected.has('accountingDebts') && params.backup.accountingDebts.length > 0) {
+    const existingDebtIds = new Set(
+      isOverwrite
+        ? []
+        : params.currentData.accountingDebts.map((d) => d.docId).filter(Boolean)
+    );
+    type DebtOp = {
+      type: 'create' | 'update';
+      docId: string;
+      clientId: string;
+      payload: Record<string, unknown>;
+    };
+    const ops: DebtOp[] = [];
+    const seenIds = new Set<string>();
+
+    for (const raw of params.backup.accountingDebts) {
+      const resolvedClientId = resolveParentClientId(raw.clientId, raw.mst);
+      if (!resolvedClientId) {
+        skippedOrphans += 1;
+        continue;
+      }
+      const periodKey = clampStr(raw.periodKey, 32) || 'CONG_NO_HIEN_CO';
+      const docId =
+        raw.docId && VALID_DOC_ID_RE.test(raw.docId.trim()) && resolvedClientId === raw.clientId
+          ? raw.docId.trim()
+          : accountingDebtDocId(resolvedClientId, periodKey);
+      if (seenIds.has(docId)) continue;
+      seenIds.add(docId);
+
+      const phiDinhKy = clampFee(raw.phi_dinh_ky);
+      const phiPhatSinh = clampFee(raw.phi_phat_sinh);
+      const tongPhi = clampFee(phiDinhKy + phiPhatSinh);
+      const daThu = clampFee(raw.da_thu);
+      const trangThai = computeDebtStatus(tongPhi, daThu);
+      const cleanInvoiceLink = clampStr(raw.invoice_link, 1000);
+
+      if (!isOverwrite && existingDebtIds.has(docId)) {
+        ops.push({
+          type: 'update',
+          docId,
+          clientId: resolvedClientId,
+          payload: {
+            mst: clampStr(raw.mst, 40) || 'CHUA_CO_MST',
+            ten_cty: clampStr(raw.ten_cty, 300) || 'Chưa đặt tên',
+            ten_khach: clampStr(raw.ten_khach, 160),
+            sdt: clampStr(raw.sdt, 50),
+            nhan_vien: clampStr(raw.nhan_vien, 120),
+            periodLabel: clampStr(raw.periodLabel, 80) || periodKey,
+            han_thu: clampStr(raw.han_thu, 32),
+            phi_dinh_ky: phiDinhKy,
+            phi_phat_sinh: phiPhatSinh,
+            tong_phi: tongPhi,
+            da_thu: daThu,
+            ngay_thu: clampStr(raw.ngay_thu, 32),
+            trang_thai: trangThai,
+            ghi_chu: clampStr(raw.ghi_chu, 500),
+            invoice_link: cleanInvoiceLink,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            updatedAt: serverTimestamp(),
+          },
+        });
+      } else {
+        ops.push({
+          type: 'create',
+          docId,
+          clientId: resolvedClientId,
+          payload: {
+            clientId: resolvedClientId,
+            mst: clampStr(raw.mst, 40) || 'CHUA_CO_MST',
+            ten_cty: clampStr(raw.ten_cty, 300) || 'Chưa đặt tên',
+            ten_khach: clampStr(raw.ten_khach, 160),
+            sdt: clampStr(raw.sdt, 50),
+            nhan_vien: clampStr(raw.nhan_vien, 120),
+            periodType: raw.periodType === 'month' ? 'month' : 'quarter',
+            periodKey,
+            periodLabel: clampStr(raw.periodLabel, 80) || periodKey,
+            han_thu: clampStr(raw.han_thu, 32),
+            phi_dinh_ky: phiDinhKy,
+            phi_phat_sinh: phiPhatSinh,
+            tong_phi: tongPhi,
+            da_thu: daThu,
+            ngay_thu: clampStr(raw.ngay_thu, 32),
+            trang_thai: trangThai,
+            ghi_chu: clampStr(raw.ghi_chu, 500),
+            invoice_link: cleanInvoiceLink,
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          },
+        });
+      }
+    }
+
+    const batches: DebtOp[][] = [];
+    let cur: DebtOp[] = [];
+    let curClients = new Set<string>();
+    for (const op of ops) {
+      const addsNew = op.type === 'create' && !curClients.has(op.clientId);
+      if (cur.length > 0 && ((addsNew && curClients.size >= 10) || cur.length >= 100)) {
+        batches.push(cur);
+        cur = [];
+        curClients = new Set<string>();
+      }
+      cur.push(op);
+      if (op.type === 'create') curClients.add(op.clientId);
+    }
+    if (cur.length > 0) batches.push(cur);
+
+    for (let bIdx = 0; bIdx < batches.length; bIdx += 1) {
+      params.onProgress?.(
+        `Đang khôi phục Công nợ Kế toán (lô ${bIdx + 1}/${batches.length})...`
+      );
+      const batch = writeBatch(db);
+      batches[bIdx].forEach((op) => {
+        const ref = doc(db, 'accountingDebts', op.docId);
+        if (op.type === 'create') batch.set(ref, op.payload);
+        else batch.update(ref, op.payload);
+      });
+      await batch.commit();
+      restored.accountingDebts += batches[bIdx].length;
+    }
+  }
+
+  // STEP 7: Restore Virtual Mailboxes
+  if (selected.has('virtualMailboxes') && params.backup.virtualMailboxes.length > 0) {
+    const existingMailboxIds = new Set(
+      isOverwrite
+        ? []
+        : params.currentData.virtualMailboxes.map((m) => m.docId).filter(Boolean)
+    );
+    const seenIds = new Set<string>();
+    const items = params.backup.virtualMailboxes;
+    for (let i = 0; i < items.length; i += WRITE_CHUNK) {
+      params.onProgress?.(
+        `Đang khôi phục Hòm thư ảo (${Math.min(i + WRITE_CHUNK, items.length)}/${items.length})...`
+      );
+      const batch = writeBatch(db);
+      let ops = 0;
+      items.slice(i, i + WRITE_CHUNK).forEach((raw) => {
+        const cleanAddress = clampStr(raw.address, 200).toLowerCase();
+        if (!cleanAddress) return;
+        const [rawPrefix = cleanAddress, rawDomain = 'dulieu.io.vn'] = cleanAddress.split('@');
+        const docId = mailboxAddressToDocId(cleanAddress);
+        if (seenIds.has(docId)) return;
+        seenIds.add(docId);
+        const ref = doc(db, 'virtualMailboxes', docId);
+        if (!isOverwrite && existingMailboxIds.has(docId)) {
+          batch.update(ref, {
+            accountId: clampStr(raw.accountId, 128),
+            inboxId: clampStr(raw.inboxId, 128),
+            companyName: clampStr(raw.companyName, 300),
+            note: clampStr(raw.note, 500),
+            pinned: Boolean(raw.pinned),
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            updatedAt: serverTimestamp(),
+          });
+        } else {
+          batch.set(ref, {
+            address: cleanAddress,
+            prefix: clampStr(raw.prefix || rawPrefix, 120) || 'mail',
+            domain: clampStr(raw.domain || rawDomain, 120) || 'dulieu.io.vn',
+            accountId: clampStr(raw.accountId, 128),
+            inboxId: clampStr(raw.inboxId, 128),
+            companyName: clampStr(raw.companyName, 300),
+            note: clampStr(raw.note, 500),
+            pinned: Boolean(raw.pinned),
+            createdByUid: actor.uid,
+            updatedByUid: actor.uid,
+            updatedByEmail: actor.email,
+            updatedByName: actor.name,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        }
+        ops += 1;
+        restored.virtualMailboxes += 1;
+      });
+      if (ops > 0) await batch.commit();
+    }
+  }
+
+  // STEP 8: Restore Saved Emails
+  if (selected.has('savedEmails') && params.backup.savedEmails.length > 0) {
+    const existingEmailIds = new Set(
+      isOverwrite
+        ? []
+        : params.currentData.savedEmails.map((e) => e.docId).filter(Boolean)
+    );
+    const seenIds = new Set<string>();
+    const items = params.backup.savedEmails;
+    for (let i = 0; i < items.length; i += 100) {
+      params.onProgress?.(
+        `Đang khôi phục Kho thư đã lưu (${Math.min(i + 100, items.length)}/${items.length})...`
+      );
+      const batch = writeBatch(db);
+      let ops = 0;
+      items.slice(i, i + 100).forEach((raw) => {
+        const mailboxAddress = clampStr(raw.mailboxAddress, 200).toLowerCase();
+        const smtpMessageId = clampStr(raw.smtpMessageId, 128) || 'msg';
+        if (!mailboxAddress) return;
+        const docId =
+          raw.docId && VALID_DOC_ID_RE.test(raw.docId.trim())
+            ? raw.docId.trim()
+            : savedEmailToDocId(mailboxAddress, smtpMessageId);
+        if (seenIds.has(docId)) return;
+        seenIds.add(docId);
+
+        const cleanNote = clampStr(raw.note, 500);
+        const cleanCompany = clampStr(raw.companyName, 300);
+        const cleanText = String(raw.textContent || '').slice(0, 50000);
+        const cleanHtml = String(raw.htmlContent || '').slice(0, 150000);
+        const cleanSubject = clampStr(raw.subject || '(Không có tiêu đề)', 500);
+        const cleanOtp = Array.isArray(raw.otpCodes)
+          ? raw.otpCodes.map((c) => clampStr(c, 32)).filter(Boolean).slice(0, 10)
+          : [];
+        const cleanAttachments = Array.isArray(raw.attachmentNames)
+          ? raw.attachmentNames.map((a) => clampStr(a, 250)).filter(Boolean).slice(0, 20)
+          : [];
+        const sizeBytes = Math.min(
+          300000,
+          Math.max(
+            0,
+            typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes)
+              ? Math.round(raw.sizeBytes)
+              : estimateBytes(cleanText) + estimateBytes(cleanHtml) + 512
+          )
+        );
+
+        const ref = doc(db, 'savedEmails', docId);
+        if (!isOverwrite && existingEmailIds.has(docId)) {
+          batch.update(ref, {
+            note: cleanNote,
+            companyName: cleanCompany,
+            sizeBytes,
+          });
+        } else {
+          batch.set(ref, {
+            smtpMessageId,
+            mailboxAddress,
+            mst: clampStr(raw.mst, 40),
+            companyName: cleanCompany,
+            fromName: clampStr(raw.fromName, 200),
+            fromAddress: clampStr(raw.fromAddress, 200),
+            subject: cleanSubject,
+            receivedAtIso: clampStr(raw.receivedAtIso, 64),
+            textContent: cleanText,
+            htmlContent: cleanHtml,
+            otpCodes: cleanOtp,
+            attachmentNames: cleanAttachments,
+            note: cleanNote,
+            sizeBytes,
+            savedByUid: actor.uid,
+            savedByEmail: actor.email,
+            savedByName: actor.name,
+            savedAt: serverTimestamp(),
+          });
+        }
+        ops += 1;
+        restored.savedEmails += 1;
+      });
+      if (ops > 0) await batch.commit();
+    }
+  }
+
+  const totalRestored = Object.values(restored).reduce((sum, n) => sum + n, 0);
+  const summaryParts = [
+    restored.jobs > 0 ? `${restored.jobs} CV` : '',
+    restored.suspensions > 0 ? `${restored.suspensions} TN` : '',
+    restored.accountingClients > 0 ? `${restored.accountingClients} KH KT` : '',
+    restored.accountingTaxFilings > 0 ? `${restored.accountingTaxFilings} KK thuế` : '',
+    restored.accountingDebts > 0 ? `${restored.accountingDebts} công nợ` : '',
+    restored.virtualMailboxes > 0 ? `${restored.virtualMailboxes} mail ảo` : '',
+    restored.savedEmails > 0 ? `${restored.savedEmails} thư lưu` : '',
+  ].filter(Boolean);
+
+  await writeAuditLog(user, {
+    action: 'import',
+    module: 'jobs',
+    mst: '',
+    ten_cty: clampStr(params.sourceLabel, 300),
+    summary: `Khôi phục dữ liệu từ bản sao lưu (${isOverwrite ? 'Ghi đè' : 'Gộp bổ sung'}): ${summaryParts.join(', ') || '0 bản ghi'}`,
+  });
+
+  return {
+    restored,
+    skippedOrphans,
+    totalRestored,
+  };
+}
+
 export { collection };

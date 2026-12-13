@@ -56,6 +56,7 @@ import {
 } from './firebase';
 import {
   addAllowedMemberDoc,
+  BackupSectionKey,
   createAccountingClientDoc,
   createJobDoc,
   createSuspensionDoc,
@@ -63,6 +64,7 @@ import {
   deleteAccountingClientsBatch,
   deleteAccountingDebtDoc,
   deleteAccountingDebtsBatch,
+  deleteAccountingWebAccountsBatch,
   deleteJobDoc,
   deleteJobsBatch,
   deleteSavedEmailDoc,
@@ -83,10 +85,13 @@ import {
   recordAccountingDebtPaymentDoc,
   recordJobPaymentDoc,
   removeAllowedMemberDoc,
+  RestoreBackupResult,
+  restoreSystemBackupToFirestore,
   saveAccountingDebtDoc,
   saveEmailArchiveDoc,
   saveSmtpDevSettingsDoc,
   syncVirtualMailboxesBatch,
+  SystemBackupPayload,
   toggleVirtualMailboxPinDoc,
   updateAccountingClientDoc,
   updateAllowedMemberDoc,
@@ -2030,6 +2035,70 @@ export default function App() {
     });
   };
 
+  const handleBulkDeleteAccountingWebAccounts = (
+    items: Array<{ client: AccountingClient; account: AccountingWebAccount }>,
+    onDone?: () => void
+  ) => {
+    if (!user || items.length === 0) return;
+    const uniqueClients = new Set(items.map((it) => it.client.docId || it.client.mst));
+    setDialog({
+      isOpen: true,
+      title: `Xác nhận xóa hàng loạt ${items.length} tài khoản web`,
+      message: `Bạn có chắc muốn xóa vĩnh viễn ${items.length} tài khoản cổng web đã chọn thuộc ${uniqueClients.size} doanh nghiệp?\nThông tin doanh nghiệp và Chữ ký số (Token) vẫn được giữ nguyên.\nThao tác này không thể hoàn tác.`,
+      tone: 'danger',
+      buttons: [
+        { label: 'Hủy', variant: 'secondary' },
+        {
+          label: `Xóa ${items.length} tài khoản`,
+          variant: 'danger',
+          onClick: async () => {
+            try {
+              const res = await deleteAccountingWebAccountsBatch(user, items);
+              onDone?.();
+              pushToast(
+                `Đã xóa hàng loạt ${res.deletedAccounts} tài khoản web`,
+                'info',
+                `Cập nhật trên ${res.updatedClients} doanh nghiệp`
+              );
+            } catch {
+              pushToast('Không thể xóa hàng loạt tài khoản web', 'error');
+            }
+          },
+        },
+      ],
+    });
+  };
+
+  const handleRestoreBackup = async (params: {
+    backup: SystemBackupPayload;
+    sections: BackupSectionKey[];
+    mode: 'merge' | 'overwrite';
+    sourceLabel: string;
+    onProgress: (label: string) => void;
+  }): Promise<RestoreBackupResult> => {
+    if (!user) {
+      throw new Error('Bạn cần đăng nhập để khôi phục dữ liệu.');
+    }
+    const result = await restoreSystemBackupToFirestore(user, {
+      ...params,
+      currentData: {
+        jobs,
+        suspensions,
+        accountingClients,
+        accountingTaxFilings,
+        accountingDebts,
+        virtualMailboxes,
+        savedEmails,
+      },
+    });
+    pushToast(
+      `Đã khôi phục ${result.totalRestored} bản ghi từ bản sao lưu`,
+      'success',
+      `${params.mode === 'overwrite' ? 'Ghi đè toàn bộ' : 'Gộp & cập nhật'} · ${params.sourceLabel}`
+    );
+    return result;
+  };
+
   const handleBulkDeleteAccountingDebts = (
     debtsToDelete: AccountingDebt[],
     reasonLabel: string,
@@ -2529,11 +2598,15 @@ export default function App() {
               companyDirectory={companyDirectory}
               jobs={jobs}
               suspensions={suspensions}
+              accountingClients={accountingClients}
+              accountingTaxFilings={accountingTaxFilings}
+              accountingDebts={accountingDebts}
               mailboxes={virtualMailboxes}
               savedEmails={savedEmails}
               onConnectDrive={handleConnectGoogleDrive}
               onDisconnectDrive={handleDisconnectGoogleDrive}
               onTokenExpired={clearDriveAccessToken}
+              onRestoreBackup={handleRestoreBackup}
               onNotify={pushToast}
             />
           )}
@@ -2558,6 +2631,7 @@ export default function App() {
               }}
               onDelete={handleDeleteAccountingClient}
               onBulkDelete={handleBulkDeleteAccountingClients}
+              onBulkDeleteWebAccounts={handleBulkDeleteAccountingWebAccounts}
               onQuickRenewToken={handleQuickRenewToken}
               onQuickUpdateTokenDevice={handleQuickUpdateTokenDevice}
               onQuickUpdateDriveLink={handleQuickUpdateClientDriveLink}

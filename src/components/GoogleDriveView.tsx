@@ -24,6 +24,7 @@ import {
   LogOut,
   Pencil,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   Square,
@@ -32,6 +33,9 @@ import {
   X,
 } from 'lucide-react';
 import {
+  AccountingClient,
+  AccountingDebt,
+  AccountingTaxFiling,
   CompanyDirectoryEntry,
   JobRecord,
   SavedEmailRecord,
@@ -42,6 +46,7 @@ import {
 import {
   createDriveFolder,
   downloadDriveFile,
+  DRIVE_BACKUP_FOLDER_NAME,
   DRIVE_FOLDER_MIME,
   DriveAuthExpiredError,
   DriveFileCategory,
@@ -56,9 +61,15 @@ import {
   trashDriveFile,
   uploadFileToDrive,
 } from '../utils/googleDriveApi';
+import {
+  BackupSectionKey,
+  RestoreBackupResult,
+  SystemBackupPayload,
+} from '../utils/firestoreService';
 import { formatBytes } from '../utils/smtpDevApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { DriveBatchDownloadModal } from './DriveBatchDownloadModal';
+import { DriveRestoreModal } from './DriveRestoreModal';
 
 interface GoogleDriveViewProps {
   accessToken: string | null;
@@ -68,11 +79,21 @@ interface GoogleDriveViewProps {
   companyDirectory: CompanyDirectoryEntry[];
   jobs: JobRecord[];
   suspensions: SuspensionRecord[];
+  accountingClients: AccountingClient[];
+  accountingTaxFilings: AccountingTaxFiling[];
+  accountingDebts: AccountingDebt[];
   mailboxes: VirtualMailbox[];
   savedEmails: SavedEmailRecord[];
   onConnectDrive: () => Promise<void>;
   onDisconnectDrive: () => Promise<void>;
   onTokenExpired: () => void;
+  onRestoreBackup: (params: {
+    backup: SystemBackupPayload;
+    sections: BackupSectionKey[];
+    mode: 'merge' | 'overwrite';
+    sourceLabel: string;
+    onProgress: (label: string) => void;
+  }) => Promise<RestoreBackupResult>;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
 
@@ -139,11 +160,15 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   companyDirectory,
   jobs,
   suspensions,
+  accountingClients,
+  accountingTaxFilings,
+  accountingDebts,
   mailboxes,
   savedEmails,
   onConnectDrive,
   onDisconnectDrive,
   onTokenExpired,
+  onRestoreBackup,
   onNotify,
 }) => {
   // Drive browse state
@@ -187,6 +212,9 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
 
   const [backupModalOpen, setBackupModalOpen] = useState(false);
   const [backingUp, setBackingUp] = useState(false);
+
+  const [restoreModalOpen, setRestoreModalOpen] = useState(false);
+  const [restoreInitialFile, setRestoreInitialFile] = useState<DriveFileItem | null>(null);
 
   const [shareTarget, setShareTarget] = useState<DriveFileItem | null>(null);
   const [sharingLink, setSharingLink] = useState(false);
@@ -493,21 +521,29 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
     try {
       const { folder } = await findOrCreateDriveFolder(
         accessToken,
-        'Hồ Sơ Doanh Nghiệp - Sao Lưu',
+        DRIVE_BACKUP_FOLDER_NAME,
         'root'
       );
 
       const payload = {
+        app: 'HoSoDoanhNghiep',
+        schemaVersion: 2,
         exportedAt: new Date().toISOString(),
         exportedBy: userEmail,
         summary: {
           jobsCount: jobs.length,
           suspensionsCount: suspensions.length,
+          accountingClientsCount: accountingClients.length,
+          accountingTaxFilingsCount: accountingTaxFilings.length,
+          accountingDebtsCount: accountingDebts.length,
           mailboxesCount: mailboxes.length,
           savedEmailsCount: savedEmails.length,
         },
         jobs,
         suspensions,
+        accountingClients,
+        accountingTaxFilings,
+        accountingDebts,
         virtualMailboxes: mailboxes,
         savedEmails,
       };
@@ -525,7 +561,7 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
 
       setBackupModalOpen(false);
       onNotify(
-        'Đã sao lưu toàn bộ hồ sơ lên Google Drive',
+        'Đã sao lưu toàn bộ dữ liệu hệ thống lên Google Drive',
         'success',
         `Tệp ${backupFileName} trong thư mục "${folder.name}"`
       );
@@ -588,10 +624,10 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
           <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-1">
             <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
               <DatabaseBackup className="w-3.5 h-3.5 text-[#1D4ED8]" />
-              <span>Sao lưu dữ liệu an toàn</span>
+              <span>Sao lưu &amp; Khôi phục dữ liệu an toàn</span>
             </div>
             <p className="text-[#64748B] leading-relaxed">
-              Sao lưu toàn bộ danh sách công việc, tạm ngưng và thư đã lưu lên Google Drive để dự phòng dài hạn.
+              Sao lưu đầy đủ hồ sơ công việc, tạm ngưng, khách hàng &amp; công nợ kế toán, thư đã lưu lên Google Drive và khôi phục lại bất cứ lúc nào.
             </p>
           </div>
         </div>
@@ -717,6 +753,19 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
           >
             <DatabaseBackup className="w-3.5 h-3.5" />
             <span>Sao lưu dữ liệu</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setRestoreInitialFile(null);
+              setRestoreModalOpen(true);
+            }}
+            title="Khôi phục dữ liệu hệ thống từ tệp backup JSON đã sao lưu trên Google Drive"
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] rounded-lg transition-colors whitespace-nowrap"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Khôi phục từ Drive</span>
           </button>
 
           <button
@@ -1038,6 +1087,22 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
                               <ExternalLink className="w-3.5 h-3.5" />
                             </a>
                           )}
+
+                          {!file.isFolder &&
+                            (file.mimeType === 'application/json' ||
+                              file.name.toLowerCase().endsWith('.json')) && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRestoreInitialFile(file);
+                                  setRestoreModalOpen(true);
+                                }}
+                                title="Khôi phục dữ liệu từ file backup JSON này"
+                                className="p-1.5 text-[#B45309] hover:text-[#92400E] hover:bg-[#FFFBEB] rounded-md transition-colors"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                            )}
 
                           {!file.isFolder && (
                             <button
@@ -1431,16 +1496,40 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
 
             <div className="p-5 space-y-3 text-xs text-[#475569] leading-relaxed">
               <p>
-                Hệ thống sẽ tạo tệp sao lưu mới trong thư mục{' '}
-                <strong className="text-[#0F172A]">Hồ Sơ Doanh Nghiệp - Sao Lưu</strong> trên Google Drive của bạn:
+                Hệ thống sẽ tạo tệp sao lưu đầy đủ (định dạng JSON v2) trong thư mục{' '}
+                <strong className="text-[#0F172A]">{DRIVE_BACKUP_FOLDER_NAME}</strong> trên Google Drive của bạn:
               </p>
-              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-1.5">
+              <div className="p-3 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-2.5">
                 <div className="font-mono text-[11.5px] font-semibold text-[#1D4ED8] break-all">
                   {backupFileName}
                 </div>
-                <div className="text-[11.5px] text-[#475569] font-mono tabular-nums">
-                  {jobs.length} hồ sơ công việc · {suspensions.length} công ty tạm ngưng ·{' '}
-                  {mailboxes.length} hòm thư ảo · {savedEmails.length} thư đã lưu
+                <div className="grid grid-cols-2 gap-1.5 text-[11.5px] text-[#334155]">
+                  <div className="flex items-center justify-between bg-white px-2 py-1 rounded border border-[#E2E8F0]">
+                    <span>Công việc &amp; KH</span>
+                    <strong className="font-mono tabular-nums">{jobs.length}</strong>
+                  </div>
+                  <div className="flex items-center justify-between bg-white px-2 py-1 rounded border border-[#E2E8F0]">
+                    <span>Công ty tạm ngưng</span>
+                    <strong className="font-mono tabular-nums">{suspensions.length}</strong>
+                  </div>
+                  <div className="flex items-center justify-between bg-white px-2 py-1 rounded border border-[#E2E8F0]">
+                    <span>KH Kế toán &amp; TK Web</span>
+                    <strong className="font-mono tabular-nums">{accountingClients.length}</strong>
+                  </div>
+                  <div className="flex items-center justify-between bg-white px-2 py-1 rounded border border-[#E2E8F0]">
+                    <span>Tiến độ kê khai thuế</span>
+                    <strong className="font-mono tabular-nums">{accountingTaxFilings.length}</strong>
+                  </div>
+                  <div className="flex items-center justify-between bg-white px-2 py-1 rounded border border-[#E2E8F0]">
+                    <span>Công nợ kế toán</span>
+                    <strong className="font-mono tabular-nums">{accountingDebts.length}</strong>
+                  </div>
+                  <div className="flex items-center justify-between bg-white px-2 py-1 rounded border border-[#E2E8F0]">
+                    <span>Hòm thư &amp; Thư đã lưu</span>
+                    <strong className="font-mono tabular-nums">
+                      {mailboxes.length + savedEmails.length}
+                    </strong>
+                  </div>
                 </div>
               </div>
             </div>
@@ -1564,6 +1653,29 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
         onTokenExpired={onTokenExpired}
         onNotify={onNotify}
         onRunningChange={setIsBatchDownloading}
+      />
+
+      {/* MODAL 8: Restore System Data from Google Drive Backup */}
+      <DriveRestoreModal
+        isOpen={restoreModalOpen}
+        accessToken={accessToken}
+        initialFile={restoreInitialFile}
+        currentData={{
+          jobs,
+          suspensions,
+          accountingClients,
+          accountingTaxFilings,
+          accountingDebts,
+          virtualMailboxes: mailboxes,
+          savedEmails,
+        }}
+        onRestoreBackup={onRestoreBackup}
+        onTokenExpired={onTokenExpired}
+        onNotify={onNotify}
+        onClose={() => {
+          setRestoreModalOpen(false);
+          setRestoreInitialFile(null);
+        }}
       />
     </div>
   );

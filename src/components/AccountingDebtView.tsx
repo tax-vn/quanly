@@ -1411,7 +1411,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                       )
                                     }
                                     className="p-1.5 text-[#475569] hover:text-[#1D4ED8] hover:bg-[#EFF6FF] border border-[#E2E8F0] rounded-md"
-                                    title="Chép tin nhắn nhắc thanh toán"
+                                    title="Chép tin nhắn nhắc thanh toán (tự cộng thuế 8%)"
                                   >
                                     {copiedKey === copyId ? (
                                       <Check className="w-3.5 h-3.5 text-[#16A34A]" />
@@ -1661,6 +1661,11 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                       ? 'text-[#0F766E] border-[#99F6E4] hover:bg-[#F0FDFA]'
                                       : 'text-[#0F172A] border-[#E2E8F0] hover:bg-[#EFF6FF] hover:text-[#1D4ED8]'
                                   }`}
+                                  title={
+                                    group.totalRemainingDebt < 0
+                                      ? 'Chép tin nhắn xác nhận số dư ứng trước'
+                                      : 'Chép tin nhắn nhắc thanh toán gộp theo MST (tách riêng dòng đã thu + tự cộng thuế 8%)'
+                                  }
                                 >
                                   {copiedKey === msgKey ? (
                                     <Check className="w-3.5 h-3.5 text-[#16A34A]" />
@@ -1678,7 +1683,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                       ? 'Đã chép'
                                       : group.totalRemainingDebt < 0
                                       ? 'Chép xác nhận ứng'
-                                      : 'Chép tin nhắc gộp'}
+                                      : 'Chép tin nhắn nhắc TT'}
                                   </span>
                                 </button>
                               )}
@@ -1802,6 +1807,75 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                         </tr>
                                       ))}
                                     </tbody>
+                                    {(() => {
+                                      const nonZero = group.items.filter((i) => i.con_no !== 0);
+                                      const sumContractFee = nonZero.reduce(
+                                        (s, i) => s + i.tong_phi,
+                                        0
+                                      );
+                                      const sumDeducted = nonZero.reduce((s, i) => s + i.da_thu, 0);
+                                      const netBeforeVat = group.totalRemainingDebt;
+                                      const vat8 =
+                                        netBeforeVat > 0 ? Math.round(netBeforeVat * 0.08) : 0;
+                                      const totalWithVat = netBeforeVat + vat8;
+                                      return (
+                                        <tfoot className="bg-[#F8FAFC] border-t border-[#E2E8F0] text-[11.5px]">
+                                          {sumContractFee > 0 && (
+                                            <tr>
+                                              <td colSpan={4} className="py-1.5 px-3 text-right text-[#475569]">
+                                                Tổng phí theo hợp đồng (chưa thuế):
+                                              </td>
+                                              <td className="py-1.5 px-3 text-right font-mono tabular-nums font-medium text-[#0F172A]">
+                                                {formatFee(sumContractFee)}
+                                              </td>
+                                              <td className="py-1.5 px-3 text-right text-[#64748B]">VNĐ</td>
+                                            </tr>
+                                          )}
+                                          {sumDeducted > 0 && (
+                                            <tr className="bg-[#F0FDF4]/60">
+                                              <td colSpan={4} className="py-1.5 px-3 text-right font-medium text-[#15803D]">
+                                                Công nợ đã thu / khách ứng trước (tách riêng):
+                                              </td>
+                                              <td className="py-1.5 px-3 text-right font-mono tabular-nums font-semibold text-[#15803D]">
+                                                -{formatFee(sumDeducted)}
+                                              </td>
+                                              <td className="py-1.5 px-3 text-right text-[#15803D]">VNĐ</td>
+                                            </tr>
+                                          )}
+                                          {netBeforeVat > 0 && (
+                                            <>
+                                              <tr>
+                                                <td colSpan={4} className="py-1.5 px-3 text-right font-semibold text-[#0F172A]">
+                                                  Còn cần thanh toán (chưa thuế):
+                                                </td>
+                                                <td className="py-1.5 px-3 text-right font-mono tabular-nums font-bold text-[#DC2626]">
+                                                  {formatFee(netBeforeVat)}
+                                                </td>
+                                                <td className="py-1.5 px-3 text-right text-[#64748B]">VNĐ</td>
+                                              </tr>
+                                              <tr>
+                                                <td colSpan={4} className="py-1.5 px-3 text-right text-[#475569]">
+                                                  Thuế GTGT (8%):
+                                                </td>
+                                                <td className="py-1.5 px-3 text-right font-mono tabular-nums font-medium text-[#0F172A]">
+                                                  {formatFee(vat8)}
+                                                </td>
+                                                <td className="py-1.5 px-3 text-right text-[#64748B]">VNĐ</td>
+                                              </tr>
+                                              <tr className="bg-[#EFF6FF]/70 border-t border-[#DBEAFE]">
+                                                <td colSpan={4} className="py-2 px-3 text-right font-bold text-[#1E3A8A]">
+                                                  Tổng cộng cần thanh toán (đã bao gồm thuế 8%):
+                                                </td>
+                                                <td className="py-2 px-3 text-right font-mono tabular-nums font-bold text-sm text-[#1D4ED8]">
+                                                  {formatFee(totalWithVat)}
+                                                </td>
+                                                <td className="py-2 px-3 text-right font-semibold text-[#1E3A8A]">VNĐ</td>
+                                              </tr>
+                                            </>
+                                          )}
+                                        </tfoot>
+                                      );
+                                    })()}
                                   </table>
                                 </div>
                               </td>
