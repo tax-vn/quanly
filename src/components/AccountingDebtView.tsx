@@ -1885,6 +1885,96 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                       );
                     })}
                   </tbody>
+                  <tfoot className="bg-[#F8FAFC] border-t border-[#E2E8F0]">
+                    {(() => {
+                      const sumAccountingNet = groupedByMst.reduce(
+                        (s, g) => s + g.accountingRemainingDebt,
+                        0
+                      );
+                      const sumAccountingCount = groupedByMst.reduce(
+                        (s, g) => s + g.accountingCount,
+                        0
+                      );
+                      const sumJobsDebt = groupedByMst.reduce(
+                        (s, g) => s + g.jobsRemainingDebt,
+                        0
+                      );
+                      const sumJobsCount = groupedByMst.reduce(
+                        (s, g) => s + g.jobsCount,
+                        0
+                      );
+                      const sumPaid = groupedByMst.reduce((s, g) => s + g.totalPaid, 0);
+                      const sumReceivable = groupedByMst.reduce(
+                        (s, g) => s + (g.totalRemainingDebt > 0 ? g.totalRemainingDebt : 0),
+                        0
+                      );
+                      const sumAdvance = groupedByMst.reduce(
+                        (s, g) => s + (g.totalRemainingDebt < 0 ? Math.abs(g.totalRemainingDebt) : 0),
+                        0
+                      );
+                      const sumNet = groupedByMst.reduce(
+                        (s, g) => s + g.totalRemainingDebt,
+                        0
+                      );
+                      return (
+                        <tr className="text-xs font-semibold text-[#0F172A]">
+                          <td colSpan={2} className="py-3 px-4 text-right align-top">
+                            TỔNG CỘNG ({groupedByMst.length} DN):
+                          </td>
+                          <td className="py-3 px-3 text-right align-top font-mono tabular-nums whitespace-nowrap">
+                            <div
+                              className={
+                                sumAccountingNet < 0
+                                  ? 'text-[#0F766E] font-bold'
+                                  : 'text-[#0F172A]'
+                              }
+                            >
+                              {sumAccountingNet < 0
+                                ? `-${formatFee(Math.abs(sumAccountingNet))}`
+                                : formatFee(sumAccountingNet)}
+                            </div>
+                            <div className="text-[11px] font-normal text-[#64748B]">
+                              {sumAccountingCount} khoản
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-right align-top font-mono tabular-nums whitespace-nowrap">
+                            <div
+                              className={
+                                sumJobsDebt > 0 ? 'text-[#B45309]' : 'text-[#64748B]'
+                              }
+                            >
+                              {formatFee(sumJobsDebt)}
+                            </div>
+                            <div className="text-[11px] font-normal text-[#64748B]">
+                              {sumJobsCount} hồ sơ
+                            </div>
+                          </td>
+                          <td className="py-3 px-3 text-right align-top font-mono tabular-nums text-[#16A34A] whitespace-nowrap">
+                            {formatFee(sumPaid)}
+                          </td>
+                          <td className="py-3 px-3 text-right align-top font-mono tabular-nums whitespace-nowrap">
+                            <div className="text-sm font-bold text-[#DC2626]">
+                              {formatFee(sumReceivable)}
+                            </div>
+                            {sumAdvance > 0 && (
+                              <div className="text-[11px] font-bold text-[#0F766E] mt-0.5">
+                                Ứng trước: -{formatFee(sumAdvance)}
+                              </div>
+                            )}
+                            {sumReceivable > 0 && sumAdvance > 0 && (
+                              <div className="text-[11px] font-medium text-[#475569] mt-0.5">
+                                Ròng:{' '}
+                                {sumNet < 0
+                                  ? `-${formatFee(Math.abs(sumNet))}`
+                                  : formatFee(sumNet)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right align-top text-[#64748B]">VNĐ</td>
+                        </tr>
+                      );
+                    })()}
+                  </tfoot>
                 </table>
               </div>
             )}
