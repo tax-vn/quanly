@@ -704,7 +704,6 @@ export function buildSingleDebtReminderMessage(item: UnifiedDebtItem): string {
   } else {
     lines.push(`- Số tiền cần thanh toán theo hợp đồng (chưa thuế): ${formatFee(amountBeforeVat)} VNĐ.`);
   }
-  lines.push(`- Thuế GTGT (8%): ${formatFee(vat8)} VNĐ.`);
   lines.push(`- Tổng cộng số tiền cần thanh toán (đã bao gồm thuế 8%): ${formatFee(totalWithVat)} VNĐ.`);
 
   return (
@@ -780,7 +779,6 @@ export function buildConsolidatedDebtReminderMessage(group: GroupedMstDebtSummar
     `Bên em xin gửi bảng đối chiếu tổng công nợ hiện tại của ${group.ten_cty} (MST: ${group.mst}):\n` +
     `${bodyLines.join('\n')}\n` +
     `=> Số tiền cần thanh toán (chưa thuế): ${formatFee(amountBeforeVat)} VNĐ.\n` +
-    `=> Thuế GTGT (8%): ${formatFee(vat8)} VNĐ.\n` +
     `=> Tổng cộng số tiền cần thanh toán (đã bao gồm thuế 8%): ${formatFee(totalWithVat)} VNĐ.\n` +
     invoiceSection +
     `Nhờ Anh/Chị kiểm tra và sắp xếp chuyển khoản giúp bên em nhé. Trân trọng cảm ơn!`
