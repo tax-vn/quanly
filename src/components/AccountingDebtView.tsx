@@ -1855,7 +1855,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                                               </tr>
                                               <tr>
                                                 <td colSpan={4} className="py-1.5 px-3 text-right text-[#475569]">
-                                                  Thuế GTGT (8%):
+                                                  Thuế (8%):
                                                 </td>
                                                 <td className="py-1.5 px-3 text-right font-mono tabular-nums font-medium text-[#0F172A]">
                                                   {formatFee(vat8)}
