@@ -1014,7 +1014,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="flex-1 flex flex-col space-y-4">
       {/* Shared free-text Token storage location suggestions */}
       <datalist id="token-location-datalist">
         {tokenLocationSuggestions.map((loc) => (
@@ -1137,7 +1137,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
       </div>
 
       {/* Main Panel */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+      <div className="flex-1 min-h-[440px] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
         {/* Mode Tabs & Actions */}
         <div className="px-4 sm:px-5 pt-3.5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3 bg-[#F8FAFC]/70">
           <div className="flex items-center gap-1 overflow-x-auto">
@@ -1650,9 +1650,9 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                   </div>
                 )}
 
-                <div className="overflow-x-auto">
+                <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-280px)]">
                   <table className="w-full text-left border-collapse">
-                    <thead>
+                    <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
                       <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                         <th className="py-2.5 pl-4 pr-1 w-8 text-center">
                           <input
@@ -2337,9 +2337,9 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                   </div>
                 )}
 
-                <div className="overflow-x-auto">
+                <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-280px)]">
                   <table className="w-full text-left border-collapse">
-                    <thead>
+                    <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
                       <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                         <th className="py-2.5 pl-4 pr-1 w-9 text-center">
                           <input
@@ -2622,9 +2622,9 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-280px)]">
                 <table className="w-full text-left border-collapse">
-                  <thead>
+                  <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
                     <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                       <th className="py-2.5 px-4 whitespace-nowrap">
                         <button

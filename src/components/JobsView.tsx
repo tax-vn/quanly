@@ -342,7 +342,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   };
 
   return (
-    <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
+    <div className="flex-1 min-h-[calc(100vh-96px)] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
       {/* Toolbar */}
       <div className="p-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
         {/* Search Input */}
@@ -675,7 +675,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
       })()}
 
       {/* Data Table */}
-      <div className="overflow-x-auto max-h-[calc(100vh-250px)] overflow-y-auto">
+      <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-195px)]">
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 z-10 bg-[#F8FAFC] border-b border-[#E2E8F0]">
             <tr className="text-[12px] font-semibold text-[#475569]">
@@ -866,7 +866,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                   <td className="py-3 px-3 font-mono tabular-nums font-medium text-[#1D4ED8] whitespace-nowrap">
                     {row.mst}
                   </td>
-                  <td className="py-3 px-3 font-medium text-[#0F172A] min-w-[200px] max-w-[280px]">
+                  <td className="py-3 px-3 font-medium text-[#0F172A] min-w-[220px] max-w-[340px]">
                     <div className="line-clamp-2" title={row.ten_cty}>
                       {row.ten_cty}
                     </div>
@@ -928,7 +928,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                       </div>
                     )}
                   </td>
-                  <td className="py-3 px-3 text-[#334155] min-w-[220px] max-w-[320px] leading-snug">
+                  <td className="py-3 px-3 text-[#334155] min-w-[240px] max-w-[380px] leading-snug">
                     {row.noi_dung || '—'}
                   </td>
                   <td className="py-3 px-3 text-right font-mono tabular-nums whitespace-nowrap">
@@ -948,7 +948,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
                       </div>
                     )}
                   </td>
-                  <td className="py-3 px-3 text-xs text-[#64748B] min-w-[160px] max-w-[240px] leading-snug">
+                  <td className="py-3 px-3 text-xs text-[#64748B] min-w-[180px] max-w-[280px] leading-snug">
                     <div>{row.ghi_chu || (row.ghi_chu_no ? '' : '—')}</div>
                     {row.ghi_chu_no && (
                       <div className="mt-0.5 text-[11px] font-medium text-[#BE123C]">

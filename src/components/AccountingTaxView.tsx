@@ -512,7 +512,7 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="flex-1 flex flex-col space-y-4">
       {/* Period Selector & Statutory Deadline Banner */}
       <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2.5">
@@ -672,7 +672,7 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
       </div>
 
       {/* Main Matrix Card */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+      <div className="flex-1 min-h-[440px] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
         {/* Toolbar */}
         <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5 flex-1 min-w-[240px]">
@@ -901,9 +901,9 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-290px)]">
             <table className="w-full text-left border-collapse">
-              <thead>
+              <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
                 <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                   <th className="py-3 px-4 min-w-[260px]">Doanh nghiệp & Token</th>
                   <th className="py-3 px-2.5 whitespace-nowrap text-center">Kỳ / NV</th>

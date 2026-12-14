@@ -229,7 +229,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
   };
 
   return (
-    <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
+    <div className="flex-1 min-h-[calc(100vh-96px)] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
       {/* Toolbar */}
       <div className="p-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[240px] max-w-md">
@@ -484,7 +484,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
       })()}
 
       {/* Data Table */}
-      <div className="overflow-x-auto max-h-[calc(100vh-250px)] overflow-y-auto">
+      <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-195px)]">
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 z-10 bg-[#F8FAFC] border-b border-[#E2E8F0]">
             <tr className="text-[12px] font-semibold text-[#475569]">
@@ -671,7 +671,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
                   <td className="py-3 px-3 font-mono tabular-nums font-medium text-[#1D4ED8] whitespace-nowrap">
                     {row.mst}
                   </td>
-                  <td className="py-3 px-3 font-medium text-[#0F172A] min-w-[220px] max-w-[300px]">
+                  <td className="py-3 px-3 font-medium text-[#0F172A] min-w-[240px] max-w-[380px]">
                     <div className="line-clamp-2" title={row.ten_cty}>
                       {row.ten_cty}
                     </div>
@@ -688,7 +688,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
                   <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-[#0F172A] whitespace-nowrap">
                     {formatFee(row.phi)}
                   </td>
-                  <td className="py-3 px-3 text-xs text-[#64748B] min-w-[180px] max-w-[260px] leading-snug">
+                  <td className="py-3 px-3 text-xs text-[#64748B] min-w-[200px] max-w-[320px] leading-snug">
                     {row.ghichu || '—'}
                   </td>
                   <td className="py-3 px-3 whitespace-nowrap">

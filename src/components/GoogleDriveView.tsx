@@ -655,7 +655,7 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
     activeDriveEmail.toLowerCase() !== userEmail.toLowerCase();
 
   return (
-    <div className="space-y-4">
+    <div className="flex-1 flex flex-col space-y-4">
       {/* Hidden File Input */}
       <input
         ref={uploadInputRef}
@@ -805,7 +805,7 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
       </div>
 
       {/* Main Drive Browser Card */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+      <div className="flex-1 min-h-[440px] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
         {/* Breadcrumb + Search + Filters */}
         <div className="p-4 border-b border-[#E2E8F0] space-y-3 bg-[#F8FAFC]/60">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -955,9 +955,9 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
         )}
 
         {/* File Table */}
-        <div className="overflow-x-auto">
+        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-280px)]">
           <table className="w-full text-left border-collapse">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
               <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                 <th className="py-2.5 pl-4 pr-2 w-9">
                   <button

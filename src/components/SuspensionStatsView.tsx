@@ -440,7 +440,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="flex-1 flex flex-col space-y-4">
       {/* KPI Summary Strip */}
       <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
@@ -540,7 +540,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
       </div>
 
       {/* Main Analytics Table Card */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
+      <div className="flex-1 min-h-[420px] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
         {/* Toolbar */}
         <div className="p-4 border-b border-[#E2E8F0] space-y-3">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -680,9 +680,9 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
         </div>
 
         {/* Table Body */}
-        <div className="overflow-x-auto">
+        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-260px)]">
           <table className="w-full text-left border-collapse">
-            <thead>
+            <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
               <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-[#64748B] tracking-wide">
                 <th className="py-2.5 pl-4 pr-1 w-9" aria-label="Mở rộng" />
                 <th className="py-2.5 px-3 whitespace-nowrap">

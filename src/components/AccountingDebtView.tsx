@@ -734,7 +734,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="flex-1 flex flex-col space-y-4">
       {/* 5 Dual-sided TK 131 KPI Summary Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3.5">
         <button
@@ -856,7 +856,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       </div>
 
       {/* Main Debt Ledger Card */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+      <div className="flex-1 min-h-[440px] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
         {/* Top Action Bar */}
         <div className="px-4 sm:px-5 py-3.5 border-b border-[#E2E8F0] bg-[#F8FAFC]/70 flex flex-wrap items-center justify-between gap-3">
           {/* View Mode Toggle */}
@@ -1199,9 +1199,9 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                   </div>
                 )}
 
-                <div className="overflow-x-auto">
+                <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-290px)]">
                   <table className="w-full text-left border-collapse">
-                    <thead>
+                    <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
                       <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                         <th className="py-2.5 pl-4 pr-1 w-8 text-center">
                           {selectableFilteredDebts.length > 0 && (
@@ -1471,7 +1471,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                       );
                     })}
                   </tbody>
-                  <tfoot className="bg-[#F8FAFC] border-t border-[#E2E8F0]">
+                  <tfoot className="sticky bottom-0 z-10 bg-[#F8FAFC] border-t-2 border-[#CBD5E1]">
                     {(() => {
                       const sumFee = filteredItems.reduce((s, i) => s + i.tong_phi, 0);
                       const sumPaid = filteredItems.reduce((s, i) => s + i.da_thu, 0);
@@ -1529,9 +1529,9 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                 </p>
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-290px)]">
                 <table className="w-full text-left border-collapse">
-                  <thead>
+                  <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
                     <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
                       <th className="py-2.5 pl-4 pr-2 w-8" />
                       <th className="py-2.5 px-3 whitespace-nowrap">MST / Doanh nghiệp</th>
@@ -1886,7 +1886,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                       );
                     })}
                   </tbody>
-                  <tfoot className="bg-[#F8FAFC] border-t border-[#E2E8F0]">
+                  <tfoot className="sticky bottom-0 z-10 bg-[#F8FAFC] border-t-2 border-[#CBD5E1]">
                     {(() => {
                       const sumAccountingNet = groupedByMst.reduce(
                         (s, g) => s + g.accountingRemainingDebt,

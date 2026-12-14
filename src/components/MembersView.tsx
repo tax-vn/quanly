@@ -65,7 +65,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
   };
 
   return (
-    <div className="space-y-5">
+    <div className="flex-1 flex flex-col space-y-4">
       {/* Add Member Form */}
       <div className="bg-white border border-[#E2E8F0] rounded-xl p-5">
         <div className="mb-4">
@@ -139,7 +139,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
       </div>
 
       {/* Members List */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+      <div className="flex-1 bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
         <div className="px-5 py-4 border-b border-[#E2E8F0] flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <Users className="w-4 h-4 text-[#1D4ED8]" />
@@ -152,7 +152,7 @@ export const MembersView: React.FC<MembersViewProps> = ({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
+        <div className="flex-1 overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead className="bg-[#F8FAFC] border-b border-[#E2E8F0]">
               <tr className="text-[12px] font-semibold text-[#475569]">

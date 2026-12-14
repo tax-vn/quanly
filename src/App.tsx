@@ -2557,7 +2557,7 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract */}
-        <header className="h-16 app-surface border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
+        <header className="h-16 app-surface border-b border-[#E2E8F0] px-3 sm:px-4 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -2614,7 +2614,7 @@ export default function App() {
         </header>
 
         {/* Main Viewport */}
-        <main className="flex-1 p-4 sm:p-6 max-w-[1680px] w-full mx-auto">
+        <main className="flex-1 min-h-0 flex flex-col p-3 sm:p-4 w-full">
           <Suspense fallback={<ViewLoadingFallback />}>
           {activeView === 'dashboard' && firebaseStorageStats && (
             <DashboardView

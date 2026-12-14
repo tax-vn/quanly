@@ -87,8 +87,8 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
   const hasFilters = Boolean(search || actionFilter !== 'all' || moduleFilter !== 'all');
 
   return (
-    <div className="space-y-4">
-      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden">
+    <div className="flex-1 flex flex-col space-y-4">
+      <div className="flex-1 min-h-[calc(100vh-96px)] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
         {/* Toolbar */}
         <div className="p-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[240px] max-w-md">
@@ -151,7 +151,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
         </div>
 
         {/* Table */}
-        <div className="overflow-x-auto max-h-[calc(100vh-280px)] overflow-y-auto">
+        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-220px)]">
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10 bg-[#F8FAFC] border-b border-[#E2E8F0]">
               <tr className="text-[12px] font-semibold text-[#475569]">
@@ -237,7 +237,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
         </div>
 
         {/* Footer note */}
-        <div className="px-4 py-3 bg-[#F8FAFC] border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
+        <div className="mt-auto shrink-0 px-4 py-3 bg-[#F8FAFC] border-t border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B]">
           <span className="inline-flex items-center gap-1.5">
             <Lock className="w-3.5 h-3.5 text-[#16A34A]" />
             Lịch sử được khóa bất biến trên máy chủ Google (chỉ ghi mới, không ai có thể sửa hoặc xóa).

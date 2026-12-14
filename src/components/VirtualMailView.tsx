@@ -1799,7 +1799,7 @@ export const VirtualMailView: React.FC<VirtualMailViewProps> = ({
       </div>
 
       {/* 3-Column Professional Mail Workspace */}
-      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 lg:h-[calc(100vh-206px)] min-h-[620px]">
+      <div className="bg-white border border-[#E2E8F0] rounded-xl overflow-hidden grid grid-cols-1 lg:grid-cols-12 lg:h-[calc(100vh-176px)] min-h-[620px]">
         {/* COLUMN 1: Shared Office Mailbox Directory */}
         <section
           aria-label="Danh bạ hòm thư chung"
