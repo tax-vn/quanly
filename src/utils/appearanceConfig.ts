@@ -122,6 +122,13 @@ export const FONT_OPTIONS: FontOption[] = [
     tagline: 'Chân chữ trang trọng, cổ điển',
     cssFamily: '"Noto Serif", Georgia, "Times New Roman", serif',
   },
+  {
+    key: 'system',
+    label: 'Font hệ thống',
+    tagline: 'Gọn nhẹ theo máy tính / điện thoại (Segoe UI, SF Pro)',
+    cssFamily:
+      'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif',
+  },
 ];
 
 export interface FontSizeOption {
@@ -161,6 +168,7 @@ const VALID_FONTS: FontFamilyKey[] = [
   'lexend',
   'nunito_sans',
   'noto_serif',
+  'system',
 ];
 const VALID_FONT_SIZES: FontSizeKey[] = ['sm', 'base', 'lg', 'xl'];
 const VALID_LOGO_MODES: LogoDisplayMode[] = ['icon_and_text', 'logo_only'];

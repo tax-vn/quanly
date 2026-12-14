@@ -234,7 +234,7 @@ service cloud.firestore {
         data.bgColor is string && data.bgColor.size() == 7 && data.bgColor.matches('^#[0-9A-Fa-f]{6}$') &&
         data.surfaceColor is string && data.surfaceColor.size() == 7 && data.surfaceColor.matches('^#[0-9A-Fa-f]{6}$') &&
         data.sidebarColor is string && data.sidebarColor.size() == 7 && data.sidebarColor.matches('^#[0-9A-Fa-f]{6}$') &&
-        data.fontFamily in ['plus_jakarta', 'be_vietnam', 'manrope', 'lexend', 'noto_serif', 'nunito_sans'] &&
+        data.fontFamily in ['plus_jakarta', 'be_vietnam', 'manrope', 'lexend', 'noto_serif', 'nunito_sans', 'system'] &&
         data.fontSize in ['sm', 'base', 'lg', 'xl'] &&
         data.brandName is string && data.brandName.size() <= 80 &&
         data.brandSubtitle is string && data.brandSubtitle.size() <= 140 &&

@@ -281,7 +281,8 @@ export type FontFamilyKey =
   | 'manrope'
   | 'lexend'
   | 'nunito_sans'
-  | 'noto_serif';
+  | 'noto_serif'
+  | 'system';
 
 export type FontSizeKey = 'sm' | 'base' | 'lg' | 'xl';
 
