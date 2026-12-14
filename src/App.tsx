@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
@@ -10,7 +10,7 @@ import {
   query,
   Timestamp,
 } from 'firebase/firestore';
-import { Menu, Plus, ShieldCheck } from 'lucide-react';
+import { Menu, Palette, Plus, ShieldCheck } from 'lucide-react';
 import {
   AccountingClient,
   AccountingClientStatus,
@@ -21,6 +21,7 @@ import {
   AccountingTaxItem,
   AccountingWebAccount,
   AllowedMember,
+  AppearanceSettings,
   AuditAction,
   AuditLogRecord,
   AuditModule,
@@ -88,6 +89,7 @@ import {
   RestoreBackupResult,
   restoreSystemBackupToFirestore,
   saveAccountingDebtDoc,
+  saveAppearanceSettingsDoc,
   saveEmailArchiveDoc,
   saveSmtpDevSettingsDoc,
   syncVirtualMailboxesBatch,
@@ -102,6 +104,13 @@ import {
   upsertAccountingTaxFilingDoc,
   upsertVirtualMailboxDoc,
 } from './utils/firestoreService';
+import {
+  applyAppearanceToDocument,
+  DEFAULT_APPEARANCE_SETTINGS,
+  loadCachedAppearanceSettings,
+  sanitizeAppearanceSettings,
+  saveCachedAppearanceSettings,
+} from './utils/appearanceConfig';
 import { formatFee, getDeadlineInfo, isDebtProgress } from './utils/formatters';
 import { formatBytes } from './utils/smtpDevApi';
 import { computeFirebaseStorageStats } from './utils/storageStats';
@@ -144,6 +153,7 @@ import { SuspensionModal } from './components/SuspensionModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ToastContainer } from './components/ToastContainer';
 import { LoginScreen } from './components/LoginScreen';
+import { AppearanceSettingsDrawer } from './components/AppearanceSettingsDrawer';
 
 function tsToMs(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -239,6 +249,23 @@ export default function App() {
   const [accountingClientModalTab, setAccountingClientModalTab] = useState<
     'general' | 'token' | 'accounts'
   >('general');
+
+  const [appearanceDrawerOpen, setAppearanceDrawerOpen] = useState(false);
+  const appearanceDrawerOpenRef = useRef(false);
+  const [savedAppearance, setSavedAppearance] = useState<AppearanceSettings>(
+    loadCachedAppearanceSettings
+  );
+  const [activeAppearance, setActiveAppearance] = useState<AppearanceSettings>(
+    loadCachedAppearanceSettings
+  );
+
+  useEffect(() => {
+    appearanceDrawerOpenRef.current = appearanceDrawerOpen;
+  }, [appearanceDrawerOpen]);
+
+  useEffect(() => {
+    applyAppearanceToDocument(activeAppearance);
+  }, [activeAppearance]);
 
   const [dialog, setDialog] = useState<DialogState>({
     isOpen: false,
@@ -545,6 +572,27 @@ export default function App() {
       }
     );
 
+    const appearanceSettingsRef = doc(db, 'appSettings', 'appearance');
+    const unsubAppearanceSettings = onSnapshot(
+      appearanceSettingsRef,
+      (snap) => {
+        const next = snap.exists()
+          ? sanitizeAppearanceSettings({
+              ...(snap.data() as Partial<AppearanceSettings>),
+              updatedAtMs: tsToMs(snap.data().updatedAt),
+            })
+          : DEFAULT_APPEARANCE_SETTINGS;
+        setSavedAppearance(next);
+        saveCachedAppearanceSettings(next);
+        if (!appearanceDrawerOpenRef.current) {
+          setActiveAppearance(next);
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, 'appSettings/appearance');
+      }
+    );
+
     const mailboxesQuery = query(
       collection(db, 'virtualMailboxes'),
       orderBy('updatedAt', 'desc'),
@@ -779,6 +827,7 @@ export default function App() {
       unsubSusp();
       unsubLogs();
       unsubSmtpSettings();
+      unsubAppearanceSettings();
       unsubMailboxes();
       unsubSavedEmails();
       unsubAccountingClients();
@@ -2252,10 +2301,32 @@ export default function App() {
     }
   };
 
+  const handleSaveAppearance = async (next: AppearanceSettings) => {
+    if (!user) return;
+    try {
+      const saved = await saveAppearanceSettingsDoc(user, next);
+      setSavedAppearance(saved);
+      setActiveAppearance(saved);
+      saveCachedAppearanceSettings(saved);
+      pushToast(
+        'Đã lưu giao diện & thương hiệu mới',
+        'success',
+        'Cài đặt đã đồng bộ cho toàn bộ văn phòng.'
+      );
+    } catch (err) {
+      pushToast(
+        'Không thể lưu cài đặt giao diện',
+        'error',
+        err instanceof Error ? err.message.slice(0, 160) : undefined
+      );
+      throw err;
+    }
+  };
+
   // Auth Gate Renders
   if (!authReady || (user && accessStatus === 'checking')) {
     return (
-      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+      <div className="min-h-screen app-canvas flex items-center justify-center p-6">
         <div className="text-center space-y-3">
           <div className="w-8 h-8 border-2 border-[#1D4ED8] border-t-transparent rounded-full animate-spin mx-auto" />
           <p className="text-xs font-medium text-[#475569]">
@@ -2270,6 +2341,7 @@ export default function App() {
     return (
       <LoginScreen
         mode="unauthenticated"
+        appearance={activeAppearance}
         authError={authError}
         isSigningIn={isSigningIn}
         onGoogleSignIn={handleGoogleSignIn}
@@ -2283,6 +2355,7 @@ export default function App() {
     return (
       <LoginScreen
         mode="unauthorized"
+        appearance={activeAppearance}
         userEmail={user.email}
         userName={user.displayName}
         isSigningIn={false}
@@ -2360,10 +2433,12 @@ export default function App() {
   const currentMeta = pageMeta[activeView];
 
   return (
-    <div className="min-h-screen flex bg-[#F8FAFC] text-[#0F172A]">
+    <div className="min-h-screen flex app-canvas text-[#0F172A]">
       <Sidebar
         activeView={activeView}
         onSelectView={setActiveView}
+        appearance={activeAppearance}
+        onOpenAppearance={() => setAppearanceDrawerOpen(true)}
         jobsCount={jobs.length}
         suspensionsCount={suspensions.length}
         suspensionStatsCount={suspensionStatsOverview.mstCount}
@@ -2390,7 +2465,7 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Bar Contract */}
-        <header className="h-16 bg-white border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
+        <header className="h-16 app-surface border-b border-[#E2E8F0] px-4 sm:px-6 flex items-center justify-between gap-4 sticky top-0 z-20 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -2404,8 +2479,8 @@ export default function App() {
               aria-label="Vị trí trang"
               className="flex items-center gap-2 text-sm min-w-0"
             >
-              <span className="hidden sm:inline text-[#64748B] whitespace-nowrap">
-                Quản lý hồ sơ
+              <span className="hidden sm:inline text-[#64748B] whitespace-nowrap truncate max-w-[200px]">
+                {activeAppearance.brandName}
               </span>
               <span className="hidden sm:inline text-[#CBD5E1]" aria-hidden="true">
                 /
@@ -2416,11 +2491,22 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
             <span className="hidden md:inline-flex items-center gap-1.5 text-xs text-[#16A34A] font-medium whitespace-nowrap">
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
               <span>Đồng bộ trực tiếp</span>
             </span>
+
+            <button
+              type="button"
+              onClick={() => setAppearanceDrawerOpen(true)}
+              title="Tùy chỉnh màu nền, font chữ, cỡ chữ, Logo & Icon thương hiệu"
+              aria-label="Tùy chỉnh giao diện và thương hiệu"
+              className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-[#334155] hover:text-[#1D4ED8] bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap shrink-0"
+            >
+              <Palette className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Giao diện</span>
+            </button>
 
             {currentMeta.primaryLabel && currentMeta.onPrimary && (
               <button
@@ -2770,6 +2856,15 @@ export default function App() {
           setEditingAccountingClient(null);
         }}
         onSave={handleSaveAccountingClient}
+      />
+
+      <AppearanceSettingsDrawer
+        isOpen={appearanceDrawerOpen}
+        savedSettings={savedAppearance}
+        onPreviewChange={setActiveAppearance}
+        onSave={handleSaveAppearance}
+        onClose={() => setAppearanceDrawerOpen(false)}
+        onNotify={pushToast}
       />
 
       <ConfirmDialog dialog={dialog} onClose={closeDialog} />

@@ -207,6 +207,46 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
+    function isValidBrandImageValue(val) {
+      return val is string &&
+        val.size() <= 65000 &&
+        (
+          val == '' ||
+          (val.size() <= 2000 && val.matches('^https://.+$')) ||
+          val.matches('^data:image/(png|jpeg|jpg|webp|svg[+]xml|x-icon|vnd[.]microsoft[.]icon);base64,[A-Za-z0-9+/=]+$')
+        );
+    }
+
+    function isValidAppearanceSettingsData(data) {
+      return data.keys().hasAll([
+          'bgPreset', 'bgColor', 'surfaceColor', 'sidebarColor',
+          'fontFamily', 'fontSize', 'brandName', 'brandSubtitle',
+          'logoDisplayMode', 'brandLogoUrl', 'brandIconUrl',
+          'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'bgPreset', 'bgColor', 'surfaceColor', 'sidebarColor',
+          'fontFamily', 'fontSize', 'brandName', 'brandSubtitle',
+          'logoDisplayMode', 'brandLogoUrl', 'brandIconUrl',
+          'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.bgPreset in ['slate', 'white', 'blue', 'mint', 'warm', 'mist', 'custom'] &&
+        data.bgColor is string && data.bgColor.size() == 7 && data.bgColor.matches('^#[0-9A-Fa-f]{6}$') &&
+        data.surfaceColor is string && data.surfaceColor.size() == 7 && data.surfaceColor.matches('^#[0-9A-Fa-f]{6}$') &&
+        data.sidebarColor is string && data.sidebarColor.size() == 7 && data.sidebarColor.matches('^#[0-9A-Fa-f]{6}$') &&
+        data.fontFamily in ['plus_jakarta', 'be_vietnam', 'manrope', 'lexend', 'noto_serif', 'nunito_sans'] &&
+        data.fontSize in ['sm', 'base', 'lg', 'xl'] &&
+        data.brandName is string && data.brandName.size() <= 80 &&
+        data.brandSubtitle is string && data.brandSubtitle.size() <= 140 &&
+        data.logoDisplayMode in ['icon_and_text', 'logo_only'] &&
+        isValidBrandImageValue(data.brandLogoUrl) &&
+        isValidBrandImageValue(data.brandIconUrl) &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.updatedByEmail is string && data.updatedByEmail.lower() == request.auth.token.email.lower() &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
     function isValidVirtualMailboxData(data) {
       return data.keys().hasAll([
           'address', 'prefix', 'domain', 'accountId', 'inboxId',
@@ -588,35 +628,56 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // --- Collection 5: Admin-Managed App Settings (SMTP.dev Config) ---
+    // --- Collection 5: App Settings (SMTP.dev Config + Workspace Appearance & Branding) ---
     match /appSettings/{settingId} {
       allow get: if isVerifiedUser() &&
         isValidId(settingId) &&
-        settingId == 'smtpDev' &&
+        (settingId == 'smtpDev' || settingId == 'appearance') &&
         isOfficeMember();
 
       allow list: if false;
 
       allow create: if isVerifiedUser() &&
-        isValidId(settingId) &&
-        settingId == 'smtpDev' &&
-        isValidSmtpSettingsData(incoming()) &&
-        isAdmin();
+        isValidId(settingId) && (
+          (
+            settingId == 'smtpDev' &&
+            isValidSmtpSettingsData(incoming()) &&
+            isAdmin()
+          ) || (
+            settingId == 'appearance' &&
+            isValidAppearanceSettingsData(incoming()) &&
+            isOfficeMember()
+          )
+        );
 
       allow update: if isVerifiedUser() &&
-        isValidId(settingId) &&
-        settingId == 'smtpDev' &&
-        isValidSmtpSettingsData(incoming()) &&
-        isAdmin() &&
-        incoming().diff(existing()).affectedKeys().hasOnly([
-          'apiKey', 'brevoApiKey', 'brevoProxyUrl', 'defaultDomain', 'defaultPassword',
-          'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
-        ]);
+        isValidId(settingId) && (
+          (
+            settingId == 'smtpDev' &&
+            isValidSmtpSettingsData(incoming()) &&
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'apiKey', 'brevoApiKey', 'brevoProxyUrl', 'defaultDomain', 'defaultPassword',
+              'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+            ])
+          ) || (
+            settingId == 'appearance' &&
+            isValidAppearanceSettingsData(incoming()) &&
+            isOfficeMember() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'bgPreset', 'bgColor', 'surfaceColor', 'sidebarColor',
+              'fontFamily', 'fontSize', 'brandName', 'brandSubtitle',
+              'logoDisplayMode', 'brandLogoUrl', 'brandIconUrl',
+              'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+            ])
+          )
+        );
 
       allow delete: if isVerifiedUser() &&
-        isValidId(settingId) &&
-        settingId == 'smtpDev' &&
-        isAdmin();
+        isValidId(settingId) && (
+          (settingId == 'smtpDev' && isAdmin()) ||
+          (settingId == 'appearance' && isOfficeMember())
+        );
     }
 
     // --- Collection 6: Shared Office Virtual Mailboxes ---

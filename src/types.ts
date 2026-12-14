@@ -273,6 +273,37 @@ export interface SmtpDevSettings {
   updatedAtMs?: number;
 }
 
+export type BgPresetKey = 'slate' | 'white' | 'blue' | 'mint' | 'warm' | 'mist' | 'custom';
+
+export type FontFamilyKey =
+  | 'plus_jakarta'
+  | 'be_vietnam'
+  | 'manrope'
+  | 'lexend'
+  | 'nunito_sans'
+  | 'noto_serif';
+
+export type FontSizeKey = 'sm' | 'base' | 'lg' | 'xl';
+
+export type LogoDisplayMode = 'icon_and_text' | 'logo_only';
+
+export interface AppearanceSettings {
+  bgPreset: BgPresetKey;
+  bgColor: string;
+  surfaceColor: string;
+  sidebarColor: string;
+  fontFamily: FontFamilyKey;
+  fontSize: FontSizeKey;
+  brandName: string;
+  brandSubtitle: string;
+  logoDisplayMode: LogoDisplayMode;
+  brandLogoUrl: string;
+  brandIconUrl: string;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
+}
+
 export interface VirtualMailbox {
   docId: string;
   address: string;

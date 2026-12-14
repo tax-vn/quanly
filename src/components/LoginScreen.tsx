@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { Copy, Check, LogOut, RefreshCw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { BOOTSTRAP_ADMIN_EMAIL } from '../firebase';
+import { AppearanceSettings } from '../types';
+import { DEFAULT_BRAND_SUBTITLE } from '../utils/appearanceConfig';
 import { GoogleSignInButton } from './GoogleSignInButton';
-import { BrandLogo } from './BrandLogo';
+import { BrandLockup } from './BrandLogo';
 
 interface LoginScreenProps {
   mode: 'unauthenticated' | 'unauthorized';
+  appearance: AppearanceSettings;
   userEmail?: string | null;
   userName?: string | null;
   authError?: string | null;
@@ -17,6 +20,7 @@ interface LoginScreenProps {
 
 export const LoginScreen: React.FC<LoginScreenProps> = ({
   mode,
+  appearance,
   userEmail,
   userName,
   authError,
@@ -36,19 +40,22 @@ export const LoginScreen: React.FC<LoginScreenProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-[#F8FAFC] flex flex-col items-center justify-center p-5">
-      <div className="w-full max-w-md bg-white border border-[#E2E8F0] rounded-xl p-7 sm:p-8 space-y-6">
+    <div className="min-h-screen app-canvas flex flex-col items-center justify-center p-5">
+      <div className="w-full max-w-md app-surface border border-[#E2E8F0] rounded-xl p-7 sm:p-8 space-y-6">
         {/* Brand Header */}
-        <div className="flex items-center gap-3">
-          <BrandLogo className="w-10 h-10" />
-          <div>
-            <h1 className="text-base font-bold text-[#0F172A] tracking-tight">
-              Hồ Sơ Doanh Nghiệp
-            </h1>
+        <div className="space-y-1.5">
+          <BrandLockup
+            brandName={appearance.brandName}
+            brandLogoUrl={appearance.brandLogoUrl}
+            brandIconUrl={appearance.brandIconUrl}
+            logoDisplayMode={appearance.logoDisplayMode}
+            size="login"
+          />
+          {(appearance.brandSubtitle || DEFAULT_BRAND_SUBTITLE) && (
             <p className="text-xs text-[#64748B]">
-              Hệ thống quản lý công việc & tạm ngưng nội bộ
+              {appearance.brandSubtitle || DEFAULT_BRAND_SUBTITLE}
             </p>
-          </div>
+          )}
         </div>
 
         <div className="border-t border-[#E2E8F0]" />

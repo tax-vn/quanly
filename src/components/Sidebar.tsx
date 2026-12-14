@@ -11,17 +11,20 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
+  Palette,
   ShieldCheck,
   Users,
   Wallet,
   X,
 } from 'lucide-react';
-import { MemberRole, ViewKey } from '../types';
-import { BrandLogo } from './BrandLogo';
+import { AppearanceSettings, MemberRole, ViewKey } from '../types';
+import { BrandLockup } from './BrandLogo';
 
 interface SidebarProps {
   activeView: ViewKey;
   onSelectView: (view: ViewKey) => void;
+  appearance: AppearanceSettings;
+  onOpenAppearance: () => void;
   jobsCount: number;
   suspensionsCount: number;
   suspensionStatsCount: number;
@@ -46,6 +49,8 @@ interface SidebarProps {
 export const Sidebar: React.FC<SidebarProps> = ({
   activeView,
   onSelectView,
+  appearance,
+  onOpenAppearance,
   jobsCount,
   suspensionsCount,
   suspensionStatsCount,
@@ -236,15 +241,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const initials = (userName || userEmail || 'U').slice(0, 1).toUpperCase();
 
   const sidebarContent = (
-    <div className="flex flex-col h-full bg-white border-r border-[#E2E8F0]">
+    <div className="flex flex-col h-full app-sidebar border-r border-[#E2E8F0]">
       {/* Brand Header */}
       <div className="h-16 px-5 flex items-center justify-between border-b border-[#E2E8F0] shrink-0">
-        <div className="flex items-center gap-2.5 min-w-0">
-          <BrandLogo className="w-8 h-8" />
-          <span className="text-[15px] font-bold tracking-tight text-[#0F172A] truncate whitespace-nowrap">
-            Hồ Sơ Doanh Nghiệp
-          </span>
-        </div>
+        <BrandLockup
+          brandName={appearance.brandName}
+          brandLogoUrl={appearance.brandLogoUrl}
+          brandIconUrl={appearance.brandIconUrl}
+          logoDisplayMode={appearance.logoDisplayMode}
+          size="sidebar"
+        />
         <button
           type="button"
           onClick={onCloseMobile}
@@ -276,9 +282,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
         <div className="space-y-1">
           <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[#64748B]">
-            An toàn & Quản trị
+            An toàn &amp; Quản trị
           </div>
           {securityItems.map(renderNavButton)}
+          <button
+            type="button"
+            onClick={() => {
+              onCloseMobile();
+              onOpenAppearance();
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13.5px] text-[#334155] font-medium hover:bg-[#F8FAFC] hover:text-[#1D4ED8] transition-colors duration-150"
+          >
+            <span className="flex items-center gap-2.5 min-w-0">
+              <Palette className="w-[18px] h-[18px] shrink-0" />
+              <span className="truncate whitespace-nowrap">Giao diện &amp; Thương hiệu</span>
+            </span>
+          </button>
         </div>
       </nav>
 

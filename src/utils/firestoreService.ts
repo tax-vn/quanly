@@ -18,6 +18,7 @@ import {
   AccountingTaxItem,
   AccountingWebAccount,
   AccountingWebAccountGroup,
+  AppearanceSettings,
   AuditAction,
   AuditModule,
   JobProgress,
@@ -37,6 +38,7 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../firebase';
+import { sanitizeAppearanceSettings } from './appearanceConfig';
 import { formatFee, getEffectiveProgress, isDebtProgress, parseFee } from './formatters';
 import {
   estimateBytes,
@@ -661,6 +663,45 @@ export async function saveSmtpDevSettingsDoc(
       ? `Cập nhật kết nối SMTP.dev & Brevo gửi mail thật (tên miền: ${cleanDomain})`
       : `Cập nhật cấu hình kết nối SMTP.dev (tên miền mặc định: ${cleanDomain})`,
   });
+}
+
+// --- WORKSPACE APPEARANCE & CUSTOM BRANDING (OFFICE MEMBER READ/WRITE) ---
+export async function saveAppearanceSettingsDoc(
+  user: User,
+  settings: AppearanceSettings
+): Promise<AppearanceSettings> {
+  const actor = getActorInfo(user);
+  const path = 'appSettings/appearance';
+  const clean = sanitizeAppearanceSettings(settings);
+
+  try {
+    await setDoc(doc(db, 'appSettings', 'appearance'), {
+      bgPreset: clean.bgPreset,
+      bgColor: clean.bgColor,
+      surfaceColor: clean.surfaceColor,
+      sidebarColor: clean.sidebarColor,
+      fontFamily: clean.fontFamily,
+      fontSize: clean.fontSize,
+      brandName: clean.brandName,
+      brandSubtitle: clean.brandSubtitle,
+      logoDisplayMode: clean.logoDisplayMode,
+      brandLogoUrl: clean.brandLogoUrl,
+      brandIconUrl: clean.brandIconUrl,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  return {
+    ...clean,
+    updatedByEmail: actor.email,
+    updatedByName: actor.name,
+    updatedAtMs: Date.now(),
+  };
 }
 
 // --- VIRTUAL MAIL: SHARED OFFICE MAILBOXES ---

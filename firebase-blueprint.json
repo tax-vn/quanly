@@ -746,6 +746,96 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "AppearanceSettings": {
+      "title": "AppearanceSettings",
+      "description": "Shared workspace appearance and custom brand settings (background color, font family, font size, brand name, logo and favicon icon) stored at appSettings/appearance.",
+      "type": "object",
+      "properties": {
+        "bgPreset": {
+          "type": "string",
+          "enum": ["slate", "white", "blue", "mint", "warm", "mist", "custom"],
+          "maxLength": 24,
+          "description": "Selected background color preset identifier."
+        },
+        "bgColor": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "maxLength": 7,
+          "description": "Canvas background hex color."
+        },
+        "surfaceColor": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "maxLength": 7,
+          "description": "Primary card/header surface hex color."
+        },
+        "sidebarColor": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$",
+          "maxLength": 7,
+          "description": "Sidebar navigation background hex color."
+        },
+        "fontFamily": {
+          "type": "string",
+          "enum": ["plus_jakarta", "be_vietnam", "manrope", "lexend", "noto_serif", "nunito_sans"],
+          "maxLength": 32,
+          "description": "Selected UI font family preset."
+        },
+        "fontSize": {
+          "type": "string",
+          "enum": ["sm", "base", "lg", "xl"],
+          "maxLength": 16,
+          "description": "Root UI typography scale preset."
+        },
+        "brandName": {
+          "type": "string",
+          "maxLength": 80,
+          "description": "Custom brand/office display name shown in sidebar, login screen, and page title."
+        },
+        "brandSubtitle": {
+          "type": "string",
+          "maxLength": 140,
+          "description": "Custom brand subtitle shown on the login screen."
+        },
+        "logoDisplayMode": {
+          "type": "string",
+          "enum": ["icon_and_text", "logo_only"],
+          "maxLength": 24,
+          "description": "Whether to render brand logo alongside brand name or as a standalone wide logo."
+        },
+        "brandLogoUrl": {
+          "type": "string",
+          "maxLength": 65000,
+          "description": "Custom brand logo HTTPS URL or compressed image data URL (empty string uses default SVG logo)."
+        },
+        "brandIconUrl": {
+          "type": "string",
+          "maxLength": 65000,
+          "description": "Custom brand favicon/square icon HTTPS URL or compressed image data URL (empty string uses default icon)."
+        },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "bgPreset",
+        "bgColor",
+        "surfaceColor",
+        "sidebarColor",
+        "fontFamily",
+        "fontSize",
+        "brandName",
+        "brandSubtitle",
+        "logoDisplayMode",
+        "brandLogoUrl",
+        "brandIconUrl",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -767,7 +857,7 @@
     },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/SmtpDevSettings" },
-      "description": "Admin-managed application integration settings (specifically appSettings/smtpDev) readable by verified office members."
+      "description": "Application settings documents: appSettings/smtpDev (admin-managed SMTP config) and appSettings/appearance (workspace UI theme, font, size, and custom brand logo/icon managed by office members)."
     },
     "/virtualMailboxes/{mailboxId}": {
       "schema": { "$ref": "#/entities/VirtualMailbox" },
