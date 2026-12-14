@@ -26,6 +26,7 @@ import {
   getHexLuminance,
   isValidBrandImageUrl,
   normalizeHexColor,
+  preloadAllPreviewFonts,
 } from '../utils/appearanceConfig';
 import { BrandLockup, BrandLogo } from './BrandLogo';
 
@@ -63,6 +64,7 @@ export const AppearanceSettingsDrawer: React.FC<AppearanceSettingsDrawerProps> =
 
   useEffect(() => {
     if (isOpen) {
+      preloadAllPreviewFonts();
       setDraft(savedSettings);
       setCustomHexInput(savedSettings.bgColor);
       setLogoUrlMode(false);

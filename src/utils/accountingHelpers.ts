@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import {
   AccountingClient,
   AccountingClientStatus,
@@ -24,6 +23,14 @@ import {
   parseFee,
   removeVietnameseTones,
 } from './formatters';
+
+let xlsxPromise: Promise<typeof import('xlsx')> | null = null;
+function loadXlsx(): Promise<typeof import('xlsx')> {
+  if (!xlsxPromise) {
+    xlsxPromise = import('xlsx');
+  }
+  return xlsxPromise;
+}
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
 
@@ -1088,7 +1095,7 @@ export async function parseAccountingExcelFile(
   file: File,
   existingClients: AccountingClient[]
 ): Promise<ExcelImportParseResult> {
-  const buffer = await file.arrayBuffer();
+  const [XLSX, buffer] = await Promise.all([loadXlsx(), file.arrayBuffer()]);
   const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
   const existingMap = new Map<string, AccountingClient>();
   for (const c of existingClients) {
@@ -1437,7 +1444,8 @@ export async function parseAccountingExcelFile(
   };
 }
 
-export function downloadAccountingExcelTemplate(): void {
+export async function downloadAccountingExcelTemplate(): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
 
   const clientsSheetData = [
@@ -1570,11 +1578,12 @@ export function downloadAccountingExcelTemplate(): void {
   XLSX.writeFile(wb, `Mau_Nhap_Khach_Hang_Ke_Toan_${getTodayIsoDate()}.xlsx`);
 }
 
-export function exportAccountingClientsExcel(
+export async function exportAccountingClientsExcel(
   clients: AccountingClient[],
   warningDays: TokenWarningDays,
   includePasswords: boolean
-): void {
+): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
 
   const clientRows = clients.map((c, idx) => {
@@ -1667,7 +1676,7 @@ export function exportAccountingClientsExcel(
   XLSX.writeFile(wb, `Khach_Hang_Ke_Toan_${getTodayIsoDate()}.xlsx`);
 }
 
-export function exportAccountingTaxExcel(
+export async function exportAccountingTaxExcel(
   periodLabel: string,
   columns: TaxColumnDef[],
   rows: Array<{
@@ -1675,7 +1684,8 @@ export function exportAccountingTaxExcel(
     filing: AccountingTaxFiling | null;
     tokenAlert: TokenExpiryAlert;
   }>
-): void {
+): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
   const data = rows.map((r, idx) => {
     const rowObj: Record<string, unknown> = {
@@ -1719,11 +1729,12 @@ export function exportAccountingTaxExcel(
   XLSX.writeFile(wb, `Tien_Do_Ke_Khai_${safeName}_${getTodayIsoDate()}.xlsx`);
 }
 
-export function exportAccountingDebtsExcel(
+export async function exportAccountingDebtsExcel(
   grouped: GroupedMstDebtSummary[],
   items: UnifiedDebtItem[],
   filterLabel: string
-): void {
+): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
 
   const summaryRows = grouped.map((g, idx) => ({
@@ -2061,7 +2072,7 @@ export async function parseAccountingDebtExcelFile(
   file: File,
   existingClients: AccountingClient[]
 ): Promise<DebtExcelParseResult> {
-  const buffer = await file.arrayBuffer();
+  const [XLSX, buffer] = await Promise.all([loadXlsx(), file.arrayBuffer()]);
   const wb = XLSX.read(buffer, { type: 'array', cellDates: true });
 
   const existingByNorm = new Map<string, AccountingClient>();
@@ -2657,7 +2668,8 @@ export async function parseAccountingDebtExcelFile(
   };
 }
 
-export function downloadAccountingDebtExcelTemplate(): void {
+export async function downloadAccountingDebtExcelTemplate(): Promise<void> {
+  const XLSX = await loadXlsx();
   const wb = XLSX.utils.book_new();
 
   // Sheet 1: Matching user's running ledger style (+/- CôngNợ)

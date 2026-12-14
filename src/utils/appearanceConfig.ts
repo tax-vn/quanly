@@ -270,12 +270,61 @@ export function saveCachedAppearanceSettings(settings: AppearanceSettings): void
   }
 }
 
+const OPTIONAL_GOOGLE_FONT_SPECS: Partial<Record<FontFamilyKey, string>> = {
+  be_vietnam: 'Be+Vietnam+Pro:wght@400;500;600;700',
+  manrope: 'Manrope:wght@400;500;600;700',
+  lexend: 'Lexend:wght@400;500;600;700',
+  nunito_sans: 'Nunito+Sans:wght@400;500;600;700',
+  noto_serif: 'Noto+Serif:wght@400;500;600;700',
+};
+
+const loadedFontKeys = new Set<FontFamilyKey>(['plus_jakarta', 'system']);
+
+export function ensureGoogleFontLoaded(fontKey: FontFamilyKey): void {
+  if (typeof document === 'undefined') return;
+  if (loadedFontKeys.has(fontKey)) return;
+  const spec = OPTIONAL_GOOGLE_FONT_SPECS[fontKey];
+  if (!spec) {
+    loadedFontKeys.add(fontKey);
+    return;
+  }
+  const linkId = `hsdn-gfont-${fontKey}`;
+  if (!document.getElementById(linkId)) {
+    const link = document.createElement('link');
+    link.id = linkId;
+    link.rel = 'stylesheet';
+    link.href = `https://fonts.googleapis.com/css2?family=${spec}&display=swap`;
+    document.head.appendChild(link);
+  }
+  loadedFontKeys.add(fontKey);
+}
+
+export function preloadAllPreviewFonts(): void {
+  if (typeof document === 'undefined') return;
+  const missingSpecs = (Object.entries(OPTIONAL_GOOGLE_FONT_SPECS) as Array<[FontFamilyKey, string]>)
+    .filter(([key]) => !loadedFontKeys.has(key));
+  if (missingSpecs.length === 0) return;
+
+  const bundleId = 'hsdn-gfont-preview-bundle';
+  if (!document.getElementById(bundleId)) {
+    const families = missingSpecs.map(([, spec]) => `family=${spec}`).join('&');
+    const link = document.createElement('link');
+    link.id = bundleId;
+    link.rel = 'stylesheet';
+    link.href = `https://fonts.googleapis.com/css2?${families}&display=swap`;
+    document.head.appendChild(link);
+  }
+  missingSpecs.forEach(([key]) => loadedFontKeys.add(key));
+}
+
 export function applyAppearanceToDocument(settings: AppearanceSettings): void {
   if (typeof document === 'undefined') return;
   const root = document.documentElement;
   const fontOpt = FONT_OPTIONS.find((f) => f.key === settings.fontFamily) || FONT_OPTIONS[0];
   const sizeOpt =
     FONT_SIZE_OPTIONS.find((s) => s.key === settings.fontSize) || FONT_SIZE_OPTIONS[1];
+
+  ensureGoogleFontLoaded(fontOpt.key);
 
   root.style.setProperty('--app-bg-color', settings.bgColor);
   root.style.setProperty('--app-surface-color', settings.surfaceColor);

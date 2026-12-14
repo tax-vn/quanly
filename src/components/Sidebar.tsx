@@ -23,6 +23,8 @@ import { BrandLockup } from './BrandLogo';
 interface SidebarProps {
   activeView: ViewKey;
   onSelectView: (view: ViewKey) => void;
+  onPrefetchView?: (view: ViewKey) => void;
+  onPrefetchAppearance?: () => void;
   appearance: AppearanceSettings;
   onOpenAppearance: () => void;
   jobsCount: number;
@@ -46,9 +48,44 @@ interface SidebarProps {
   onCloseMobile: () => void;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+const SidebarLiveClock: React.FC = React.memo(() => {
+  const [now, setNow] = useState<Date>(() => new Date());
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  const timeStr = now.toLocaleTimeString('vi-VN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  });
+  const dateStr = now.toLocaleDateString('vi-VN', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+  });
+
+  return (
+    <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-between text-xs text-[#64748B]">
+      <span className="flex items-center gap-1.5">
+        <Clock className="w-3.5 h-3.5 shrink-0" />
+        <span className="font-mono tabular-nums font-medium text-[#334155]">
+          {timeStr}
+        </span>
+      </span>
+      <span className="font-mono tabular-nums">{dateStr}</span>
+    </div>
+  );
+});
+SidebarLiveClock.displayName = 'SidebarLiveClock';
+
+const SidebarInner: React.FC<SidebarProps> = ({
   activeView,
   onSelectView,
+  onPrefetchView,
+  onPrefetchAppearance,
   appearance,
   onOpenAppearance,
   jobsCount,
@@ -71,23 +108,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   mobileOpen,
   onCloseMobile,
 }) => {
-  const [now, setNow] = useState<Date>(() => new Date());
-
-  useEffect(() => {
-    const timer = window.setInterval(() => setNow(new Date()), 1000);
-    return () => window.clearInterval(timer);
-  }, []);
-
-  const timeStr = now.toLocaleTimeString('vi-VN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-  });
-  const dateStr = now.toLocaleDateString('vi-VN', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-  });
 
   const workspaceItems: Array<{
     key: ViewKey;
@@ -210,6 +230,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
         key={item.key}
         type="button"
         onClick={() => handleNavClick(item.key)}
+        onMouseEnter={() => onPrefetchView?.(item.key)}
+        onFocus={() => onPrefetchView?.(item.key)}
         className={`w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13.5px] transition-colors duration-150 ${
           isActive
             ? 'bg-[#EFF6FF] text-[#1D4ED8] font-semibold'
@@ -291,6 +313,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onCloseMobile();
               onOpenAppearance();
             }}
+            onMouseEnter={() => onPrefetchAppearance?.()}
+            onFocus={() => onPrefetchAppearance?.()}
             className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13.5px] text-[#334155] font-medium hover:bg-[#F8FAFC] hover:text-[#1D4ED8] transition-colors duration-150"
           >
             <span className="flex items-center gap-2.5 min-w-0">
@@ -343,15 +367,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
         </div>
 
-        <div className="pt-3 border-t border-[#E2E8F0] flex items-center justify-between text-xs text-[#64748B]">
-          <span className="flex items-center gap-1.5">
-            <Clock className="w-3.5 h-3.5 shrink-0" />
-            <span className="font-mono tabular-nums font-medium text-[#334155]">
-              {timeStr}
-            </span>
-          </span>
-          <span className="font-mono tabular-nums">{dateStr}</span>
-        </div>
+        <SidebarLiveClock />
       </div>
     </div>
   );
@@ -377,3 +393,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </>
   );
 };
+
+export const Sidebar = React.memo(SidebarInner);
+Sidebar.displayName = 'Sidebar';

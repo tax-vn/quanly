@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowDown,
@@ -76,6 +76,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   onExportNotify,
 }) => {
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [showFilters, setShowFilters] = useState(false);
   const [staffFilter, setStaffFilter] = useState('all');
   const [profileTypeFilter, setProfileTypeFilter] = useState('all');
@@ -159,7 +160,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
   };
 
   const filteredItems = useMemo(() => {
-    const query = removeVietnameseTones(search.trim().toLowerCase());
+    const query = removeVietnameseTones(deferredSearch.trim().toLowerCase());
     const fromDateObj = dateFrom ? parseDateToLocal(dateFrom) : null;
     const toDateObj = dateTo ? parseDateToLocal(dateTo) : null;
 
@@ -252,7 +253,7 @@ export const JobsView: React.FC<JobsViewProps> = ({
     return mapped;
   }, [
     jobs,
-    search,
+    deferredSearch,
     staffFilter,
     profileTypeFilter,
     progressFilter,

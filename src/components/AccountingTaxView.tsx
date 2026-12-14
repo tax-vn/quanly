@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import {
   AlertCircle,
   BellRing,
@@ -105,6 +105,7 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
 
   const [onlyMatchingCycle, setOnlyMatchingCycle] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<
     'all' | 'pending' | 'in_progress_group' | 'done' | TaxFilingStatus
@@ -249,7 +250,7 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
 
   // Base rows filtered by cycle, staff, and search (used to compute live status counts)
   const baseFilteredRows = useMemo(() => {
-    const q = removeVietnameseTones(searchTerm.trim().toLowerCase());
+    const q = removeVietnameseTones(deferredSearchTerm.trim().toLowerCase());
     return allRows.filter((r) => {
       if (onlyMatchingCycle && periodType !== 'year') {
         const targetCycle = periodType === 'month' ? 'Tháng' : 'Quý';
@@ -264,7 +265,7 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
       }
       return true;
     });
-  }, [allRows, onlyMatchingCycle, periodType, staffFilter, searchTerm]);
+  }, [allRows, onlyMatchingCycle, periodType, staffFilter, deferredSearchTerm]);
 
   const matchesRowStatusFilter = React.useCallback(
     (

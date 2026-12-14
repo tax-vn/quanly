@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   AlertTriangle,
@@ -153,6 +153,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<AccountingClientsTab>('clients');
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [cycleFilter, setCycleFilter] = useState<string>('all');
@@ -394,8 +395,8 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   }, [clients.length, enrichedClients]);
 
   const normalizedSearch = useMemo(
-    () => removeVietnameseTones(searchTerm.trim().toLowerCase()),
-    [searchTerm]
+    () => removeVietnameseTones(deferredSearchTerm.trim().toLowerCase()),
+    [deferredSearchTerm]
   );
 
   const compareClientsBySort = React.useCallback(

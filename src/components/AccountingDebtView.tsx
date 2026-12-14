@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useMemo, useRef, useState } from 'react';
 import {
   Banknote,
   Briefcase,
@@ -157,6 +157,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   const [periodFilter, setPeriodFilter] = useState<string>('all');
   const [staffFilter, setStaffFilter] = useState<string>('all');
   const [searchTerm, setSearchTerm] = useState('');
+  const deferredSearchTerm = useDeferredValue(searchTerm);
   const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [selectedDebtIds, setSelectedDebtIds] = useState<Record<string, boolean>>({});
@@ -267,7 +268,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   }, [allUnifiedItems]);
 
   const filteredItems = useMemo(() => {
-    const q = removeVietnameseTones(searchTerm.trim().toLowerCase());
+    const q = removeVietnameseTones(deferredSearchTerm.trim().toLowerCase());
     return allUnifiedItems
       .filter((item) => {
         if (sourceFilter !== 'all' && item.source !== sourceFilter) return false;
@@ -297,7 +298,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
         if (aRank === 1 && a.con_no !== b.con_no) return a.con_no - b.con_no;
         return a.ten_cty.localeCompare(b.ten_cty, 'vi');
       });
-  }, [allUnifiedItems, sourceFilter, statusFilter, periodFilter, staffFilter, searchTerm]);
+  }, [allUnifiedItems, sourceFilter, statusFilter, periodFilter, staffFilter, deferredSearchTerm]);
 
   const groupedByMst = useMemo(() => groupUnifiedDebtsByMst(filteredItems), [filteredItems]);
   const allGroupedByMst = useMemo(() => groupUnifiedDebtsByMst(allUnifiedItems), [allUnifiedItems]);

@@ -6,5 +6,8 @@ coverage/
 *.log
 .env*
 !.env.example
+.aistudio/
 public/assets/aistudio/
-
+DRAFT_firestore.rules
+data.json
+database.json

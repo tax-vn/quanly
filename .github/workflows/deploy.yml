@@ -4,8 +4,6 @@ on:
   push:
     branches: ['main', 'master']
     paths-ignore:
-      - 'database.json'
-      - 'data.json'
       - '**.md'
   workflow_dispatch:
 

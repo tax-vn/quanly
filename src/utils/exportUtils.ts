@@ -1,4 +1,3 @@
-import * as XLSX from 'xlsx';
 import { JobRecord, SuspensionRecord } from '../types';
 import {
   formatDateDisplay,
@@ -9,6 +8,14 @@ import {
   getTodayStamp,
   parseFee,
 } from './formatters';
+
+let xlsxPromise: Promise<typeof import('xlsx')> | null = null;
+function loadXlsx(): Promise<typeof import('xlsx')> {
+  if (!xlsxPromise) {
+    xlsxPromise = import('xlsx');
+  }
+  return xlsxPromise;
+}
 
 function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
@@ -35,7 +42,8 @@ export function exportJsonBackup<T>(data: T[], prefix: string): void {
   downloadBlob(blob, `${prefix}_${getTodayStamp()}.json`);
 }
 
-export function exportJobsToExcel(jobs: JobRecord[]): void {
+export async function exportJobsToExcel(jobs: JobRecord[]): Promise<void> {
+  const XLSX = await loadXlsx();
   const totalFee = jobs.reduce((sum, item) => sum + parseFee(item.phi), 0);
   const totalRemainingDebt = jobs.reduce(
     (sum, item) => sum + getJobDebtInfo(item).remainingDebt,
@@ -183,7 +191,8 @@ export function exportJobsToCsv(jobs: JobRecord[]): void {
   downloadBlob(blob, `cong_viec_khach_hang_${getTodayStamp()}.csv`);
 }
 
-export function exportSuspensionsToExcel(items: SuspensionRecord[]): void {
+export async function exportSuspensionsToExcel(items: SuspensionRecord[]): Promise<void> {
+  const XLSX = await loadXlsx();
   const totalFee = items.reduce((sum, item) => sum + parseFee(item.phi), 0);
 
   const rows: Array<Record<string, string | number>> = items.map((row, idx) => ({
@@ -289,10 +298,11 @@ function getPeriodSourceLabel(source: 'noi_dung' | 'ghi_chu' | 'both' | 'none'):
   }
 }
 
-export function exportSuspensionReportToExcel(
+export async function exportSuspensionReportToExcel(
   summaries: import('./suspensionStats').SuspensionCompanySummary[],
   options?: { singleMst?: string }
-): void {
+): Promise<void> {
+  const XLSX = await loadXlsx();
   const totalPeriods = summaries.reduce((sum, item) => sum + item.jobCount, 0);
   const totalFee = summaries.reduce((sum, item) => sum + item.totalFee, 0);
   const totalDaysSum = summaries.reduce((sum, item) => sum + item.totalDays, 0);

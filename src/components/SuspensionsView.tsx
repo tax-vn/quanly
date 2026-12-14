@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDown,
   ArrowUp,
@@ -53,6 +53,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
   onExportNotify,
 }) => {
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [showFilters, setShowFilters] = useState(false);
   const [statusFilter, setStatusFilter] = useState('all');
   const [boxFilter, setBoxFilter] = useState('all');
@@ -112,7 +113,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
   };
 
   const filteredItems = useMemo(() => {
-    const query = removeVietnameseTones(search.trim().toLowerCase());
+    const query = removeVietnameseTones(deferredSearch.trim().toLowerCase());
     const fromDateObj = dateFrom ? parseDateToLocal(dateFrom) : null;
     const toDateObj = dateTo ? parseDateToLocal(dateTo) : null;
 
@@ -171,7 +172,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
     }
 
     return mapped;
-  }, [suspensions, search, statusFilter, boxFilter, dateFrom, dateTo, sortField, sortDir]);
+  }, [suspensions, deferredSearch, statusFilter, boxFilter, dateFrom, dateTo, sortField, sortDir]);
 
   const totalFee = useMemo(
     () => filteredItems.reduce((sum, item) => sum + parseFee(item.row.phi), 0),

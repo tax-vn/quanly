@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   collection,
@@ -129,31 +129,98 @@ import {
   SuspensionWarningDays,
 } from './utils/suspensionStats';
 import { Sidebar } from './components/Sidebar';
-import { DashboardView } from './components/DashboardView';
-import { DeadlineFilterValue, JobsView } from './components/JobsView';
-import { SuspensionsView } from './components/SuspensionsView';
-import {
-  SuspensionStatsStatusFilter,
-  SuspensionStatsView,
-} from './components/SuspensionStatsView';
-import {
-  AccountingClientsTab,
-  AccountingClientsView,
-} from './components/AccountingClientsView';
-import { AccountingTaxView } from './components/AccountingTaxView';
-import { AccountingDebtView } from './components/AccountingDebtView';
-import { AccountingClientModal } from './components/AccountingClientModal';
-import { VirtualMailView } from './components/VirtualMailView';
-import { GoogleDriveView } from './components/GoogleDriveView';
-import { AuditLogsView } from './components/AuditLogsView';
-import { MembersView } from './components/MembersView';
-import { JobModal } from './components/JobModal';
-import { DebtPaymentModal } from './components/DebtPaymentModal';
-import { SuspensionModal } from './components/SuspensionModal';
+import type { DeadlineFilterValue } from './components/JobsView';
+import type { SuspensionStatsStatusFilter } from './components/SuspensionStatsView';
+import type { AccountingClientsTab } from './components/AccountingClientsView';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ToastContainer } from './components/ToastContainer';
 import { LoginScreen } from './components/LoginScreen';
-import { AppearanceSettingsDrawer } from './components/AppearanceSettingsDrawer';
+
+const loadDashboardView = () => import('./components/DashboardView');
+const loadJobsView = () => import('./components/JobsView');
+const loadSuspensionsView = () => import('./components/SuspensionsView');
+const loadSuspensionStatsView = () => import('./components/SuspensionStatsView');
+const loadAccountingClientsView = () => import('./components/AccountingClientsView');
+const loadAccountingTaxView = () => import('./components/AccountingTaxView');
+const loadAccountingDebtView = () => import('./components/AccountingDebtView');
+const loadVirtualMailView = () => import('./components/VirtualMailView');
+const loadGoogleDriveView = () => import('./components/GoogleDriveView');
+const loadAuditLogsView = () => import('./components/AuditLogsView');
+const loadMembersView = () => import('./components/MembersView');
+const loadAppearanceSettingsDrawer = () => import('./components/AppearanceSettingsDrawer');
+
+const DashboardView = lazy(() =>
+  loadDashboardView().then((m) => ({ default: m.DashboardView }))
+);
+const JobsView = lazy(() => loadJobsView().then((m) => ({ default: m.JobsView })));
+const SuspensionsView = lazy(() =>
+  loadSuspensionsView().then((m) => ({ default: m.SuspensionsView }))
+);
+const SuspensionStatsView = lazy(() =>
+  loadSuspensionStatsView().then((m) => ({ default: m.SuspensionStatsView }))
+);
+const AccountingClientsView = lazy(() =>
+  loadAccountingClientsView().then((m) => ({ default: m.AccountingClientsView }))
+);
+const AccountingTaxView = lazy(() =>
+  loadAccountingTaxView().then((m) => ({ default: m.AccountingTaxView }))
+);
+const AccountingDebtView = lazy(() =>
+  loadAccountingDebtView().then((m) => ({ default: m.AccountingDebtView }))
+);
+const VirtualMailView = lazy(() =>
+  loadVirtualMailView().then((m) => ({ default: m.VirtualMailView }))
+);
+const GoogleDriveView = lazy(() =>
+  loadGoogleDriveView().then((m) => ({ default: m.GoogleDriveView }))
+);
+const AuditLogsView = lazy(() =>
+  loadAuditLogsView().then((m) => ({ default: m.AuditLogsView }))
+);
+const MembersView = lazy(() => loadMembersView().then((m) => ({ default: m.MembersView })));
+
+const JobModal = lazy(() =>
+  import('./components/JobModal').then((m) => ({ default: m.JobModal }))
+);
+const DebtPaymentModal = lazy(() =>
+  import('./components/DebtPaymentModal').then((m) => ({ default: m.DebtPaymentModal }))
+);
+const SuspensionModal = lazy(() =>
+  import('./components/SuspensionModal').then((m) => ({ default: m.SuspensionModal }))
+);
+const AccountingClientModal = lazy(() =>
+  import('./components/AccountingClientModal').then((m) => ({
+    default: m.AccountingClientModal,
+  }))
+);
+const AppearanceSettingsDrawer = lazy(() =>
+  loadAppearanceSettingsDrawer().then((m) => ({ default: m.AppearanceSettingsDrawer }))
+);
+
+const VIEW_PREFETCHERS: Record<ViewKey, () => Promise<unknown>> = {
+  dashboard: loadDashboardView,
+  jobs: loadJobsView,
+  suspensions: loadSuspensionsView,
+  suspension_stats: loadSuspensionStatsView,
+  mail: loadVirtualMailView,
+  drive: loadGoogleDriveView,
+  accounting_clients: loadAccountingClientsView,
+  accounting_tax: loadAccountingTaxView,
+  accounting_debt: loadAccountingDebtView,
+  audit: loadAuditLogsView,
+  members: loadMembersView,
+};
+
+function ViewLoadingFallback() {
+  return (
+    <div className="min-h-[360px] flex items-center justify-center">
+      <div className="flex items-center gap-2.5 text-xs font-medium text-[#64748B]">
+        <div className="w-4 h-4 border-2 border-[#1D4ED8] border-t-transparent rounded-full animate-spin" />
+        <span>Đang tải dữ liệu...</span>
+      </div>
+    </div>
+  );
+}
 
 function tsToMs(val: unknown): number {
   if (val instanceof Timestamp) return val.toMillis();
@@ -957,11 +1024,27 @@ export default function App() {
     );
   }, [driveAccountEmail, pushToast]);
 
-  const handleSignOut = async () => {
+  const handleSignOut = useCallback(async () => {
     await disconnectGoogleDrive();
     await signOut(auth);
     setActiveView('dashboard');
-  };
+  }, []);
+
+  const handleOpenAppearance = useCallback(() => {
+    setAppearanceDrawerOpen(true);
+  }, []);
+
+  const handleCloseMobileMenu = useCallback(() => {
+    setMobileMenuOpen(false);
+  }, []);
+
+  const handlePrefetchView = useCallback((view: ViewKey) => {
+    void VIEW_PREFETCHERS[view]?.();
+  }, []);
+
+  const handlePrefetchAppearance = useCallback(() => {
+    void loadAppearanceSettingsDrawer();
+  }, []);
 
   // Derived Cross-Module Company Directory for MST / Name auto-suggest
   const companyDirectory = useMemo<CompanyDirectoryEntry[]>(() => {
@@ -1040,21 +1123,10 @@ export default function App() {
     );
   }, [jobs, suspensions, accountingClients]);
 
-  const firebaseStorageStats = useMemo(
-    () =>
-      computeFirebaseStorageStats({
-        jobs,
-        suspensions,
-        savedEmails,
-        virtualMailboxes,
-        auditLogs,
-        members,
-        smtpSettings,
-        accountingClients,
-        accountingTaxFilings,
-        accountingDebts,
-      }),
-    [
+  const needsStorageStats = activeView === 'dashboard' || activeView === 'mail';
+  const firebaseStorageStats = useMemo(() => {
+    if (!needsStorageStats) return null;
+    return computeFirebaseStorageStats({
       jobs,
       suspensions,
       savedEmails,
@@ -1065,7 +1137,27 @@ export default function App() {
       accountingClients,
       accountingTaxFilings,
       accountingDebts,
-    ]
+    });
+  }, [
+    needsStorageStats,
+    jobs,
+    suspensions,
+    savedEmails,
+    virtualMailboxes,
+    auditLogs,
+    members,
+    smtpSettings,
+    accountingClients,
+    accountingTaxFilings,
+    accountingDebts,
+  ]);
+
+  const nonBootstrapMembersCount = useMemo(
+    () =>
+      members.filter(
+        (m) => m.email.toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
+      ).length,
+    [members]
   );
 
   const staffSuggestions = useMemo(() => {
@@ -2437,8 +2529,10 @@ export default function App() {
       <Sidebar
         activeView={activeView}
         onSelectView={setActiveView}
+        onPrefetchView={handlePrefetchView}
+        onPrefetchAppearance={handlePrefetchAppearance}
         appearance={activeAppearance}
-        onOpenAppearance={() => setAppearanceDrawerOpen(true)}
+        onOpenAppearance={handleOpenAppearance}
         jobsCount={jobs.length}
         suspensionsCount={suspensions.length}
         suspensionStatsCount={suspensionStatsOverview.mstCount}
@@ -2450,16 +2544,14 @@ export default function App() {
         accountingTaxPendingCount={accountingSidebarOverview.taxPendingCount}
         accountingDebtCount={accountingSidebarOverview.debtCount}
         auditLogsCount={auditLogs.length}
-        membersCount={members.filter(
-          (m) => m.email.toLowerCase() !== BOOTSTRAP_ADMIN_EMAIL.toLowerCase()
-        ).length}
+        membersCount={nonBootstrapMembersCount}
         userName={user.displayName || user.email?.split('@')[0] || 'Thành viên'}
         userEmail={user.email || ''}
         userPhotoUrl={user.photoURL}
         userRole={userRole}
         onSignOut={handleSignOut}
         mobileOpen={mobileMenuOpen}
-        onCloseMobile={() => setMobileMenuOpen(false)}
+        onCloseMobile={handleCloseMobileMenu}
       />
 
       {/* Main Content Shell */}
@@ -2523,7 +2615,8 @@ export default function App() {
 
         {/* Main Viewport */}
         <main className="flex-1 p-4 sm:p-6 max-w-[1680px] w-full mx-auto">
-          {activeView === 'dashboard' && (
+          <Suspense fallback={<ViewLoadingFallback />}>
+          {activeView === 'dashboard' && firebaseStorageStats && (
             <DashboardView
               jobs={jobs}
               suspensions={suspensions}
@@ -2652,7 +2745,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'mail' && (
+          {activeView === 'mail' && firebaseStorageStats && (
             <VirtualMailView
               smtpSettings={smtpSettings}
               smtpSettingsLoaded={smtpSettingsLoaded}
@@ -2785,87 +2878,100 @@ export default function App() {
               onRemoveMember={handleRemoveMember}
             />
           )}
+          </Suspense>
         </main>
       </div>
 
       {/* Modals & Notifications */}
-      <JobModal
-        isOpen={jobModalOpen}
-        editingJob={editingJobIndex !== null ? jobs[editingJobIndex] ?? null : null}
-        duplicatingJob={
-          duplicatingJobIndex !== null
-            ? jobs[duplicatingJobIndex] ?? null
-            : renewalJobDraft
-        }
-        companyDirectory={companyDirectory}
-        staffSuggestions={staffSuggestions}
-        profileTypeSuggestions={profileTypeSuggestions}
-        driveAccessToken={driveAccessToken}
-        driveAccountEmail={driveAccountEmail}
-        isConnectingDrive={isConnectingDrive}
-        onConnectDrive={handleConnectGoogleDrive}
-        onDisconnectDrive={handleDisconnectGoogleDrive}
-        onDriveTokenExpired={clearDriveAccessToken}
-        onClose={() => {
-          setJobModalOpen(false);
-          setEditingJobIndex(null);
-          setDuplicatingJobIndex(null);
-          setRenewalJobDraft(null);
-        }}
-        onSave={handleSaveJob}
-      />
+      <Suspense fallback={null}>
+        {jobModalOpen && (
+          <JobModal
+            isOpen={jobModalOpen}
+            editingJob={editingJobIndex !== null ? jobs[editingJobIndex] ?? null : null}
+            duplicatingJob={
+              duplicatingJobIndex !== null
+                ? jobs[duplicatingJobIndex] ?? null
+                : renewalJobDraft
+            }
+            companyDirectory={companyDirectory}
+            staffSuggestions={staffSuggestions}
+            profileTypeSuggestions={profileTypeSuggestions}
+            driveAccessToken={driveAccessToken}
+            driveAccountEmail={driveAccountEmail}
+            isConnectingDrive={isConnectingDrive}
+            onConnectDrive={handleConnectGoogleDrive}
+            onDisconnectDrive={handleDisconnectGoogleDrive}
+            onDriveTokenExpired={clearDriveAccessToken}
+            onClose={() => {
+              setJobModalOpen(false);
+              setEditingJobIndex(null);
+              setDuplicatingJobIndex(null);
+              setRenewalJobDraft(null);
+            }}
+            onSave={handleSaveJob}
+          />
+        )}
 
-      <DebtPaymentModal
-        isOpen={debtPaymentJobIndex !== null}
-        job={debtPaymentJobIndex !== null ? jobs[debtPaymentJobIndex] ?? null : null}
-        onClose={() => setDebtPaymentJobIndex(null)}
-        onSubmitPayment={handleRecordDebtPayment}
-      />
+        {debtPaymentJobIndex !== null && (
+          <DebtPaymentModal
+            isOpen={debtPaymentJobIndex !== null}
+            job={debtPaymentJobIndex !== null ? jobs[debtPaymentJobIndex] ?? null : null}
+            onClose={() => setDebtPaymentJobIndex(null)}
+            onSubmitPayment={handleRecordDebtPayment}
+          />
+        )}
 
-      <SuspensionModal
-        isOpen={suspensionModalOpen}
-        editingItem={
-          editingSuspensionIndex !== null
-            ? suspensions[editingSuspensionIndex] ?? null
-            : null
-        }
-        companyDirectory={companyDirectory}
-        statusSuggestions={suspensionStatusSuggestions}
-        onClose={() => {
-          setSuspensionModalOpen(false);
-          setEditingSuspensionIndex(null);
-        }}
-        onSave={handleSaveSuspension}
-      />
+        {suspensionModalOpen && (
+          <SuspensionModal
+            isOpen={suspensionModalOpen}
+            editingItem={
+              editingSuspensionIndex !== null
+                ? suspensions[editingSuspensionIndex] ?? null
+                : null
+            }
+            companyDirectory={companyDirectory}
+            statusSuggestions={suspensionStatusSuggestions}
+            onClose={() => {
+              setSuspensionModalOpen(false);
+              setEditingSuspensionIndex(null);
+            }}
+            onSave={handleSaveSuspension}
+          />
+        )}
 
-      <AccountingClientModal
-        isOpen={accountingClientModalOpen}
-        editingClient={editingAccountingClient}
-        initialTab={accountingClientModalTab}
-        companyDirectory={companyDirectory}
-        staffSuggestions={staffSuggestions}
-        tokenLocationSuggestions={tokenLocationSuggestions}
-        driveAccessToken={driveAccessToken}
-        driveAccountEmail={driveAccountEmail}
-        isConnectingDrive={isConnectingDrive}
-        onConnectDrive={handleConnectGoogleDrive}
-        onDisconnectDrive={handleDisconnectGoogleDrive}
-        onDriveTokenExpired={clearDriveAccessToken}
-        onClose={() => {
-          setAccountingClientModalOpen(false);
-          setEditingAccountingClient(null);
-        }}
-        onSave={handleSaveAccountingClient}
-      />
+        {accountingClientModalOpen && (
+          <AccountingClientModal
+            isOpen={accountingClientModalOpen}
+            editingClient={editingAccountingClient}
+            initialTab={accountingClientModalTab}
+            companyDirectory={companyDirectory}
+            staffSuggestions={staffSuggestions}
+            tokenLocationSuggestions={tokenLocationSuggestions}
+            driveAccessToken={driveAccessToken}
+            driveAccountEmail={driveAccountEmail}
+            isConnectingDrive={isConnectingDrive}
+            onConnectDrive={handleConnectGoogleDrive}
+            onDisconnectDrive={handleDisconnectGoogleDrive}
+            onDriveTokenExpired={clearDriveAccessToken}
+            onClose={() => {
+              setAccountingClientModalOpen(false);
+              setEditingAccountingClient(null);
+            }}
+            onSave={handleSaveAccountingClient}
+          />
+        )}
 
-      <AppearanceSettingsDrawer
-        isOpen={appearanceDrawerOpen}
-        savedSettings={savedAppearance}
-        onPreviewChange={setActiveAppearance}
-        onSave={handleSaveAppearance}
-        onClose={() => setAppearanceDrawerOpen(false)}
-        onNotify={pushToast}
-      />
+        {appearanceDrawerOpen && (
+          <AppearanceSettingsDrawer
+            isOpen={appearanceDrawerOpen}
+            savedSettings={savedAppearance}
+            onPreviewChange={setActiveAppearance}
+            onSave={handleSaveAppearance}
+            onClose={() => setAppearanceDrawerOpen(false)}
+            onNotify={pushToast}
+          />
+        )}
+      </Suspense>
 
       <ConfirmDialog dialog={dialog} onClose={closeDialog} />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
