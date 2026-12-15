@@ -11,7 +11,6 @@ import {
   LayoutDashboard,
   LogOut,
   Mail,
-  Palette,
   ShieldCheck,
   Users,
   Wallet,
@@ -24,9 +23,7 @@ interface SidebarProps {
   activeView: ViewKey;
   onSelectView: (view: ViewKey) => void;
   onPrefetchView?: (view: ViewKey) => void;
-  onPrefetchAppearance?: () => void;
   appearance: AppearanceSettings;
-  onOpenAppearance: () => void;
   jobsCount: number;
   suspensionsCount: number;
   suspensionStatsCount: number;
@@ -85,9 +82,7 @@ const SidebarInner: React.FC<SidebarProps> = ({
   activeView,
   onSelectView,
   onPrefetchView,
-  onPrefetchAppearance,
   appearance,
-  onOpenAppearance,
   jobsCount,
   suspensionsCount,
   suspensionStatsCount,
@@ -307,21 +302,6 @@ const SidebarInner: React.FC<SidebarProps> = ({
             An toàn &amp; Quản trị
           </div>
           {securityItems.map(renderNavButton)}
-          <button
-            type="button"
-            onClick={() => {
-              onCloseMobile();
-              onOpenAppearance();
-            }}
-            onMouseEnter={() => onPrefetchAppearance?.()}
-            onFocus={() => onPrefetchAppearance?.()}
-            className="w-full flex items-center justify-between gap-2 px-3 py-2.5 rounded-lg text-[13.5px] text-[#334155] font-medium hover:bg-[#F8FAFC] hover:text-[#1D4ED8] transition-colors duration-150"
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <Palette className="w-[18px] h-[18px] shrink-0" />
-              <span className="truncate whitespace-nowrap">Giao diện &amp; Thương hiệu</span>
-            </span>
-          </button>
         </div>
       </nav>
 

@@ -2530,9 +2530,7 @@ export default function App() {
         activeView={activeView}
         onSelectView={setActiveView}
         onPrefetchView={handlePrefetchView}
-        onPrefetchAppearance={handlePrefetchAppearance}
         appearance={activeAppearance}
-        onOpenAppearance={handleOpenAppearance}
         jobsCount={jobs.length}
         suspensionsCount={suspensions.length}
         suspensionStatsCount={suspensionStatsOverview.mstCount}
@@ -2591,7 +2589,9 @@ export default function App() {
 
             <button
               type="button"
-              onClick={() => setAppearanceDrawerOpen(true)}
+              onClick={handleOpenAppearance}
+              onMouseEnter={handlePrefetchAppearance}
+              onFocus={handlePrefetchAppearance}
               title="Tùy chỉnh màu nền, font chữ, cỡ chữ, Logo & Icon thương hiệu"
               aria-label="Tùy chỉnh giao diện và thương hiệu"
               className="inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium text-[#334155] hover:text-[#1D4ED8] bg-[#F8FAFC] hover:bg-[#EFF6FF] border border-[#E2E8F0] hover:border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap shrink-0"
@@ -2614,7 +2614,13 @@ export default function App() {
         </header>
 
         {/* Main Viewport */}
-        <main className="flex-1 min-h-0 flex flex-col p-3 sm:p-4 w-full">
+        <main
+          className={`flex-1 min-h-0 flex flex-col w-full ${
+            activeView === 'dashboard' || activeView === 'mail' || activeView === 'members'
+              ? 'p-3 sm:p-4'
+              : 'px-3 pt-3 pb-0 sm:px-4 sm:pt-3 sm:pb-0'
+          }`}
+        >
           <Suspense fallback={<ViewLoadingFallback />}>
           {activeView === 'dashboard' && firebaseStorageStats && (
             <DashboardView

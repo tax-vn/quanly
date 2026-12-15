@@ -87,8 +87,8 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
   const hasFilters = Boolean(search || actionFilter !== 'all' || moduleFilter !== 'all');
 
   return (
-    <div className="flex-1 flex flex-col space-y-4">
-      <div className="flex-1 min-h-[calc(100vh-96px)] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
+    <div className="h-[calc(100vh-4rem-12px)] min-h-[480px] flex flex-col">
+      <div className="flex-1 min-h-0 bg-white border-x border-t border-[#E2E8F0] rounded-t-xl overflow-hidden flex flex-col">
         {/* Toolbar */}
         <div className="p-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
           <div className="relative flex-1 min-w-[240px] max-w-md">
@@ -151,7 +151,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
         </div>
 
         {/* Table */}
-        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-220px)]">
+        <div className="flex-1 min-h-0 overflow-auto">
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10 bg-[#F8FAFC] border-b border-[#E2E8F0]">
               <tr className="text-[12px] font-semibold text-[#475569]">

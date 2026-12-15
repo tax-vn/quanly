@@ -229,7 +229,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
   };
 
   return (
-    <div className="flex-1 min-h-[calc(100vh-96px)] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
+    <div className="h-[calc(100vh-4rem-12px)] min-h-[480px] bg-white border-x border-t border-[#E2E8F0] rounded-t-xl overflow-hidden flex flex-col">
       {/* Toolbar */}
       <div className="p-4 border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-3">
         <div className="relative flex-1 min-w-[240px] max-w-md">
@@ -484,7 +484,7 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
       })()}
 
       {/* Data Table */}
-      <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-195px)]">
+      <div className="flex-1 min-h-0 overflow-auto">
         <table className="w-full text-left border-collapse">
           <thead className="sticky top-0 z-10 bg-[#F8FAFC] border-b border-[#E2E8F0]">
             <tr className="text-[12px] font-semibold text-[#475569]">
@@ -723,33 +723,36 @@ export const SuspensionsView: React.FC<SuspensionsViewProps> = ({
               })
             )}
           </tbody>
-
-          {filteredItems.length > 0 && (
-            <tfoot className="sticky bottom-0 z-10 bg-[#F8FAFC] border-t-2 border-[#CBD5E1]">
-              <tr className="text-[13px] font-semibold text-[#0F172A]">
-                <td colSpan={5} className="py-3.5 px-3 text-right">
-                  TỔNG CỘNG:
-                </td>
-                <td colSpan={4} className="py-3.5 px-3 text-left text-xs text-[#475569]">
-                  <span className="font-mono tabular-nums font-bold text-[#0F172A]">
-                    {filteredItems.length}
-                  </span>{' '}
-                  doanh nghiệp đang hiển thị
-                  {filteredItems.length !== suspensions.length && (
-                    <span> (trên tổng {suspensions.length} doanh nghiệp)</span>
-                  )}
-                </td>
-                <td className="py-3.5 px-3 text-right font-mono tabular-nums text-[15px] font-bold text-[#1D4ED8] whitespace-nowrap">
-                  {formatFee(totalFee)}
-                </td>
-                <td colSpan={3} className="py-3.5 px-3 text-xs text-[#64748B]">
-                  VNĐ
-                </td>
-              </tr>
-            </tfoot>
-          )}
         </table>
       </div>
+
+      {/* Pinned Bottom Summary Footer (Flush with Viewport Bottom) */}
+      {filteredItems.length > 0 && (
+        <div className="shrink-0 bg-[#F8FAFC] border-t-2 border-[#CBD5E1] px-4 py-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-[13px]">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[#475569]">
+            <span className="font-bold text-[13px] text-[#0F172A] tracking-wide">
+              TỔNG CỘNG:
+            </span>
+            <span>
+              <span className="font-mono tabular-nums font-bold text-[#0F172A]">
+                {filteredItems.length}
+              </span>{' '}
+              doanh nghiệp đang hiển thị
+              {filteredItems.length !== suspensions.length && (
+                <span> (trên tổng {suspensions.length} doanh nghiệp)</span>
+              )}
+            </span>
+          </div>
+
+          <div className="flex items-baseline gap-2 ml-auto whitespace-nowrap">
+            <span className="text-xs font-medium text-[#64748B]">Tổng phí:</span>
+            <span className="font-mono tabular-nums text-[15px] font-bold text-[#1D4ED8]">
+              {formatFee(totalFee)}
+            </span>
+            <span className="text-xs font-medium text-[#64748B]">VNĐ</span>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -440,9 +440,9 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   };
 
   return (
-    <div className="flex-1 flex flex-col space-y-4">
+    <div className="min-h-[calc(100vh-4rem-12px)] lg:h-[calc(100vh-4rem-12px)] flex flex-col gap-3">
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
+      <div className="shrink-0 grid grid-cols-2 xl:grid-cols-4 gap-3.5">
         <div className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-1">
           <div className="text-xs font-medium text-[#64748B]">Doanh nghiệp tạm ngưng</div>
           <div className="flex items-baseline gap-2">
@@ -540,7 +540,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
       </div>
 
       {/* Main Analytics Table Card */}
-      <div className="flex-1 min-h-[420px] bg-white border border-[#E2E8F0] rounded-xl overflow-hidden flex flex-col">
+      <div className="flex-1 min-h-[380px] bg-white border-x border-t border-[#E2E8F0] rounded-t-xl overflow-hidden flex flex-col">
         {/* Toolbar */}
         <div className="p-4 border-b border-[#E2E8F0] space-y-3">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
@@ -680,7 +680,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
         </div>
 
         {/* Table Body */}
-        <div className="flex-1 min-h-0 overflow-x-auto overflow-y-auto max-h-[calc(100vh-260px)]">
+        <div className="flex-1 min-h-0 overflow-auto">
           <table className="w-full text-left border-collapse">
             <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
               <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-semibold text-[#64748B] tracking-wide">
