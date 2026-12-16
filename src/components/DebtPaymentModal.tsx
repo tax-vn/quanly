@@ -32,6 +32,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
   onSubmitPayment,
 }) => {
   const [mode, setMode] = useState<'full' | 'partial'>('full');
+  const [includeVat8, setIncludeVat8] = useState(false);
   const [paymentAmountStr, setPaymentAmountStr] = useState('');
   const [paymentDate, setPaymentDate] = useState(getTodayIsoDate());
   const [debtNote, setDebtNote] = useState('');
@@ -41,6 +42,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
   useEffect(() => {
     if (!isOpen || !job) return;
     setMode('full');
+    setIncludeVat8(false);
     setPaymentAmountStr('');
     setPaymentDate(getTodayIsoDate());
     setDebtNote(job.ghi_chu_no || '');
@@ -61,7 +63,25 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
 
   const currentProgress = getEffectiveProgress(job);
   const debt = getJobDebtInfo(job);
-  const addedPartial = Math.max(0, parseFee(paymentAmountStr));
+  const fullVat8 = includeVat8 ? Math.round(debt.remainingDebt * 0.08) : 0;
+  const fullTotalCash = debt.remainingDebt + fullVat8;
+
+  const enteredPartial = Math.max(0, parseFee(paymentAmountStr));
+  const addedPartial =
+    includeVat8 && enteredPartial > 0
+      ? debt.remainingDebt > 0 && Math.abs(enteredPartial - fullTotalCash) <= 1
+        ? debt.remainingDebt
+        : Math.round(enteredPartial / 1.08)
+      : enteredPartial;
+  const partialVat8 =
+    includeVat8 && enteredPartial > 0 ? Math.max(0, enteredPartial - addedPartial) : 0;
+  const partialMatchesVat8WhenOff =
+    !includeVat8 &&
+    mode === 'partial' &&
+    debt.remainingDebt > 0 &&
+    enteredPartial > debt.remainingDebt &&
+    Math.abs(Math.round(debt.remainingDebt * 1.08) - enteredPartial) <= 10;
+
   const previewPaid =
     mode === 'full'
       ? debt.totalFee
@@ -76,7 +96,9 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
 
     if (mode === 'partial' && addedPartial > debt.remainingDebt && debt.totalFee > 0) {
       setErrorMsg(
-        `Số tiền thu thêm (${formatFee(addedPartial)} đ) đang lớn hơn số còn nợ (${formatFee(debt.remainingDebt)} đ). Vui lòng kiểm tra lại hoặc chọn "Thu đủ công nợ".`
+        includeVat8
+          ? `Tiền gốc sau tách VAT 8% (${formatFee(addedPartial)} đ) đang lớn hơn số còn nợ (${formatFee(debt.remainingDebt)} đ). Vui lòng kiểm tra lại hoặc chọn "Thu đủ công nợ".`
+          : `Số tiền thu thêm (${formatFee(addedPartial)} đ) đang lớn hơn số còn nợ (${formatFee(debt.remainingDebt)} đ). Vui lòng kiểm tra lại hoặc chọn "Thu đủ công nợ".`
       );
       return;
     }
@@ -86,6 +108,24 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
     const addedAmount = willSettle
       ? Math.max(0, debt.totalFee - debt.paidAmount)
       : addedPartial;
+    const appliedVat =
+      includeVat8
+        ? mode === 'full'
+          ? fullVat8
+          : partialVat8
+        : 0;
+    const appliedCash =
+      includeVat8
+        ? mode === 'full'
+          ? fullTotalCash
+          : enteredPartial
+        : addedAmount;
+    const vatSuffix =
+      includeVat8 && appliedVat > 0
+        ? `[Xuất HĐ +VAT 8%: ${formatFee(appliedVat)}đ · Thực thu: ${formatFee(appliedCash)}đ]`
+        : '';
+    const finalNote = [debtNote.trim(), vatSuffix].filter(Boolean).join(' · ').slice(0, 480);
+
     const partialProgress: JobProgress = isDebtProgress(currentProgress)
       ? currentProgress
       : 'Ghi công nợ';
@@ -95,7 +135,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
       await onSubmitPayment({
         da_thu: nextPaid,
         ngay_thu: paymentDate || getTodayIsoDate(),
-        ghi_chu_no: debtNote.trim(),
+        ghi_chu_no: finalNote,
         nextProgress: willSettle ? 'Hoàn thành' : partialProgress,
         addedAmount,
       });
@@ -213,6 +253,43 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
             </div>
           </div>
 
+          {/* VAT 8% Toggle */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
+            <span className="text-xs font-medium text-[#334155]">
+              Thuế GTGT hóa đơn
+            </span>
+            <div className="inline-flex items-center p-0.5 bg-[#E2E8F0]/70 rounded-lg">
+              <button
+                type="button"
+                onClick={() => {
+                  setIncludeVat8(false);
+                  setErrorMsg('');
+                }}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                  !includeVat8
+                    ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                Không thuế (0%)
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setIncludeVat8(true);
+                  setErrorMsg('');
+                }}
+                className={`px-2.5 py-1 text-xs font-medium rounded-md transition-colors ${
+                  includeVat8
+                    ? 'bg-[#1D4ED8] text-white shadow-xs font-semibold'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                + Thuế GTGT 8%
+              </button>
+            </div>
+          </div>
+
           {/* Mode Toggle */}
           <div className="grid grid-cols-2 gap-2 p-1 bg-[#F1F5F9] rounded-lg">
             <button
@@ -227,7 +304,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
                   : 'text-[#475569] hover:text-[#0F172A]'
               }`}
             >
-              Thu đủ công nợ ({formatFee(debt.remainingDebt)} đ)
+              Thu đủ công nợ ({formatFee(includeVat8 ? fullTotalCash : debt.remainingDebt)} đ)
             </button>
             <button
               type="button"
@@ -256,27 +333,39 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
             <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-medium text-[#334155]">
-                  Số tiền khách trả lần này (VNĐ)
+                  {includeVat8
+                    ? 'Tổng tiền khách trả gồm 8% VAT (VNĐ)'
+                    : 'Số tiền khách trả lần này (VNĐ)'}
                 </label>
                 {debt.remainingDebt > 0 && (
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() =>
-                        setPaymentAmountStr(
-                          formatFee(Math.round(debt.remainingDebt / 2))
-                        )
-                      }
+                      onClick={() => {
+                        const baseHalf = Math.round(debt.remainingDebt / 2);
+                        const val = includeVat8 ? Math.round(baseHalf * 1.08) : baseHalf;
+                        setPaymentAmountStr(formatFee(val));
+                      }}
                       className="px-2 py-0.5 text-[11px] font-medium text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded transition-colors"
                     >
-                      50% ({formatFee(Math.round(debt.remainingDebt / 2))})
+                      50% (
+                      {formatFee(
+                        includeVat8
+                          ? Math.round(Math.round(debt.remainingDebt / 2) * 1.08)
+                          : Math.round(debt.remainingDebt / 2)
+                      )}
+                      )
                     </button>
                     <button
                       type="button"
-                      onClick={() => setPaymentAmountStr(formatFee(debt.remainingDebt))}
+                      onClick={() =>
+                        setPaymentAmountStr(
+                          formatFee(includeVat8 ? fullTotalCash : debt.remainingDebt)
+                        )
+                      }
                       className="px-2 py-0.5 text-[11px] font-medium text-[#16A34A] bg-[#F0FDF4] hover:bg-[#DCFCE7] rounded transition-colors"
                     >
-                      Thu hết
+                      {includeVat8 ? 'Thu hết (+8% VAT)' : 'Thu hết'}
                     </button>
                   </div>
                 )}
@@ -286,13 +375,47 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
                   type="text"
                   value={paymentAmountStr}
                   onChange={(e) => setPaymentAmountStr(formatFeeInput(e.target.value))}
-                  placeholder="Nhập số tiền vừa thu (để trống nếu chỉ cập nhật ghi chú hẹn trả)"
+                  placeholder={
+                    includeVat8
+                      ? 'Nhập tổng tiền thực thu đã gồm 8% VAT...'
+                      : 'Nhập số tiền vừa thu (để trống nếu chỉ cập nhật ghi chú hẹn trả)'
+                  }
                   className="w-full pl-3 pr-12 py-2 text-[13px] text-right font-mono tabular-nums bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
                 />
                 <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-[#64748B] pointer-events-none">
                   VNĐ
                 </span>
               </div>
+
+              {includeVat8 && enteredPartial > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[#1E3A8A] font-mono tabular-nums">
+                  <span>
+                    Gạch sổ (chưa VAT): <strong>{formatFee(addedPartial)} đ</strong>
+                  </span>
+                  <span>
+                    Thuế GTGT 8%: <strong>{formatFee(partialVat8)} đ</strong>
+                  </span>
+                </div>
+              )}
+
+              {partialMatchesVat8WhenOff && (
+                <div className="flex items-center justify-between gap-2 text-xs px-3 py-2 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[#1E3A8A]">
+                  <span>
+                    Số tiền khớp đúng công nợ +8% VAT ({formatFee(debt.remainingDebt)} +{' '}
+                    {formatFee(enteredPartial - debt.remainingDebt)} đ).
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIncludeVat8(true);
+                      setErrorMsg('');
+                    }}
+                    className="font-semibold text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0"
+                  >
+                    Bật +8% VAT
+                  </button>
+                </div>
+              )}
 
               <div className="flex items-center justify-between text-xs px-3 py-2 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
                 <span className="text-[#475569]">
@@ -317,7 +440,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
 
           {/* Settled target status (when full or partial completes debt) */}
           {(mode === 'full' || partialCompletesDebt) && (
-            <div className="p-3.5 bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg">
+            <div className="p-3.5 bg-[#F0FDF4] border border-[#BBF7D0] rounded-lg space-y-1">
               <div className="flex items-start gap-2 text-xs font-semibold text-[#15803D]">
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                 <span>
@@ -326,6 +449,16 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
                   sách công nợ tồn đọng.
                 </span>
               </div>
+              {includeVat8 && (mode === 'full' ? fullVat8 : partialVat8) > 0 && (
+                <div className="pl-6 text-[11.5px] font-mono tabular-nums text-[#166534]">
+                  Thực thu gồm VAT 8%:{' '}
+                  <strong>
+                    {formatFee(mode === 'full' ? fullTotalCash : enteredPartial)} đ
+                  </strong>{' '}
+                  (Gốc gạch sổ {formatFee(mode === 'full' ? debt.remainingDebt : addedPartial)} đ +
+                  VAT 8% {formatFee(mode === 'full' ? fullVat8 : partialVat8)} đ)
+                </div>
+              )}
             </div>
           )}
 

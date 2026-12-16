@@ -406,6 +406,7 @@ export interface BankMatchSuggestion {
   score: number;
   reason: string;
   matchKind: 'exact_mst_amount' | 'mst_group_sum' | 'code_match' | 'mst_match' | 'company_amount' | 'amount_only';
+  suggestedVat8?: boolean;
 }
 
 export interface BankTransactionMatchSummary {
@@ -417,6 +418,7 @@ export interface BankTransactionMatchSummary {
   suggestions: BankMatchSuggestion[];
   totalOpenDebtForMst: number;
   openCountForMst: number;
+  suggestedVat8?: boolean;
 }
 
 export function buildReconciliationCode(
@@ -493,6 +495,11 @@ export function buildReconcilableDebtCandidates(
   return list;
 }
 
+function matchesWithVat8(baseAmount: number, receivedAmount: number): boolean {
+  if (baseAmount <= 0 || receivedAmount <= 0) return false;
+  return Math.abs(Math.round(baseAmount * 1.08) - receivedAmount) <= 10;
+}
+
 export function evaluateBankTransactionMatches(
   tx: Pick<BankTransaction, 'amount' | 'content' | 'reference' | 'detectedMst' | 'detectedCode'>,
   allCandidates: ReconcilableDebtCandidate[],
@@ -522,6 +529,8 @@ export function evaluateBankTransactionMatches(
 
   const mstOpenList = detectedMstDigits ? openByMst.get(detectedMstDigits) || [] : [];
   const totalOpenDebtForMst = mstOpenList.reduce((s, c) => s + c.remainingDebt, 0);
+  const totalOpenVat8Exact =
+    mstOpenList.length > 1 && matchesWithVat8(totalOpenDebtForMst, tx.amount);
 
   const suggestions: BankMatchSuggestion[] = [];
 
@@ -534,6 +543,7 @@ export function evaluateBankTransactionMatches(
         detectedMstDigits.startsWith(cand.mstDigits));
 
     const amountExact = tx.amount > 0 && cand.remainingDebt === tx.amount;
+    const amountVat8Exact = !amountExact && matchesWithVat8(cand.remainingDebt, tx.amount);
     const codeUpper = cand.reconciliationCode.toUpperCase();
     const codeMatches =
       Boolean(detectedCode) &&
@@ -550,6 +560,17 @@ export function evaluateBankTransactionMatches(
       continue;
     }
 
+    if (mstMatches && amountVat8Exact) {
+      suggestions.push({
+        candidate: cand,
+        score: 98,
+        reason: 'Khớp MST & số tiền (+8% VAT)',
+        matchKind: 'exact_mst_amount',
+        suggestedVat8: true,
+      });
+      continue;
+    }
+
     if (mstMatches && mstOpenList.length > 1 && totalOpenDebtForMst === tx.amount) {
       suggestions.push({
         candidate: cand,
@@ -560,12 +581,26 @@ export function evaluateBankTransactionMatches(
       continue;
     }
 
+    if (mstMatches && totalOpenVat8Exact) {
+      suggestions.push({
+        candidate: cand,
+        score: 94,
+        reason: `Khớp MST & tổng ${mstOpenList.length} khoản (+8% VAT)`,
+        matchKind: 'mst_group_sum',
+        suggestedVat8: true,
+      });
+      continue;
+    }
+
     if (codeMatches) {
       suggestions.push({
         candidate: cand,
         score: 90,
-        reason: `Khớp mã đối soát ${cand.reconciliationCode}`,
+        reason: amountVat8Exact
+          ? `Khớp mã đối soát ${cand.reconciliationCode} (+8% VAT)`
+          : `Khớp mã đối soát ${cand.reconciliationCode}`,
         matchKind: 'code_match',
+        suggestedVat8: amountVat8Exact || undefined,
       });
       continue;
     }
@@ -581,7 +616,7 @@ export function evaluateBankTransactionMatches(
     }
 
     // Company keyword + amount match (fallback if customer forgot MST)
-    if (amountExact && cand.ten_cty) {
+    if ((amountExact || amountVat8Exact) && cand.ten_cty) {
       const companyWords = removeVietnameseTones(cand.ten_cty.toLowerCase())
         .replace(/\b(cong|ty|tnhh|co|phan|mtv|dich|vu|thuong|mai|dau|tu|sx|tm|dv)\b/g, ' ')
         .split(/[^a-z0-9]+/)
@@ -590,17 +625,21 @@ export function evaluateBankTransactionMatches(
       if (matchedKeyword) {
         suggestions.push({
           candidate: cand,
-          score: 70,
-          reason: 'Khớp tên công ty & đúng số tiền',
+          score: amountExact ? 70 : 68,
+          reason: amountExact
+            ? 'Khớp tên công ty & đúng số tiền'
+            : 'Khớp tên công ty & số tiền (+8% VAT)',
           matchKind: 'company_amount',
+          suggestedVat8: amountVat8Exact || undefined,
         });
         continue;
       }
       suggestions.push({
         candidate: cand,
-        score: 45,
-        reason: 'Trùng số tiền còn nợ',
+        score: amountExact ? 45 : 42,
+        reason: amountExact ? 'Trùng số tiền còn nợ' : 'Trùng số tiền còn nợ (+8% VAT)',
         matchKind: 'amount_only',
+        suggestedVat8: amountVat8Exact || undefined,
       });
     }
   }
@@ -647,6 +686,7 @@ export function evaluateBankTransactionMatches(
     suggestions: suggestions.slice(0, 12),
     totalOpenDebtForMst,
     openCountForMst: mstOpenList.length,
+    suggestedVat8: Boolean(top?.suggestedVat8),
   };
 }
 

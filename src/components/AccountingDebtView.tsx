@@ -232,6 +232,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   // Partial payment modal for accounting debts
   const [paymentTarget, setPaymentTarget] = useState<AccountingDebt | null>(null);
   const [paymentAddInput, setPaymentAddInput] = useState('');
+  const [paymentIncludeVat8, setPaymentIncludeVat8] = useState(false);
   const [paymentDate, setPaymentDate] = useState(getTodayIsoDate());
   const [paymentNote, setPaymentNote] = useState('');
   const [paymentInvoiceLink, setPaymentInvoiceLink] = useState('');
@@ -656,6 +657,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     const remaining = Math.max(0, debt.tong_phi - debt.da_thu);
     setPaymentTarget(debt);
     setPaymentAddInput(remaining > 0 ? formatFee(remaining) : '');
+    setPaymentIncludeVat8(false);
     setPaymentDate(getTodayIsoDate());
     setPaymentNote(debt.ghi_chu || '');
     setPaymentInvoiceLink(debt.invoice_link || '');
@@ -669,7 +671,22 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       onNotify('Link Google Drive hóa đơn không hợp lệ (cần bắt đầu bằng https://)', 'warning');
       return;
     }
-    const added = parseFee(paymentAddInput);
+    const entered = parseFee(paymentAddInput);
+    const remaining = Math.max(0, paymentTarget.tong_phi - paymentTarget.da_thu);
+    const expectedFullWithVat = Math.round(remaining * 1.08);
+    const added =
+      paymentIncludeVat8 && entered > 0
+        ? remaining > 0 && Math.abs(entered - expectedFullWithVat) <= 1
+          ? remaining
+          : Math.round(entered / 1.08)
+        : entered;
+    const vatAmount = paymentIncludeVat8 && entered > 0 ? Math.max(0, entered - added) : 0;
+    const vatSuffix =
+      paymentIncludeVat8 && vatAmount > 0
+        ? `[Xuất HĐ +VAT 8%: ${formatFee(vatAmount)}đ · Thực thu: ${formatFee(entered)}đ]`
+        : '';
+    const finalNote = [paymentNote.trim(), vatSuffix].filter(Boolean).join(' · ').slice(0, 480);
+
     // Do NOT cap at tong_phi so overpayments automatically record a negative advance balance
     const nextPaid = paymentTarget.da_thu + added;
     setIsSavingPayment(true);
@@ -677,7 +694,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       await onRecordAccountingPayment(paymentTarget, {
         da_thu: nextPaid,
         ngay_thu: paymentDate,
-        ghi_chu: paymentNote,
+        ghi_chu: finalNote,
         addedAmount: added,
         invoice_link: cleanInvoiceLink,
       });
@@ -2723,21 +2740,74 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                 </div>
               </div>
 
+              {/* VAT 8% Toggle */}
+              {(() => {
+                const rem = Math.max(0, paymentTarget.tong_phi - paymentTarget.da_thu);
+                const fullWithVat = Math.round(rem * 1.08);
+                return (
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#334155]">
+                        Thuế GTGT hóa đơn
+                      </span>
+                      <div className="inline-flex items-center p-0.5 bg-[#F1F5F9] rounded-lg">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaymentIncludeVat8(false);
+                            const current = parseFee(paymentAddInput);
+                            if (rem > 0 && Math.abs(current - fullWithVat) <= 10) {
+                              setPaymentAddInput(formatFee(rem));
+                            }
+                          }}
+                          className={`px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors ${
+                            !paymentIncludeVat8
+                              ? 'bg-white text-[#0F172A] shadow-xs font-semibold'
+                              : 'text-[#475569] hover:text-[#0F172A]'
+                          }`}
+                        >
+                          Không thuế (0%)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPaymentIncludeVat8(true);
+                            const current = parseFee(paymentAddInput);
+                            if (rem > 0 && current === rem) {
+                              setPaymentAddInput(formatFee(fullWithVat));
+                            }
+                          }}
+                          className={`px-2.5 py-1 text-[11.5px] font-medium rounded-md transition-colors ${
+                            paymentIncludeVat8
+                              ? 'bg-[#1D4ED8] text-white shadow-xs font-semibold'
+                              : 'text-[#475569] hover:text-[#0F172A]'
+                          }`}
+                        >
+                          + Thuế GTGT 8%
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
+
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs font-medium text-[#334155]">
-                    Số tiền thu đợt này (VNĐ)
+                    {paymentIncludeVat8
+                      ? 'Tổng tiền thực thu gồm 8% VAT (VNĐ)'
+                      : 'Số tiền thu đợt này (VNĐ)'}
                   </label>
                   <button
                     type="button"
-                    onClick={() =>
-                      setPaymentAddInput(
-                        formatFee(Math.max(0, paymentTarget.tong_phi - paymentTarget.da_thu))
-                      )
-                    }
+                    onClick={() => {
+                      const rem = Math.max(0, paymentTarget.tong_phi - paymentTarget.da_thu);
+                      const target = paymentIncludeVat8 ? Math.round(rem * 1.08) : rem;
+                      setPaymentAddInput(target > 0 ? formatFee(target) : '');
+                    }}
                     className="text-[11px] font-semibold text-[#16A34A] hover:underline"
                   >
-                    Thu đủ phần còn lại
+                    {paymentIncludeVat8 ? 'Thu đủ (+8% VAT)' : 'Thu đủ phần còn lại'}
                   </button>
                 </div>
                 <input
@@ -2748,22 +2818,72 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                     const n = parseFee(e.target.value);
                     setPaymentAddInput(n > 0 ? formatFee(n) : '');
                   }}
-                  placeholder="Nhập số tiền khách vừa thanh toán (nhập dư sẽ tự ghi ứng trước)"
+                  placeholder={
+                    paymentIncludeVat8
+                      ? 'Nhập tổng tiền khách chuyển (đã gồm 8% VAT)...'
+                      : 'Nhập số tiền khách vừa thanh toán (nhập dư sẽ tự ghi ứng trước)'
+                  }
                   className="w-full px-3 py-2 text-sm font-mono font-semibold tabular-nums bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#16A34A]"
                 />
                 {(() => {
-                  const added = parseFee(paymentAddInput);
+                  const entered = parseFee(paymentAddInput);
                   const rem = Math.max(0, paymentTarget.tong_phi - paymentTarget.da_thu);
-                  if (added > rem) {
-                    const overpay = added - rem;
-                    return (
-                      <div className="mt-2 p-2.5 bg-[#F0FDFA] border border-[#99F6E4] rounded-lg text-[11.5px] text-[#0F766E]">
-                        Thu vượt còn nợ <span className="font-mono font-bold">+{formatFee(overpay)} VNĐ</span> → Phần dư sẽ tự động ghi nhận số dư âm{' '}
-                        <span className="font-mono font-bold">(-{formatFee(overpay)} VNĐ)</span> ở mục Khách ứng trước.
-                      </div>
-                    );
-                  }
-                  return null;
+                  const expectedFullWithVat = Math.round(rem * 1.08);
+                  const baseAdded =
+                    paymentIncludeVat8 && entered > 0
+                      ? rem > 0 && Math.abs(entered - expectedFullWithVat) <= 1
+                        ? rem
+                        : Math.round(entered / 1.08)
+                      : entered;
+                  const vatAmount =
+                    paymentIncludeVat8 && entered > 0 ? Math.max(0, entered - baseAdded) : 0;
+                  const matchesVat8WhenOff =
+                    !paymentIncludeVat8 &&
+                    rem > 0 &&
+                    entered > rem &&
+                    Math.abs(expectedFullWithVat - entered) <= 10;
+
+                  return (
+                    <>
+                      {paymentIncludeVat8 && entered > 0 && (
+                        <div className="mt-2 p-2.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[11.5px] text-[#1E3A8A] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono tabular-nums">
+                          <span>
+                            Gạch sổ (chưa VAT): <strong>{formatFee(baseAdded)} đ</strong>
+                          </span>
+                          <span>
+                            Thuế GTGT 8%: <strong>{formatFee(vatAmount)} đ</strong>
+                          </span>
+                        </div>
+                      )}
+                      {matchesVat8WhenOff && (
+                        <div className="mt-2 p-2.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[11.5px] text-[#1E3A8A] flex items-center justify-between gap-2">
+                          <span>
+                            Khớp đúng công nợ +8% VAT ({formatFee(rem)} + {formatFee(entered - rem)} đ).
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setPaymentIncludeVat8(true)}
+                            className="font-semibold text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0"
+                          >
+                            Bật +8% VAT
+                          </button>
+                        </div>
+                      )}
+                      {baseAdded > rem && !matchesVat8WhenOff && (
+                        <div className="mt-2 p-2.5 bg-[#F0FDFA] border border-[#99F6E4] rounded-lg text-[11.5px] text-[#0F766E]">
+                          Thu vượt còn nợ{' '}
+                          <span className="font-mono font-bold">
+                            +{formatFee(baseAdded - rem)} VNĐ
+                          </span>{' '}
+                          → Phần dư sẽ tự động ghi nhận số dư âm{' '}
+                          <span className="font-mono font-bold">
+                            (-{formatFee(baseAdded - rem)} VNĐ)
+                          </span>{' '}
+                          ở mục Khách ứng trước.
+                        </div>
+                      )}
+                    </>
+                  );
                 })()}
               </div>
 
