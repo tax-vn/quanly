@@ -564,7 +564,7 @@ export function evaluateBankTransactionMatches(
       suggestions.push({
         candidate: cand,
         score: 98,
-        reason: 'Khớp MST & số tiền (+8% VAT)',
+        reason: 'Khớp MST & số tiền (+thuế 8%)',
         matchKind: 'exact_mst_amount',
         suggestedVat8: true,
       });
@@ -585,7 +585,7 @@ export function evaluateBankTransactionMatches(
       suggestions.push({
         candidate: cand,
         score: 94,
-        reason: `Khớp MST & tổng ${mstOpenList.length} khoản (+8% VAT)`,
+        reason: `Khớp MST & tổng ${mstOpenList.length} khoản (+thuế 8%)`,
         matchKind: 'mst_group_sum',
         suggestedVat8: true,
       });
@@ -597,7 +597,7 @@ export function evaluateBankTransactionMatches(
         candidate: cand,
         score: 90,
         reason: amountVat8Exact
-          ? `Khớp mã đối soát ${cand.reconciliationCode} (+8% VAT)`
+          ? `Khớp mã đối soát ${cand.reconciliationCode} (+thuế 8%)`
           : `Khớp mã đối soát ${cand.reconciliationCode}`,
         matchKind: 'code_match',
         suggestedVat8: amountVat8Exact || undefined,
@@ -628,7 +628,7 @@ export function evaluateBankTransactionMatches(
           score: amountExact ? 70 : 68,
           reason: amountExact
             ? 'Khớp tên công ty & đúng số tiền'
-            : 'Khớp tên công ty & số tiền (+8% VAT)',
+            : 'Khớp tên công ty & số tiền (+thuế 8%)',
           matchKind: 'company_amount',
           suggestedVat8: amountVat8Exact || undefined,
         });
@@ -637,7 +637,7 @@ export function evaluateBankTransactionMatches(
       suggestions.push({
         candidate: cand,
         score: amountExact ? 45 : 42,
-        reason: amountExact ? 'Trùng số tiền còn nợ' : 'Trùng số tiền còn nợ (+8% VAT)',
+        reason: amountExact ? 'Trùng số tiền còn nợ' : 'Trùng số tiền còn nợ (+thuế 8%)',
         matchKind: 'amount_only',
         suggestedVat8: amountVat8Exact || undefined,
       });

@@ -97,7 +97,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
     if (mode === 'partial' && addedPartial > debt.remainingDebt && debt.totalFee > 0) {
       setErrorMsg(
         includeVat8
-          ? `Tiền gốc sau tách VAT 8% (${formatFee(addedPartial)} đ) đang lớn hơn số còn nợ (${formatFee(debt.remainingDebt)} đ). Vui lòng kiểm tra lại hoặc chọn "Thu đủ công nợ".`
+          ? `Tiền gốc sau tách thuế 8% (${formatFee(addedPartial)} đ) đang lớn hơn số còn nợ (${formatFee(debt.remainingDebt)} đ). Vui lòng kiểm tra lại hoặc chọn "Thu đủ công nợ".`
           : `Số tiền thu thêm (${formatFee(addedPartial)} đ) đang lớn hơn số còn nợ (${formatFee(debt.remainingDebt)} đ). Vui lòng kiểm tra lại hoặc chọn "Thu đủ công nợ".`
       );
       return;
@@ -122,7 +122,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
         : addedAmount;
     const vatSuffix =
       includeVat8 && appliedVat > 0
-        ? `[Xuất HĐ +VAT 8%: ${formatFee(appliedVat)}đ · Thực thu: ${formatFee(appliedCash)}đ]`
+        ? `[Xuất HĐ +thuế 8%: ${formatFee(appliedVat)}đ · Thực thu: ${formatFee(appliedCash)}đ]`
         : '';
     const finalNote = [debtNote.trim(), vatSuffix].filter(Boolean).join(' · ').slice(0, 480);
 
@@ -256,7 +256,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
           {/* VAT 8% Toggle */}
           <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg">
             <span className="text-xs font-medium text-[#334155]">
-              Thuế GTGT hóa đơn
+              Thuế hóa đơn
             </span>
             <div className="inline-flex items-center p-0.5 bg-[#E2E8F0]/70 rounded-lg">
               <button
@@ -271,7 +271,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
                     : 'text-[#475569] hover:text-[#0F172A]'
                 }`}
               >
-                Không thuế (0%)
+                Không thuế
               </button>
               <button
                 type="button"
@@ -285,7 +285,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
                     : 'text-[#475569] hover:text-[#0F172A]'
                 }`}
               >
-                + Thuế GTGT 8%
+                + Thuế 8%
               </button>
             </div>
           </div>
@@ -334,7 +334,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-medium text-[#334155]">
                   {includeVat8
-                    ? 'Tổng tiền khách trả gồm 8% VAT (VNĐ)'
+                    ? 'Tổng tiền khách trả gồm thuế 8% (VNĐ)'
                     : 'Số tiền khách trả lần này (VNĐ)'}
                 </label>
                 {debt.remainingDebt > 0 && (
@@ -365,7 +365,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
                       }
                       className="px-2 py-0.5 text-[11px] font-medium text-[#16A34A] bg-[#F0FDF4] hover:bg-[#DCFCE7] rounded transition-colors"
                     >
-                      {includeVat8 ? 'Thu hết (+8% VAT)' : 'Thu hết'}
+                      {includeVat8 ? 'Thu hết (+thuế 8%)' : 'Thu hết'}
                     </button>
                   </div>
                 )}
@@ -377,7 +377,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
                   onChange={(e) => setPaymentAmountStr(formatFeeInput(e.target.value))}
                   placeholder={
                     includeVat8
-                      ? 'Nhập tổng tiền thực thu đã gồm 8% VAT...'
+                      ? 'Nhập tổng tiền thực thu đã gồm thuế 8%...'
                       : 'Nhập số tiền vừa thu (để trống nếu chỉ cập nhật ghi chú hẹn trả)'
                   }
                   className="w-full pl-3 pr-12 py-2 text-[13px] text-right font-mono tabular-nums bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
@@ -390,10 +390,10 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
               {includeVat8 && enteredPartial > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs px-3 py-2 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[#1E3A8A] font-mono tabular-nums">
                   <span>
-                    Gạch sổ (chưa VAT): <strong>{formatFee(addedPartial)} đ</strong>
+                    Gạch sổ (chưa thuế): <strong>{formatFee(addedPartial)} đ</strong>
                   </span>
                   <span>
-                    Thuế GTGT 8%: <strong>{formatFee(partialVat8)} đ</strong>
+                    Thuế 8%: <strong>{formatFee(partialVat8)} đ</strong>
                   </span>
                 </div>
               )}
@@ -401,7 +401,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
               {partialMatchesVat8WhenOff && (
                 <div className="flex items-center justify-between gap-2 text-xs px-3 py-2 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[#1E3A8A]">
                   <span>
-                    Số tiền khớp đúng công nợ +8% VAT ({formatFee(debt.remainingDebt)} +{' '}
+                    Số tiền khớp đúng công nợ +thuế 8% ({formatFee(debt.remainingDebt)} +{' '}
                     {formatFee(enteredPartial - debt.remainingDebt)} đ).
                   </span>
                   <button
@@ -412,7 +412,7 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
                     }}
                     className="font-semibold text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0"
                   >
-                    Bật +8% VAT
+                    Bật +thuế 8%
                   </button>
                 </div>
               )}
@@ -451,12 +451,12 @@ export const DebtPaymentModal: React.FC<DebtPaymentModalProps> = ({
               </div>
               {includeVat8 && (mode === 'full' ? fullVat8 : partialVat8) > 0 && (
                 <div className="pl-6 text-[11.5px] font-mono tabular-nums text-[#166534]">
-                  Thực thu gồm VAT 8%:{' '}
+                  Thực thu gồm thuế 8%:{' '}
                   <strong>
                     {formatFee(mode === 'full' ? fullTotalCash : enteredPartial)} đ
                   </strong>{' '}
                   (Gốc gạch sổ {formatFee(mode === 'full' ? debt.remainingDebt : addedPartial)} đ +
-                  VAT 8% {formatFee(mode === 'full' ? fullVat8 : partialVat8)} đ)
+                  thuế 8% {formatFee(mode === 'full' ? fullVat8 : partialVat8)} đ)
                 </div>
               )}
             </div>

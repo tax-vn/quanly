@@ -296,7 +296,7 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
     if (totalWithVat > transaction.amount) {
       setErrorMsg(
         includeVat8
-          ? `Tổng gạch sổ + VAT 8% (${formatFee(totalWithVat)} đ) đang vượt quá số tiền giao dịch (${formatFee(transaction.amount)} đ).`
+          ? `Tổng gạch sổ + thuế 8% (${formatFee(totalWithVat)} đ) đang vượt quá số tiền giao dịch (${formatFee(transaction.amount)} đ).`
           : `Tổng phân bổ (${formatFee(totalAllocated)} đ) đang vượt quá số tiền giao dịch (${formatFee(transaction.amount)} đ).`
       );
       return;
@@ -305,7 +305,7 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
     const userNote = reconciledNote.trim();
     const vatSuffix =
       includeVat8 && vatAmount > 0
-        ? `[Xuất HĐ +VAT 8%: ${formatFee(vatAmount)}đ · Gốc gạch sổ: ${formatFee(totalAllocated)}đ · Thực nhận: ${formatFee(totalWithVat)}đ]`
+        ? `[Xuất HĐ +thuế 8%: ${formatFee(vatAmount)}đ · Gốc gạch sổ: ${formatFee(totalAllocated)}đ · Thực nhận: ${formatFee(totalWithVat)}đ]`
         : '';
     const finalNote = [userNote, vatSuffix].filter(Boolean).join(' · ').slice(0, 480);
 
@@ -752,7 +752,7 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
               {/* VAT 8% Toggle & Smart Detection Hint */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 pb-2 border-b border-[#E2E8F0]">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-xs font-medium text-[#334155]">Thuế GTGT hóa đơn:</span>
+                  <span className="text-xs font-medium text-[#334155]">Thuế hóa đơn:</span>
                   <div className="inline-flex items-center p-0.5 bg-[#E2E8F0]/70 rounded-lg">
                     <button
                       type="button"
@@ -766,7 +766,7 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
                           : 'text-[#475569] hover:text-[#0F172A]'
                       }`}
                     >
-                      Không cộng thuế (0%)
+                      Không thuế
                     </button>
                     <button
                       type="button"
@@ -780,7 +780,7 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
                           : 'text-[#475569] hover:text-[#0F172A]'
                       }`}
                     >
-                      + Thuế GTGT 8%
+                      + Thuế 8%
                     </button>
                   </div>
                 </div>
@@ -796,12 +796,12 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
                   >
                     <Sparkles className="w-3.5 h-3.5 shrink-0" />
                     <span>
-                      Khớp đúng khi +8% VAT (+{formatFee(Math.round(totalAllocated * 0.08))} đ) · Áp dụng
+                      Khớp đúng khi +thuế 8% (+{formatFee(Math.round(totalAllocated * 0.08))} đ) · Áp dụng
                     </span>
                   </button>
                 ) : includeVat8 ? (
                   <span className="text-[11.5px] text-[#475569]">
-                    Gạch sổ theo tiền gốc chưa thuế; phần 8% VAT được khấu trừ vào tiền chuyển khoản.
+                    Gạch sổ theo tiền gốc chưa thuế; phần thuế 8% được khấu trừ vào tiền chuyển khoản.
                   </span>
                 ) : null}
               </div>
@@ -831,7 +831,7 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
                     Đã chọn: <strong className="text-[#0F172A]">{selectedEntries.length}</strong> khoản
                   </span>
                   <span className="text-[#475569]">
-                    {includeVat8 ? 'Gạch sổ (chưa VAT):' : 'Tổng phân bổ:'}{' '}
+                    {includeVat8 ? 'Gạch sổ (chưa thuế):' : 'Tổng phân bổ:'}{' '}
                     <strong
                       className={
                         !includeVat8 && totalAllocated > transaction.amount
@@ -845,13 +845,13 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
                   {includeVat8 && (
                     <>
                       <span className="text-[#475569]">
-                        Thuế GTGT 8%:{' '}
+                        Thuế 8%:{' '}
                         <strong className="text-[#0F766E]">
                           +{formatFee(vatAmount)} đ
                         </strong>
                       </span>
                       <span className="text-[#475569]">
-                        Tổng gồm VAT:{' '}
+                        Tổng gồm thuế 8%:{' '}
                         <strong
                           className={
                             totalWithVat > transaction.amount
@@ -965,7 +965,7 @@ export const BankReconcileModal: React.FC<BankReconcileModalProps> = ({
                     {isSubmitting
                       ? 'Đang gạch công nợ...'
                       : includeVat8
-                      ? `Xác nhận gạch nợ (${formatFee(totalAllocated)} đ + VAT 8%)`
+                      ? `Xác nhận gạch nợ (${formatFee(totalAllocated)} đ + thuế 8%)`
                       : `Xác nhận gạch nợ (${formatFee(totalAllocated)} đ)`}
                   </span>
                 </button>

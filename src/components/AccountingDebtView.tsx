@@ -683,7 +683,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     const vatAmount = paymentIncludeVat8 && entered > 0 ? Math.max(0, entered - added) : 0;
     const vatSuffix =
       paymentIncludeVat8 && vatAmount > 0
-        ? `[Xuất HĐ +VAT 8%: ${formatFee(vatAmount)}đ · Thực thu: ${formatFee(entered)}đ]`
+        ? `[Xuất HĐ +thuế 8%: ${formatFee(vatAmount)}đ · Thực thu: ${formatFee(entered)}đ]`
         : '';
     const finalNote = [paymentNote.trim(), vatSuffix].filter(Boolean).join(' · ').slice(0, 480);
 
@@ -2748,7 +2748,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-[#334155]">
-                        Thuế GTGT hóa đơn
+                        Thuế hóa đơn
                       </span>
                       <div className="inline-flex items-center p-0.5 bg-[#F1F5F9] rounded-lg">
                         <button
@@ -2766,7 +2766,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                               : 'text-[#475569] hover:text-[#0F172A]'
                           }`}
                         >
-                          Không thuế (0%)
+                          Không thuế
                         </button>
                         <button
                           type="button"
@@ -2783,7 +2783,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                               : 'text-[#475569] hover:text-[#0F172A]'
                           }`}
                         >
-                          + Thuế GTGT 8%
+                          + Thuế 8%
                         </button>
                       </div>
                     </div>
@@ -2795,7 +2795,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-xs font-medium text-[#334155]">
                     {paymentIncludeVat8
-                      ? 'Tổng tiền thực thu gồm 8% VAT (VNĐ)'
+                      ? 'Tổng tiền thực thu gồm thuế 8% (VNĐ)'
                       : 'Số tiền thu đợt này (VNĐ)'}
                   </label>
                   <button
@@ -2807,7 +2807,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                     }}
                     className="text-[11px] font-semibold text-[#16A34A] hover:underline"
                   >
-                    {paymentIncludeVat8 ? 'Thu đủ (+8% VAT)' : 'Thu đủ phần còn lại'}
+                    {paymentIncludeVat8 ? 'Thu đủ (+thuế 8%)' : 'Thu đủ phần còn lại'}
                   </button>
                 </div>
                 <input
@@ -2820,7 +2820,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                   }}
                   placeholder={
                     paymentIncludeVat8
-                      ? 'Nhập tổng tiền khách chuyển (đã gồm 8% VAT)...'
+                      ? 'Nhập tổng tiền khách chuyển (đã gồm thuế 8%)...'
                       : 'Nhập số tiền khách vừa thanh toán (nhập dư sẽ tự ghi ứng trước)'
                   }
                   className="w-full px-3 py-2 text-sm font-mono font-semibold tabular-nums bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#16A34A]"
@@ -2848,24 +2848,24 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                       {paymentIncludeVat8 && entered > 0 && (
                         <div className="mt-2 p-2.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[11.5px] text-[#1E3A8A] flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono tabular-nums">
                           <span>
-                            Gạch sổ (chưa VAT): <strong>{formatFee(baseAdded)} đ</strong>
+                            Gạch sổ (chưa thuế): <strong>{formatFee(baseAdded)} đ</strong>
                           </span>
                           <span>
-                            Thuế GTGT 8%: <strong>{formatFee(vatAmount)} đ</strong>
+                            Thuế 8%: <strong>{formatFee(vatAmount)} đ</strong>
                           </span>
                         </div>
                       )}
                       {matchesVat8WhenOff && (
                         <div className="mt-2 p-2.5 bg-[#EFF6FF] border border-[#BFDBFE] rounded-lg text-[11.5px] text-[#1E3A8A] flex items-center justify-between gap-2">
                           <span>
-                            Khớp đúng công nợ +8% VAT ({formatFee(rem)} + {formatFee(entered - rem)} đ).
+                            Khớp đúng công nợ +thuế 8% ({formatFee(rem)} + {formatFee(entered - rem)} đ).
                           </span>
                           <button
                             type="button"
                             onClick={() => setPaymentIncludeVat8(true)}
                             className="font-semibold text-[#1D4ED8] hover:underline whitespace-nowrap shrink-0"
                           >
-                            Bật +8% VAT
+                            Bật +thuế 8%
                           </button>
                         </div>
                       )}
