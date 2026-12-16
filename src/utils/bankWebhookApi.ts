@@ -9,7 +9,7 @@ import {
   NormalizedBankWebhookEvent,
 } from '../types';
 import { normalizeMst } from './accountingHelpers';
-import { getJobDebtInfo, parseFee, removeVietnameseTones } from './formatters';
+import { getEffectiveProgress, getJobDebtInfo, removeVietnameseTones } from './formatters';
 
 export class StaticHostingWebhookError extends Error {
   readonly isStaticHostingError = true;
@@ -465,12 +465,16 @@ export function buildReconcilableDebtCandidates(
 
   for (const j of jobs) {
     if (!j.docId) continue;
+    const progress = getEffectiveProgress(j);
     const debtInfo = getJobDebtInfo(j);
-    const totalFee = parseFee(j.phi);
-    const paidAmount = Math.max(0, j.da_thu || 0);
-    const remainingDebt = debtInfo.isDebt
-      ? debtInfo.remainingDebt
-      : Math.max(0, totalFee - paidAmount);
+    const totalFee = debtInfo.totalFee;
+    const paidAmount = debtInfo.paidAmount;
+    const remainingDebt =
+      progress === 'Hoàn thành'
+        ? 0
+        : debtInfo.isDebt
+        ? debtInfo.remainingDebt
+        : Math.max(0, totalFee - paidAmount);
     if (totalFee <= 0 && !debtInfo.isDebt) continue;
     list.push({
       key: `job:${j.docId}`,
@@ -486,7 +490,7 @@ export function buildReconcilableDebtCandidates(
       totalFee,
       paidAmount,
       remainingDebt,
-      statusLabel: j.tien_do || 'Đang xử lý',
+      statusLabel: progress,
       reconciliationCode: buildReconciliationCode('job', j.mst, j.docId.slice(-6)),
       job: j,
     });
