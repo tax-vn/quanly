@@ -1389,19 +1389,25 @@ export default function App() {
   }, [accountingClients, accountingDebts, jobs]);
 
   const bankTxDocIdsRef = useRef<Set<string>>(new Set());
+  const bankTxTransactionIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     bankTxDocIdsRef.current = new Set(bankTransactions.map((t) => t.docId));
+    bankTxTransactionIdsRef.current = new Set(
+      bankTransactions.map((t) => t.transactionId).filter(Boolean)
+    );
   }, [bankTransactions]);
 
   const handleBankEventsImported = useCallback(
     async (events: NormalizedBankWebhookEvent[]): Promise<number> => {
       if (!user || !events.length) return 0;
       const existingIds = new Set(bankTxDocIdsRef.current);
+      const existingTxIds = new Set(bankTxTransactionIdsRef.current);
       const added = await syncBankWebhookEventsToFirestore(
         user,
         events,
         existingIds,
-        knownMstsForBankRef.current
+        knownMstsForBankRef.current,
+        existingTxIds
       );
       return added;
     },
@@ -1430,8 +1436,26 @@ export default function App() {
               'success',
               'Vui lòng kiểm tra và xác nhận đối soát công nợ.'
             );
+          } else if (res.apiSyncError) {
+            pushToast(
+              'Đồng bộ API BankOpenAPI gặp lỗi',
+              'warning',
+              `${res.apiSyncError}. Kiểm tra lại BANKOPENAPI_API_KEY trong Cloudflare Secrets.`
+            );
+          } else if (res.kvBound === false && !res.apiKeyConfigured) {
+            pushToast(
+              'Hộp thư cầu nối đang trống (chưa gắn KV BANK_INBOX)',
+              'warning',
+              'Cloudflare Worker chưa gắn bộ nhớ KV BANK_INBOX và chưa có BANKOPENAPI_API_KEY nên giao dịch nhận trước đó sẽ bị mất khi Worker ngủ. Mở "Cấu hình & Test Webhook" để xem hướng dẫn.'
+            );
           } else {
-            pushToast('Hộp thư Webhook đã được đồng bộ đầy đủ', 'info');
+            pushToast(
+              'Chưa có giao dịch mới trên cầu nối',
+              'info',
+              !res.apiKeyConfigured
+                ? 'Nếu giao dịch đã về BankOpenAPI từ trước, hãy thêm BANKOPENAPI_API_KEY (boa_live_...) vào Cloudflare Worker hoặc dùng tab Nhập JSON.'
+                : 'Tất cả giao dịch mới nhất từ BankOpenAPI đã có trong danh sách.'
+            );
           }
         } else if (added > 0) {
           pushToast(

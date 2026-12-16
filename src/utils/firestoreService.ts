@@ -3338,15 +3338,25 @@ export async function syncBankWebhookEventsToFirestore(
   user: User,
   events: NormalizedBankWebhookEvent[],
   existingDocIds: Set<string>,
-  knownMsts: Set<string>
+  knownMsts: Set<string>,
+  existingTransactionIds?: Set<string>
 ): Promise<number> {
   if (!events.length) return 0;
   const actor = getActorInfo(user);
+  const seenTxIds = new Set<string>(existingTransactionIds ? Array.from(existingTransactionIds) : []);
 
   const pendingNew = events.filter((ev) => {
-    if (!ev.eventId) return false;
-    const docId = bankWebhookEventToDocId(ev.eventId);
-    return !existingDocIds.has(docId);
+    const primaryKey = (ev.transactionId || ev.eventId || '').trim();
+    if (!primaryKey) return false;
+    const docIdByTx = bankWebhookEventToDocId(primaryKey);
+    const docIdByEvt = ev.eventId ? bankWebhookEventToDocId(ev.eventId) : '';
+    if (existingDocIds.has(docIdByTx) || (docIdByEvt && existingDocIds.has(docIdByEvt))) {
+      return false;
+    }
+    if (ev.transactionId && seenTxIds.has(ev.transactionId)) {
+      return false;
+    }
+    return true;
   });
 
   if (pendingNew.length === 0) return 0;
@@ -3359,14 +3369,17 @@ export async function syncBankWebhookEventsToFirestore(
     let ops = 0;
 
     for (const ev of slice) {
-      const docId = bankWebhookEventToDocId(ev.eventId);
+      const primaryKey = (ev.transactionId || ev.eventId || '').trim();
+      const docId = bankWebhookEventToDocId(primaryKey);
       if (existingDocIds.has(docId)) continue;
+      if (ev.transactionId && seenTxIds.has(ev.transactionId)) continue;
       existingDocIds.add(docId);
+      if (ev.transactionId) seenTxIds.add(ev.transactionId);
 
       const extracted = extractBankIdentifiers(ev.content, ev.reference, knownMsts);
       const ref = doc(db, 'bankTransactions', docId);
       batch.set(ref, {
-        eventId: clampStr(ev.eventId, 120) || docId,
+        eventId: clampStr(ev.eventId || primaryKey, 120) || docId,
         transactionId: clampStr(ev.transactionId || ev.eventId, 120) || docId,
         eventType: clampStr(ev.eventType, 64) || 'transaction.received',
         amount: clampFee(ev.amount),

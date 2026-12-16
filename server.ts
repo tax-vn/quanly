@@ -103,14 +103,51 @@ function storeWebhookEvent(event: NormalizedBankWebhookEvent): { duplicate: bool
   return { duplicate: false };
 }
 
+const BANKOPENAPI_API_BASE = 'https://app.bankopenapi.com/api/v1';
+
+interface WebhookDeliveryLogEntry {
+  atIso: string;
+  status: number;
+  eventType: string;
+  eventId: string;
+  amount: number;
+  reason: string;
+  persistedToKv: boolean;
+}
+
+const webhookDeliveryLogs: WebhookDeliveryLogEntry[] = [];
+
+function recordWebhookDeliveryLog(entry: Omit<WebhookDeliveryLogEntry, 'atIso' | 'persistedToKv'>): void {
+  webhookDeliveryLogs.unshift({
+    atIso: new Date().toISOString(),
+    status: entry.status,
+    eventType: String(entry.eventType || '').slice(0, 64),
+    eventId: String(entry.eventId || '').slice(0, 100),
+    amount: parseBankAmount(entry.amount),
+    reason: String(entry.reason || '').slice(0, 200),
+    persistedToKv: true,
+  });
+  if (webhookDeliveryLogs.length > 20) {
+    webhookDeliveryLogs.length = 20;
+  }
+}
+
 function getConfiguredBankWebhookSecret(): string {
   return (process.env.BANKOPENAPI_WEBHOOK_SECRET || '').trim();
+}
+
+function getConfiguredBankApiKey(): string {
+  return (process.env.BANKOPENAPI_API_KEY || '').trim();
 }
 
 function decodeStandardWebhookSecret(secret: string): Buffer {
   const trimmed = secret.trim();
   if (trimmed.startsWith('whsec_')) {
-    return Buffer.from(trimmed.slice(6), 'base64');
+    let body = trimmed.slice(6).replace(/-/g, '+').replace(/_/g, '/');
+    while (body.length % 4 !== 0) {
+      body += '=';
+    }
+    return Buffer.from(body, 'base64');
   }
   return Buffer.from(trimmed, 'utf8');
 }
@@ -237,6 +274,7 @@ function normalizeBankOpenApiPayload(
 
   const reference = String(
     data.reference ??
+      data.bankReference ??
       data.referenceCode ??
       data.orderCode ??
       data.code ??
@@ -246,13 +284,19 @@ function normalizeBankOpenApiPayload(
     .trim()
     .slice(0, 120);
 
-  const accountNumber = String(
+  const bankAccountObj =
+    data.bankAccount && typeof data.bankAccount === 'object' && !Array.isArray(data.bankAccount)
+      ? (data.bankAccount as Record<string, unknown>)
+      : null;
+  const rawAccountCandidate =
     data.accountNumber ??
-      data.bankAccount ??
-      data.subAccount ??
-      payload.accountNumber ??
-      ''
-  )
+    data.bankAccountNumber ??
+    data.receivingAccountNumber ??
+    data.subAccount ??
+    (typeof data.bankAccount === 'string' ? data.bankAccount : bankAccountObj?.accountNumber) ??
+    payload.accountNumber ??
+    '';
+  const accountNumber = String(rawAccountCandidate || '')
     .trim()
     .slice(0, 64);
 
@@ -522,6 +566,13 @@ async function startServer(): Promise<void> {
     // Allow BankOpenAPI's "Kiểm tra URL" reachability check to pass (HTTP 200)
     // WITHOUT storing any unverified data when there is no transaction payload.
     if (!webhookSignature && isLikelyUrlProbe) {
+      recordWebhookDeliveryLog({
+        status: 200,
+        eventType: eventTypeLower || 'url.probe',
+        eventId: webhookId,
+        amount: 0,
+        reason: 'Kiểm tra URL thành công (probe)',
+      });
       res.status(200).json({
         ok: true,
         received: false,
@@ -533,6 +584,13 @@ async function startServer(): Promise<void> {
 
     if (!secret) {
       if (isLikelyUrlProbe || bodyObj.livemode === false || bodyData.livemode === false) {
+        recordWebhookDeliveryLog({
+          status: 200,
+          eventType: eventTypeLower || 'url.probe',
+          eventId: webhookId,
+          amount: probeAmount,
+          reason: 'Chưa gắn BANKOPENAPI_WEBHOOK_SECRET (bỏ qua lưu)',
+        });
         res.status(200).json({
           ok: true,
           received: false,
@@ -543,6 +601,13 @@ async function startServer(): Promise<void> {
         });
         return;
       }
+      recordWebhookDeliveryLog({
+        status: 503,
+        eventType: eventTypeLower || 'transaction.received',
+        eventId: webhookId,
+        amount: probeAmount,
+        reason: 'Thiếu BANKOPENAPI_WEBHOOK_SECRET trên máy chủ',
+      });
       res.status(503).json({
         error:
           'Máy chủ chưa cấu hình BANKOPENAPI_WEBHOOK_SECRET. Vui lòng thêm Signing Secret (whsec_...) vào Settings → Secrets.',
@@ -558,11 +623,25 @@ async function startServer(): Promise<void> {
       rawBody,
     });
     if (!verification.ok) {
+      recordWebhookDeliveryLog({
+        status: 401,
+        eventType: eventTypeLower || 'unknown',
+        eventId: webhookId,
+        amount: probeAmount,
+        reason: verification.reason || 'Chữ ký không khớp',
+      });
       res.status(401).json({ error: verification.reason || 'Chữ ký Webhook không hợp lệ.' });
       return;
     }
 
     if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      recordWebhookDeliveryLog({
+        status: 400,
+        eventType: 'invalid',
+        eventId: webhookId,
+        amount: 0,
+        reason: 'Payload JSON không hợp lệ',
+      });
       res.status(400).json({ error: 'Payload JSON không hợp lệ.' });
       return;
     }
@@ -573,6 +652,13 @@ async function startServer(): Promise<void> {
       { signatureVerified: true }
     );
     const { duplicate } = storeWebhookEvent(normalized);
+    recordWebhookDeliveryLog({
+      status: 200,
+      eventType: normalized.eventType,
+      eventId: normalized.transactionId,
+      amount: normalized.amount,
+      reason: duplicate ? 'Trùng sự kiện (đã lưu trước đó)' : 'Đã xác thực & lưu thành công',
+    });
 
     res.status(200).json({
       received: true,
@@ -588,6 +674,7 @@ async function startServer(): Promise<void> {
     requireVerifiedFirebaseAuth,
     (req: Request, res: Response) => {
       const configured = Boolean(getConfiguredBankWebhookSecret());
+      const apiKeyConfigured = Boolean(getConfiguredBankApiKey());
       const events = Array.from(webhookInboxMap.values()).sort((a, b) =>
         b.receivedAtIso.localeCompare(a.receivedAtIso)
       );
@@ -600,26 +687,84 @@ async function startServer(): Promise<void> {
 
       res.json({
         configured,
+        apiKeyConfigured,
         kvBound: true,
         runtime: 'node-server',
         endpointPath: '/api/webhooks/bankopenapi',
         webhookUrl: baseUrl ? `${baseUrl}/api/webhooks/bankopenapi` : '/api/webhooks/bankopenapi',
         inboxCount: events.length,
         lastReceivedAtIso: events[0]?.receivedAtIso || null,
+        recentLogs: webhookDeliveryLogs,
       });
     }
   );
 
-  // Authenticated pull of verified webhook events awaiting Firestore sync
+  // Authenticated pull of verified webhook events + optional BankOpenAPI REST API pull
   app.get(
     '/api/bank-webhooks/inbox',
     requireVerifiedFirebaseAuth,
-    (_req: Request, res: Response) => {
+    async (_req: Request, res: Response) => {
+      const apiKey = getConfiguredBankApiKey();
+      let apiPulledCount = 0;
+      let apiSyncError: string | null = null;
+
+      if (apiKey) {
+        try {
+          const apiRes = await fetch(`${BANKOPENAPI_API_BASE}/transactions?type=credit&limit=50`, {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${apiKey}`,
+              Accept: 'application/json',
+            },
+          });
+          if (!apiRes.ok) {
+            apiSyncError = `BankOpenAPI API trả về HTTP ${apiRes.status}`;
+          } else {
+            const json = (await apiRes.json().catch(() => ({}))) as Record<string, unknown>;
+            const list = Array.isArray(json.data)
+              ? json.data
+              : Array.isArray(json.transactions)
+              ? json.transactions
+              : [];
+            const existingTxIds = new Set(
+              Array.from(webhookInboxMap.values()).map((e) => e.transactionId)
+            );
+            for (const item of list) {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+              const obj = item as Record<string, unknown>;
+              const dir = String(obj.type || obj.direction || '').toLowerCase();
+              if (dir === 'debit' || dir === 'out' || dir === 'outgoing') continue;
+              const normalized = normalizeBankOpenApiPayload(
+                {
+                  type: 'transaction.received',
+                  id: obj.id || obj.transactionId || '',
+                  livemode: apiKey.startsWith('boa_test_') ? false : obj.livemode,
+                  data: obj,
+                },
+                '',
+                { signatureVerified: true }
+              );
+              if (normalized.amount > 0 && !existingTxIds.has(normalized.transactionId)) {
+                storeWebhookEvent(normalized);
+                existingTxIds.add(normalized.transactionId);
+                apiPulledCount += 1;
+              }
+            }
+          }
+        } catch (err) {
+          apiSyncError = `Không thể gọi BankOpenAPI API: ${err instanceof Error ? err.message : 'Lỗi mạng'}`;
+        }
+      }
+
       const events = Array.from(webhookInboxMap.values()).sort((a, b) =>
-        b.receivedAtIso.localeCompare(a.receivedAtIso)
+        (b.transactedAt || b.receivedAtIso).localeCompare(a.transactedAt || a.receivedAtIso)
       );
       res.json({
         configured: Boolean(getConfiguredBankWebhookSecret()),
+        apiKeyConfigured: Boolean(apiKey),
+        kvBound: true,
+        apiPulledCount,
+        apiSyncError,
         events,
       });
     }

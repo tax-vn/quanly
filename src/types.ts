@@ -456,14 +456,26 @@ export interface BankTransaction extends NormalizedBankWebhookEvent {
   updatedAtMs?: number;
 }
 
+export interface BankWebhookDeliveryLog {
+  atIso: string;
+  status: number;
+  eventType: string;
+  eventId: string;
+  amount: number;
+  reason: string;
+  persistedToKv: boolean;
+}
+
 export interface BankWebhookStatusInfo {
   configured: boolean;
+  apiKeyConfigured?: boolean;
   kvBound?: boolean;
   runtime?: 'node-server' | 'cloudflare-worker';
   endpointPath: string;
   webhookUrl: string;
   inboxCount: number;
   lastReceivedAtIso: string | null;
+  recentLogs?: BankWebhookDeliveryLog[];
 }
 
 export interface BankWebhookSettings {
@@ -472,5 +484,6 @@ export interface BankWebhookSettings {
   updatedByName?: string;
   updatedAtMs?: number;
 }
+
 
 

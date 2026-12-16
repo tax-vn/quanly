@@ -119,6 +119,8 @@ export async function fetchBankWebhookStatus(
     : window.location.origin;
   return {
     configured: Boolean(data.configured),
+    apiKeyConfigured:
+      typeof data.apiKeyConfigured === 'boolean' ? data.apiKeyConfigured : undefined,
     kvBound: typeof data.kvBound === 'boolean' ? data.kvBound : undefined,
     runtime:
       data.runtime === 'cloudflare-worker' || data.runtime === 'node-server'
@@ -129,11 +131,18 @@ export async function fetchBankWebhookStatus(
     inboxCount: typeof data.inboxCount === 'number' ? data.inboxCount : 0,
     lastReceivedAtIso:
       typeof data.lastReceivedAtIso === 'string' ? data.lastReceivedAtIso : null,
+    recentLogs: Array.isArray(data.recentLogs)
+      ? (data.recentLogs as BankWebhookStatusInfo['recentLogs'])
+      : undefined,
   };
 }
 
 export async function fetchBankWebhookInbox(bridgeBaseUrl?: string): Promise<{
   configured: boolean;
+  apiKeyConfigured?: boolean;
+  kvBound?: boolean;
+  apiPulledCount?: number;
+  apiSyncError?: string | null;
   events: NormalizedBankWebhookEvent[];
 }> {
   const headers = await getAuthHeaders();
@@ -161,6 +170,13 @@ export async function fetchBankWebhookInbox(bridgeBaseUrl?: string): Promise<{
     : [];
   return {
     configured: Boolean(data.configured),
+    apiKeyConfigured:
+      typeof data.apiKeyConfigured === 'boolean' ? data.apiKeyConfigured : undefined,
+    kvBound: typeof data.kvBound === 'boolean' ? data.kvBound : undefined,
+    apiPulledCount:
+      typeof data.apiPulledCount === 'number' ? data.apiPulledCount : undefined,
+    apiSyncError:
+      typeof data.apiSyncError === 'string' ? data.apiSyncError : null,
     events,
   };
 }

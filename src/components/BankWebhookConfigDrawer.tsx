@@ -511,20 +511,26 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
                         <strong>BankOpenAPI → Thêm endpoint → Kiểm tra URL</strong> (sẽ báo thông HTTP 200 ngay) và lưu endpoint.
                       </li>
                       <li>
-                        Trong Cloudflare Worker, mở <strong>Settings</strong> để thêm 2 mục:
-                        <div className="mt-1 pl-2 border-l-2 border-[#CBD5E1] space-y-1 text-[#334155]">
+                        Trong Cloudflare Worker, mở <strong>Settings</strong> để thêm các mục sau:
+                        <div className="mt-1 pl-2 border-l-2 border-[#CBD5E1] space-y-1.5 text-[#334155]">
                           <div>
                             • <strong>Variables and Secrets → Add Secret</strong>: Tên{' '}
                             <code className="font-mono font-semibold text-[#0F172A]">
                               BANKOPENAPI_WEBHOOK_SECRET
                             </code>{' '}
-                            = khóa <code className="font-mono">whsec_...</code> lấy từ BankOpenAPI.
+                            = khóa <code className="font-mono">whsec_...</code> lấy từ mục Webhook trên BankOpenAPI.
                           </div>
                           <div>
-                            • <strong>Bindings → Add KV Namespace</strong> (tạo 1 KV miễn phí trước tại{' '}
-                            <em>Storage &amp; Databases → KV</em>): đặt Variable name là{' '}
-                            <code className="font-mono font-semibold text-[#0F172A]">BANK_INBOX</code>{' '}
-                            để lưu giao dịch bền vững 24/7.
+                            • <strong>Variables and Secrets → Add Secret (Khuyến nghị)</strong>: Tên{' '}
+                            <code className="font-mono font-semibold text-[#0F172A]">
+                              BANKOPENAPI_API_KEY
+                            </code>{' '}
+                            = khóa <code className="font-mono">boa_live_...</code> lấy từ mục API Keys trên BankOpenAPI để nút <strong>Đồng bộ hộp thư</strong> kéo được cả các giao dịch đã về trước đó.
+                          </div>
+                          <div>
+                            • <strong>Bindings → Add KV Namespace (Bắt buộc cho Webhook)</strong>: tạo 1 KV miễn phí tại{' '}
+                            <em>Storage &amp; Databases → KV</em> rồi gắn vào Worker với Variable name chính xác là{' '}
+                            <code className="font-mono font-semibold text-[#0F172A]">BANK_INBOX</code>. Nếu chưa gắn KV, giao dịch đẩy vào RAM tạm sẽ bị xóa khi Worker ngủ.
                           </div>
                         </div>
                       </li>
@@ -542,12 +548,12 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
                         {copiedKey === 'worker_code' ? (
                           <>
                             <Check className="w-3.5 h-3.5" />
-                            <span>Đã sao chép mã Cloudflare Worker!</span>
+                            <span>Đã sao chép mã Cloudflare Worker mới nhất!</span>
                           </>
                         ) : (
                           <>
                             <Copy className="w-3.5 h-3.5" />
-                            <span>Sao chép mã Cloudflare Worker</span>
+                            <span>Sao chép mã Cloudflare Worker (bản mới)</span>
                           </>
                         )}
                       </button>
@@ -560,7 +566,7 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
               <div className="pb-5 border-b border-[#E2E8F0] space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#334155]">
-                    Trạng thái kết nối &amp; xác thực chữ ký
+                    Trạng thái kết nối &amp; chẩn đoán đồng bộ
                   </span>
                   <button
                     type="button"
@@ -588,15 +594,17 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
                     <ShieldCheck className="w-5 h-5 text-[#16A34A] shrink-0 mt-0.5" />
                     <div className="text-xs text-[#166534] space-y-1">
                       <div className="font-semibold">
-                        Đã sẵn sàng nhận Webhook (
+                        Đã bật xác thực Webhook (
                         {statusInfo.runtime === 'cloudflare-worker'
                           ? 'Cloudflare Worker'
                           : 'Máy chủ Node'}
-                        )
+                        ) · Hộp thư hiện có {statusInfo.inboxCount} giao dịch
                       </div>
                       <p className="text-[#15803D] leading-relaxed">
-                        Đã bật xác thực chữ ký{' '}
-                        <code className="font-mono">BANKOPENAPI_WEBHOOK_SECRET</code> và cửa sổ chống phát lại 5 phút.
+                        Đã có <code className="font-mono">BANKOPENAPI_WEBHOOK_SECRET</code>
+                        {statusInfo.apiKeyConfigured
+                          ? ' và đã bật kéo lịch sử qua BANKOPENAPI_API_KEY.'
+                          : '.'}
                       </p>
                     </div>
                   </div>
@@ -620,11 +628,84 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
                 ) : null}
 
                 {statusInfo?.runtime === 'cloudflare-worker' && statusInfo.kvBound === false && (
-                  <div className="p-3 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] flex items-start gap-2.5 text-xs text-[#1E3A8A]">
-                    <Database className="w-4 h-4 text-[#1D4ED8] shrink-0 mt-0.5" />
+                  <div className="p-3 rounded-lg bg-[#FEF2F2] border border-[#FECACA] flex items-start gap-2.5 text-xs text-[#991B1B]">
+                    <Database className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
                     <div className="leading-relaxed">
-                      <strong>Gợi ý gắn bộ nhớ KV (BANK_INBOX):</strong> Worker hiện chưa gắn KV Namespace{' '}
-                      <code className="font-mono font-semibold">BANK_INBOX</code>. Hãy gắn KV miễn phí trong Cloudflare → Worker → <em>Settings → Bindings</em> để giao dịch tiền về ban đêm không bị mất khi Worker ngủ.
+                      <strong>Chưa gắn bộ nhớ KV (BANK_INBOX):</strong> Đây là nguyên nhân phổ biến nhất khiến giao dịch đã về BankOpenAPI nhưng bấm <em>Đồng bộ hộp thư</em> không thấy! Hãy vào Cloudflare → Worker → <em>Settings → Bindings → Add KV Namespace</em> đặt tên biến là{' '}
+                      <code className="font-mono font-semibold">BANK_INBOX</code>.
+                    </div>
+                  </div>
+                )}
+
+                {statusInfo && statusInfo.apiKeyConfigured === false && (
+                  <div className="p-3 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] flex items-start gap-2.5 text-xs text-[#1E3A8A]">
+                    <KeyRound className="w-4 h-4 text-[#1D4ED8] shrink-0 mt-0.5" />
+                    <div className="leading-relaxed">
+                      <strong>Muốn đồng bộ cả các giao dịch đã chuyển trước đó?</strong> Thêm Secret{' '}
+                      <code className="font-mono font-semibold">BANKOPENAPI_API_KEY</code> (khóa{' '}
+                      <code className="font-mono">boa_live_...</code> từ BankOpenAPI) vào{' '}
+                      {statusInfo.runtime === 'cloudflare-worker'
+                        ? 'Cloudflare Worker (và cập nhật mã Worker bản mới nhất ở trên)'
+                        : 'Settings → Secrets'}
+                      . Khi đó mỗi lần bấm <strong>Đồng bộ hộp thư</strong> hệ thống sẽ kéo trực tiếp danh sách tiền vào từ BankOpenAPI.
+                    </div>
+                  </div>
+                )}
+
+                {statusInfo && statusInfo.recentLogs && statusInfo.recentLogs.length > 0 && (
+                  <div className="rounded-lg border border-[#E2E8F0] overflow-hidden">
+                    <div className="px-3 py-2 bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#475569] flex items-center justify-between">
+                      <span>Nhật ký Webhook gửi tới cầu nối gần nhất</span>
+                      <span className="font-mono text-[#64748B]">
+                        {statusInfo.recentLogs.length} bản ghi
+                      </span>
+                    </div>
+                    <div className="divide-y divide-[#F1F5F9] max-h-40 overflow-y-auto">
+                      {statusInfo.recentLogs.slice(0, 8).map((log, idx) => {
+                        const isOk = log.status >= 200 && log.status < 300;
+                        const timeStr = (() => {
+                          const d = new Date(log.atIso);
+                          return Number.isNaN(d.getTime())
+                            ? log.atIso
+                            : `${String(d.getHours()).padStart(2, '0')}:${String(
+                                d.getMinutes()
+                              ).padStart(2, '0')}:${String(d.getSeconds()).padStart(2, '0')} ${String(
+                                d.getDate()
+                              ).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+                        })();
+                        return (
+                          <div
+                            key={`${log.atIso}_${idx}`}
+                            className="px-3 py-2 text-[11px] flex items-start justify-between gap-2 bg-white"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                <span
+                                  className={`font-mono font-semibold ${
+                                    isOk ? 'text-[#16A34A]' : 'text-[#DC2626]'
+                                  }`}
+                                >
+                                  HTTP {log.status}
+                                </span>
+                                <span className="font-mono text-[#334155]">
+                                  {log.eventType || 'webhook'}
+                                </span>
+                                {log.amount > 0 && (
+                                  <span className="font-mono font-semibold text-[#0F172A]">
+                                    +{formatFee(log.amount)}đ
+                                  </span>
+                                )}
+                              </div>
+                              <div className="text-[#64748B] mt-0.5 truncate" title={log.reason}>
+                                {log.reason}
+                              </div>
+                            </div>
+                            <span className="font-mono text-[10.5px] text-[#94A3B8] shrink-0">
+                              {timeStr}
+                            </span>
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
