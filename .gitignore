@@ -11,3 +11,5 @@ public/assets/aistudio/
 DRAFT_firestore.rules
 data.json
 database.json
+.data/
+

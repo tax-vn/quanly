@@ -25,11 +25,15 @@ import {
   AuditAction,
   AuditLogRecord,
   AuditModule,
+  BankAllocationItem,
+  BankTransaction,
+  BankTransactionStatus,
   CompanyDirectoryEntry,
   DialogState,
   JobProgress,
   JobRecord,
   MemberRole,
+  NormalizedBankWebhookEvent,
   SavedEmailRecord,
   SmtpDevSettings,
   SmtpMessageSummary,
@@ -66,6 +70,7 @@ import {
   deleteAccountingDebtDoc,
   deleteAccountingDebtsBatch,
   deleteAccountingWebAccountsBatch,
+  deleteBankTransactionDoc,
   deleteJobDoc,
   deleteJobsBatch,
   deleteSavedEmailDoc,
@@ -79,19 +84,23 @@ import {
   importJobsToFirestore,
   importSuspensionsToFirestore,
   logSentEmailAudit,
+  markBankTransactionIgnoredDoc,
   quickRenewClientTokenDoc,
   quickUpdateAccountingDebtInvoiceLinkDoc,
   quickUpdateClientDriveLinkDoc,
   quickUpdateClientTokenDeviceDoc,
+  reconcileBankTransactionDoc,
   recordAccountingDebtPaymentDoc,
   recordJobPaymentDoc,
   removeAllowedMemberDoc,
+  restoreBankTransactionPendingDoc,
   RestoreBackupResult,
   restoreSystemBackupToFirestore,
   saveAccountingDebtDoc,
   saveAppearanceSettingsDoc,
   saveEmailArchiveDoc,
   saveSmtpDevSettingsDoc,
+  syncBankWebhookEventsToFirestore,
   syncVirtualMailboxesBatch,
   SystemBackupPayload,
   toggleVirtualMailboxPinDoc,
@@ -104,6 +113,7 @@ import {
   upsertAccountingTaxFilingDoc,
   upsertVirtualMailboxDoc,
 } from './utils/firestoreService';
+import { fetchBankWebhookInbox } from './utils/bankWebhookApi';
 import {
   applyAppearanceToDocument,
   DEFAULT_APPEARANCE_SETTINGS,
@@ -143,6 +153,7 @@ const loadSuspensionStatsView = () => import('./components/SuspensionStatsView')
 const loadAccountingClientsView = () => import('./components/AccountingClientsView');
 const loadAccountingTaxView = () => import('./components/AccountingTaxView');
 const loadAccountingDebtView = () => import('./components/AccountingDebtView');
+const loadBankTransactionsView = () => import('./components/BankTransactionsView');
 const loadVirtualMailView = () => import('./components/VirtualMailView');
 const loadGoogleDriveView = () => import('./components/GoogleDriveView');
 const loadAuditLogsView = () => import('./components/AuditLogsView');
@@ -167,6 +178,9 @@ const AccountingTaxView = lazy(() =>
 );
 const AccountingDebtView = lazy(() =>
   loadAccountingDebtView().then((m) => ({ default: m.AccountingDebtView }))
+);
+const BankTransactionsView = lazy(() =>
+  loadBankTransactionsView().then((m) => ({ default: m.BankTransactionsView }))
 );
 const VirtualMailView = lazy(() =>
   loadVirtualMailView().then((m) => ({ default: m.VirtualMailView }))
@@ -207,6 +221,7 @@ const VIEW_PREFETCHERS: Record<ViewKey, () => Promise<unknown>> = {
   accounting_clients: loadAccountingClientsView,
   accounting_tax: loadAccountingTaxView,
   accounting_debt: loadAccountingDebtView,
+  bank_transactions: loadBankTransactionsView,
   audit: loadAuditLogsView,
   members: loadMembersView,
 };
@@ -283,6 +298,9 @@ export default function App() {
   const [accountingClients, setAccountingClients] = useState<AccountingClient[]>([]);
   const [accountingTaxFilings, setAccountingTaxFilings] = useState<AccountingTaxFiling[]>([]);
   const [accountingDebts, setAccountingDebts] = useState<AccountingDebt[]>([]);
+  const [bankTransactions, setBankTransactions] = useState<BankTransaction[]>([]);
+  const [bankTransactionsLoaded, setBankTransactionsLoaded] = useState(false);
+  const [isSyncingBankInbox, setIsSyncingBankInbox] = useState(false);
   const [isLoadingData, setIsLoadingData] = useState(true);
 
   const [pendingJobDeadlineFilter, setPendingJobDeadlineFilter] =
@@ -409,6 +427,8 @@ export default function App() {
         setAccountingClients([]);
         setAccountingTaxFilings([]);
         setAccountingDebts([]);
+        setBankTransactions([]);
+        setBankTransactionsLoaded(false);
         setIsLoadingData(false);
       } else {
         setAccessStatus('checking');
@@ -457,6 +477,8 @@ export default function App() {
           setAccountingClients([]);
           setAccountingTaxFilings([]);
           setAccountingDebts([]);
+          setBankTransactions([]);
+          setBankTransactionsLoaded(false);
         }
       },
       async () => {
@@ -889,6 +911,67 @@ export default function App() {
       }
     );
 
+    const bankTxQuery = query(
+      collection(db, 'bankTransactions'),
+      orderBy('transactedAt', 'desc'),
+      limit(500)
+    );
+    const unsubBankTransactions = onSnapshot(
+      bankTxQuery,
+      (snapshot) => {
+        const list: BankTransaction[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          const rawAllocations = Array.isArray(data.allocations)
+            ? (data.allocations as Array<Partial<BankAllocationItem>>)
+                .filter((al) => Boolean(al && typeof al === 'object'))
+                .map((al) => ({
+                  targetType:
+                    al.targetType === 'job' ? ('job' as const) : ('accounting_debt' as const),
+                  targetId: typeof al.targetId === 'string' ? al.targetId : '',
+                  mst: typeof al.mst === 'string' ? al.mst : '',
+                  ten_cty: typeof al.ten_cty === 'string' ? al.ten_cty : '',
+                  label: typeof al.label === 'string' ? al.label : '',
+                  allocatedAmount:
+                    typeof al.allocatedAmount === 'number' ? al.allocatedAmount : 0,
+                }))
+            : [];
+          return {
+            docId: d.id,
+            eventId: data.eventId || d.id,
+            transactionId: data.transactionId || d.id,
+            eventType: data.eventType || 'transaction.received',
+            amount: typeof data.amount === 'number' ? data.amount : 0,
+            content: data.content || '',
+            reference: data.reference || '',
+            accountNumber: data.accountNumber || '',
+            transactedAt: data.transactedAt || '',
+            receivedAtIso: data.receivedAtIso || '',
+            isTest: Boolean(data.isTest),
+            signatureVerified: Boolean(data.signatureVerified),
+            detectedMst: data.detectedMst || '',
+            detectedCode: data.detectedCode || '',
+            status: (data.status || 'pending') as BankTransactionStatus,
+            allocations: rawAllocations,
+            reconciledNote: data.reconciledNote || '',
+            reconciledByUid: data.reconciledByUid || '',
+            reconciledByEmail: data.reconciledByEmail || '',
+            reconciledByName: data.reconciledByName || '',
+            reconciledAtIso: data.reconciledAtIso || '',
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            createdAtMs: tsToMs(data.createdAt),
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setBankTransactions(list);
+        setBankTransactionsLoaded(true);
+      },
+      (error) => {
+        setBankTransactionsLoaded(true);
+        handleFirestoreError(error, OperationType.LIST, 'bankTransactions');
+      }
+    );
+
     return () => {
       unsubJobs();
       unsubSusp();
@@ -900,6 +983,7 @@ export default function App() {
       unsubAccountingClients();
       unsubAccountingTax();
       unsubAccountingDebts();
+      unsubBankTransactions();
     };
   }, [authReady, uid, accessStatus]);
 
@@ -1137,6 +1221,7 @@ export default function App() {
       accountingClients,
       accountingTaxFilings,
       accountingDebts,
+      bankTransactions,
     });
   }, [
     needsStorageStats,
@@ -1150,6 +1235,7 @@ export default function App() {
     accountingClients,
     accountingTaxFilings,
     accountingDebts,
+    bankTransactions,
   ]);
 
   const nonBootstrapMembersCount = useMemo(
@@ -1262,6 +1348,185 @@ export default function App() {
       debtCount,
     };
   }, [accountingClients, accountingTaxFilings, accountingDebts, jobs, tokenWarningDays]);
+
+  const bankPendingCount = useMemo(
+    () => bankTransactions.filter((t) => t.status === 'pending').length,
+    [bankTransactions]
+  );
+
+  const knownMstsForBankRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const set = new Set<string>();
+    accountingClients.forEach((c) => {
+      if (c.mst) set.add(c.mst);
+    });
+    accountingDebts.forEach((d) => {
+      if (d.mst) set.add(d.mst);
+    });
+    jobs.forEach((j) => {
+      if (j.mst) set.add(j.mst);
+    });
+    knownMstsForBankRef.current = set;
+  }, [accountingClients, accountingDebts, jobs]);
+
+  const bankTxDocIdsRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    bankTxDocIdsRef.current = new Set(bankTransactions.map((t) => t.docId));
+  }, [bankTransactions]);
+
+  const handleBankEventsImported = useCallback(
+    async (events: NormalizedBankWebhookEvent[]): Promise<number> => {
+      if (!user || !events.length) return 0;
+      const existingIds = new Set(bankTxDocIdsRef.current);
+      const added = await syncBankWebhookEventsToFirestore(
+        user,
+        events,
+        existingIds,
+        knownMstsForBankRef.current
+      );
+      return added;
+    },
+    [user]
+  );
+
+  const handleSyncBankInbox = useCallback(
+    async (silent = false): Promise<number> => {
+      if (!user || accessStatus !== 'authorized') return 0;
+      setIsSyncingBankInbox(true);
+      try {
+        const res = await fetchBankWebhookInbox();
+        const added = await handleBankEventsImported(res.events);
+        if (!silent) {
+          if (added > 0) {
+            pushToast(
+              `Đã đồng bộ ${added} giao dịch ngân hàng mới`,
+              'success',
+              'Vui lòng kiểm tra và xác nhận đối soát công nợ.'
+            );
+          } else {
+            pushToast('Hộp thư Webhook đã được đồng bộ đầy đủ', 'info');
+          }
+        } else if (added > 0) {
+          pushToast(
+            `Có ${added} giao dịch mới từ BankOpenAPI`,
+            'info',
+            'Mở mục Giao dịch Ngân hàng để đối soát công nợ.'
+          );
+        }
+        return added;
+      } catch (err) {
+        if (!silent) {
+          pushToast(
+            'Không thể đồng bộ hộp thư Webhook',
+            'error',
+            err instanceof Error ? err.message : undefined
+          );
+        }
+        return 0;
+      } finally {
+        setIsSyncingBankInbox(false);
+      }
+    },
+    [user, accessStatus, handleBankEventsImported, pushToast]
+  );
+
+  // Auto-sync verified webhook inbox once after login + whenever switching to bank_transactions
+  const didInitialBankSyncRef = useRef(false);
+  useEffect(() => {
+    if (!authReady || !user || accessStatus !== 'authorized' || !bankTransactionsLoaded) {
+      return;
+    }
+    if (!didInitialBankSyncRef.current) {
+      didInitialBankSyncRef.current = true;
+      void handleSyncBankInbox(true);
+    }
+  }, [authReady, user, accessStatus, bankTransactionsLoaded, handleSyncBankInbox]);
+
+  useEffect(() => {
+    if (activeView === 'bank_transactions' && accessStatus === 'authorized' && bankTransactionsLoaded) {
+      void handleSyncBankInbox(true);
+    }
+  }, [activeView, accessStatus, bankTransactionsLoaded, handleSyncBankInbox]);
+
+  const handleConfirmBankReconcile = useCallback(
+    async (
+      tx: BankTransaction,
+      payload: {
+        allocations: Array<{
+          item: BankAllocationItem;
+          accountingDebt?: AccountingDebt;
+          job?: JobRecord;
+          autoCompleteJobIfPaid: boolean;
+        }>;
+        reconciledNote: string;
+        detectedMst: string;
+        detectedCode: string;
+      }
+    ) => {
+      if (!user) return;
+      await reconcileBankTransactionDoc(user, tx, payload);
+      const totalAllocated = payload.allocations.reduce(
+        (s, a) => s + a.item.allocatedAmount,
+        0
+      );
+      pushToast(
+        'Đã xác nhận đối soát & gạch công nợ',
+        'success',
+        `Đã phân bổ ${formatFee(totalAllocated)} đ vào ${payload.allocations.length} khoản công nợ.`
+      );
+    },
+    [user, pushToast]
+  );
+
+  const handleMarkBankIgnored = useCallback(
+    async (tx: BankTransaction, note: string) => {
+      if (!user) return;
+      await markBankTransactionIgnoredDoc(user, tx, note);
+      pushToast('Đã chuyển giao dịch sang mục Bỏ qua', 'info');
+    },
+    [user, pushToast]
+  );
+
+  const handleRestoreBankPending = useCallback(
+    async (tx: BankTransaction) => {
+      if (!user) return;
+      try {
+        await restoreBankTransactionPendingDoc(user, tx);
+        pushToast('Đã khôi phục giao dịch về Chờ đối soát', 'success');
+      } catch {
+        pushToast('Không thể khôi phục giao dịch', 'error');
+      }
+    },
+    [user, pushToast]
+  );
+
+  const handleDeleteBankTransaction = useCallback(
+    async (tx: BankTransaction) => {
+      if (!user) return;
+      setDialog({
+        isOpen: true,
+        title: tx.isTest ? 'Xóa giao dịch thử nghiệm?' : 'Xóa bản ghi giao dịch ngân hàng?',
+        message: `Bạn có chắc muốn xóa giao dịch ${tx.transactionId} (${formatFee(tx.amount)} đ)? Thao tác này không làm thay đổi công nợ đã gạch trước đó.`,
+        tone: 'danger',
+        buttons: [
+          { label: 'Hủy', variant: 'secondary' },
+          {
+            label: 'Xóa bản ghi',
+            variant: 'danger',
+            onClick: async () => {
+              try {
+                await deleteBankTransactionDoc(user, tx);
+                pushToast('Đã xóa bản ghi giao dịch', 'success');
+              } catch {
+                pushToast('Không thể xóa giao dịch', 'error');
+              }
+            },
+          },
+        ],
+      });
+    },
+    [user, pushToast]
+  );
 
   // CRUD Handlers — Jobs
   const handleSaveJob = async (entry: JobRecord) => {
@@ -2514,6 +2779,9 @@ export default function App() {
     accounting_debt: {
       title: 'Công nợ Kế toán',
     },
+    bank_transactions: {
+      title: 'Giao dịch Ngân hàng',
+    },
     audit: {
       title: 'Lịch sử thao tác',
     },
@@ -2541,6 +2809,7 @@ export default function App() {
         accountingTokenAlertsCount={accountingSidebarOverview.tokenAlertsCount}
         accountingTaxPendingCount={accountingSidebarOverview.taxPendingCount}
         accountingDebtCount={accountingSidebarOverview.debtCount}
+        bankPendingCount={bankPendingCount}
         auditLogsCount={auditLogs.length}
         membersCount={nonBootstrapMembersCount}
         userName={user.displayName || user.email?.split('@')[0] || 'Thành viên'}
@@ -2866,6 +3135,25 @@ export default function App() {
               onConnectDrive={handleConnectGoogleDrive}
               onDisconnectDrive={handleDisconnectGoogleDrive}
               onDriveTokenExpired={clearDriveAccessToken}
+              onNotify={pushToast}
+            />
+          )}
+
+          {activeView === 'bank_transactions' && (
+            <BankTransactionsView
+              transactions={bankTransactions}
+              accountingClients={accountingClients}
+              accountingDebts={accountingDebts}
+              jobs={jobs}
+              userRole={userRole}
+              isLoading={!bankTransactionsLoaded && isLoadingData}
+              isSyncingInbox={isSyncingBankInbox}
+              onSyncInbox={handleSyncBankInbox}
+              onEventsImported={handleBankEventsImported}
+              onConfirmReconcile={handleConfirmBankReconcile}
+              onMarkIgnored={handleMarkBankIgnored}
+              onRestorePending={handleRestoreBankPending}
+              onDeleteTransaction={handleDeleteBankTransaction}
               onNotify={pushToast}
             />
           )}

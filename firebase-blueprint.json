@@ -273,7 +273,7 @@
         },
         "module": {
           "type": "string",
-          "enum": ["jobs", "suspensions", "accounting", "members", "mail"]
+          "enum": ["jobs", "suspensions", "accounting", "members", "mail", "bank"]
         },
         "mst": {
           "type": "string",
@@ -836,6 +836,141 @@
         "updatedByName",
         "updatedAt"
       ]
+    },
+    "BankTransaction": {
+      "title": "BankTransaction",
+      "description": "Verified incoming bank transaction received from BankOpenAPI Standard Webhooks, including extracted MST/code and confirmed debt reconciliation allocations.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Unique Standard Webhooks event ID (evt_...) used for idempotency."
+        },
+        "transactionId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Bank transaction ID (txn_...) from BankOpenAPI."
+        },
+        "eventType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "description": "Webhook event type such as transaction.received or payment_request.paid."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Incoming transfer amount in VND."
+        },
+        "content": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Original bank transfer memo/description text."
+        },
+        "reference": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional bank reference code or payment code."
+        },
+        "accountNumber": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Receiving bank account number if provided by webhook."
+        },
+        "transactedAt": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO 8601 bank transaction timestamp."
+        },
+        "receivedAtIso": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "ISO 8601 timestamp when webhook was received."
+        },
+        "isTest": {
+          "type": "boolean",
+          "description": "Whether this transaction came from test/simulator mode."
+        },
+        "signatureVerified": {
+          "type": "boolean",
+          "description": "Whether Standard Webhooks HMAC-SHA256 signature was verified on the server."
+        },
+        "detectedMst": {
+          "type": "string",
+          "maxLength": 40,
+          "description": "Tax code (10 or 13 digits) automatically extracted from transfer content."
+        },
+        "detectedCode": {
+          "type": "string",
+          "maxLength": 60,
+          "description": "Reconciliation payment code extracted from transfer content."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["pending", "matched", "ignored"],
+          "description": "Current reconciliation status."
+        },
+        "allocations": {
+          "type": "array",
+          "description": "Up to 20 confirmed debt allocations linking this transfer to accountingDebts or jobs."
+        },
+        "reconciledNote": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "reconciledByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reconciledByEmail": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "reconciledByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reconciledAtIso": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "eventId",
+        "transactionId",
+        "eventType",
+        "amount",
+        "content",
+        "reference",
+        "accountNumber",
+        "transactedAt",
+        "receivedAtIso",
+        "isTest",
+        "signatureVerified",
+        "detectedMst",
+        "detectedCode",
+        "status",
+        "allocations",
+        "reconciledNote",
+        "reconciledByUid",
+        "reconciledByEmail",
+        "reconciledByName",
+        "reconciledAtIso",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -878,6 +1013,10 @@
     "/accountingDebts/{debtId}": {
       "schema": { "$ref": "#/entities/AccountingDebt" },
       "description": "Periodic accounting service debt & partial payment records accessible strictly to verified office members."
+    },
+    "/bankTransactions/{txId}": {
+      "schema": { "$ref": "#/entities/BankTransaction" },
+      "description": "Incoming bank transactions from BankOpenAPI webhooks with confirmed debt reconciliation allocations accessible strictly to verified office members."
     }
   }
 }

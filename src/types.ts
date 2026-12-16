@@ -6,6 +6,7 @@ export type ViewKey =
   | 'accounting_clients'
   | 'accounting_tax'
   | 'accounting_debt'
+  | 'bank_transactions'
   | 'mail'
   | 'drive'
   | 'audit'
@@ -247,7 +248,13 @@ export type AuditAction =
   | 'member_add'
   | 'member_remove';
 
-export type AuditModule = 'jobs' | 'suspensions' | 'accounting' | 'members' | 'mail';
+export type AuditModule =
+  | 'jobs'
+  | 'suspensions'
+  | 'accounting'
+  | 'bank'
+  | 'members'
+  | 'mail';
 
 export interface AuditLogRecord {
   docId: string;
@@ -403,3 +410,57 @@ export interface ToastItem {
   description?: string;
   tone: 'success' | 'error' | 'warning' | 'info';
 }
+
+// --- BANKOPENAPI WEBHOOK & RECONCILIATION TYPES ---
+export type BankTransactionStatus = 'pending' | 'matched' | 'ignored';
+
+export type BankAllocationTargetType = 'accounting_debt' | 'job';
+
+export interface BankAllocationItem {
+  targetType: BankAllocationTargetType;
+  targetId: string;
+  mst: string;
+  ten_cty: string;
+  label: string;
+  allocatedAmount: number;
+}
+
+export interface NormalizedBankWebhookEvent {
+  eventId: string;
+  transactionId: string;
+  eventType: string;
+  amount: number;
+  content: string;
+  reference: string;
+  accountNumber: string;
+  transactedAt: string;
+  receivedAtIso: string;
+  isTest: boolean;
+  signatureVerified: boolean;
+}
+
+export interface BankTransaction extends NormalizedBankWebhookEvent {
+  docId: string;
+  detectedMst: string;
+  detectedCode: string;
+  status: BankTransactionStatus;
+  allocations: BankAllocationItem[];
+  reconciledNote: string;
+  reconciledByUid: string;
+  reconciledByEmail: string;
+  reconciledByName: string;
+  reconciledAtIso: string;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  createdAtMs?: number;
+  updatedAtMs?: number;
+}
+
+export interface BankWebhookStatusInfo {
+  configured: boolean;
+  endpointPath: string;
+  webhookUrl: string;
+  inboxCount: number;
+  lastReceivedAtIso: string | null;
+}
+

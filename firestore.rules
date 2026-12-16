@@ -177,7 +177,7 @@ service cloud.firestore {
           'actorUid', 'actorEmail', 'actorName', 'createdAt'
         ]) &&
         data.action in ['create', 'update', 'progress', 'delete', 'import', 'member_add', 'member_remove'] &&
-        data.module in ['jobs', 'suspensions', 'accounting', 'members', 'mail'] &&
+        data.module in ['jobs', 'suspensions', 'accounting', 'members', 'mail', 'bank'] &&
         data.mst is string && data.mst.size() <= 40 &&
         data.ten_cty is string && data.ten_cty.size() <= 300 &&
         data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 500 &&
@@ -473,6 +473,75 @@ service cloud.firestore {
         data.trang_thai in ['Chưa thu', 'Thu một phần', 'Đã thu đủ', 'Ứng trước'] &&
         data.ghi_chu is string && data.ghi_chu.size() <= 500 &&
         (!('invoice_link' in data) || (data.invoice_link is string && data.invoice_link.size() <= 1000)) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBankAllocationItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'targetType', 'targetId', 'mst', 'ten_cty', 'label', 'allocatedAmount'
+        ]) &&
+        item.keys().hasOnly([
+          'targetType', 'targetId', 'mst', 'ten_cty', 'label', 'allocatedAmount'
+        ]) &&
+        item.targetType in ['accounting_debt', 'job'] &&
+        isValidId(item.targetId) &&
+        item.mst is string && item.mst.size() <= 40 &&
+        item.ten_cty is string && item.ten_cty.size() <= 300 &&
+        item.label is string && item.label.size() <= 120 &&
+        item.allocatedAmount is number && item.allocatedAmount > 0 && item.allocatedAmount <= 1000000000000;
+    }
+
+    function isValidBankAllocations(arr) {
+      return arr is list &&
+        arr.size() <= 20 &&
+        (arr.size() == 0 || isValidBankAllocationItem(arr[0]));
+    }
+
+    function isValidBankTransactionData(data) {
+      return data.keys().hasAll([
+          'eventId', 'transactionId', 'eventType', 'amount', 'content',
+          'reference', 'accountNumber', 'transactedAt', 'receivedAtIso',
+          'isTest', 'signatureVerified', 'detectedMst', 'detectedCode',
+          'status', 'allocations', 'reconciledNote',
+          'reconciledByUid', 'reconciledByEmail', 'reconciledByName', 'reconciledAtIso',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'eventId', 'transactionId', 'eventType', 'amount', 'content',
+          'reference', 'accountNumber', 'transactedAt', 'receivedAtIso',
+          'isTest', 'signatureVerified', 'detectedMst', 'detectedCode',
+          'status', 'allocations', 'reconciledNote',
+          'reconciledByUid', 'reconciledByEmail', 'reconciledByName', 'reconciledAtIso',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.eventId is string && data.eventId.size() >= 1 && data.eventId.size() <= 120 &&
+        data.transactionId is string && data.transactionId.size() >= 1 && data.transactionId.size() <= 120 &&
+        data.eventType is string && data.eventType.size() >= 1 && data.eventType.size() <= 64 &&
+        data.amount is number && data.amount >= 0 && data.amount <= 1000000000000 &&
+        data.content is string && data.content.size() <= 1000 &&
+        data.reference is string && data.reference.size() <= 120 &&
+        data.accountNumber is string && data.accountNumber.size() <= 64 &&
+        data.transactedAt is string && data.transactedAt.size() <= 64 &&
+        data.receivedAtIso is string && data.receivedAtIso.size() <= 64 &&
+        data.isTest is bool &&
+        data.signatureVerified is bool &&
+        data.detectedMst is string && data.detectedMst.size() <= 40 &&
+        data.detectedCode is string && data.detectedCode.size() <= 60 &&
+        data.status in ['pending', 'matched', 'ignored'] &&
+        isValidBankAllocations(data.allocations) &&
+        data.reconciledNote is string && data.reconciledNote.size() <= 500 &&
+        data.reconciledByUid is string && data.reconciledByUid.size() <= 128 &&
+        data.reconciledByEmail is string && data.reconciledByEmail.size() <= 200 &&
+        data.reconciledByName is string && data.reconciledByName.size() <= 120 &&
+        data.reconciledAtIso is string && data.reconciledAtIso.size() <= 64 &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
@@ -917,6 +986,92 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() &&
         isValidId(debtId) &&
         isOfficeMember();
+    }
+
+    // --- Collection 11: Incoming Bank Transactions (BankOpenAPI Webhooks & Reconciliation) ---
+    match /bankTransactions/{txId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(txId) &&
+        isOfficeMember();
+
+      allow list: if isVerifiedUser() &&
+        isOfficeMember();
+
+      allow create: if isVerifiedUser() &&
+        isValidId(txId) &&
+        isValidBankTransactionData(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status == 'pending' &&
+        incoming().allocations.size() == 0 &&
+        isOfficeMember();
+
+      allow update: if isVerifiedUser() &&
+        isValidId(txId) &&
+        isValidBankTransactionData(incoming()) &&
+        incoming().eventId == existing().eventId &&
+        incoming().transactionId == existing().transactionId &&
+        incoming().eventType == existing().eventType &&
+        incoming().amount == existing().amount &&
+        incoming().content == existing().content &&
+        incoming().reference == existing().reference &&
+        incoming().accountNumber == existing().accountNumber &&
+        incoming().transactedAt == existing().transactedAt &&
+        incoming().receivedAtIso == existing().receivedAtIso &&
+        incoming().isTest == existing().isTest &&
+        incoming().signatureVerified == existing().signatureVerified &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().updatedAt == request.time &&
+        isOfficeMember() && (
+          isAdmin() ||
+          // Action 1: Confirm reconciliation of a pending transaction
+          (
+            existing().status == 'pending' &&
+            incoming().status == 'matched' &&
+            incoming().allocations.size() >= 1 &&
+            incoming().reconciledByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'allocations', 'detectedMst', 'detectedCode',
+              'reconciledNote', 'reconciledByUid', 'reconciledByEmail',
+              'reconciledByName', 'reconciledAtIso',
+              'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Mark pending transaction as ignored (non-debt transfer)
+          (
+            existing().status == 'pending' &&
+            incoming().status == 'ignored' &&
+            incoming().allocations.size() == 0 &&
+            incoming().reconciledByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reconciledNote', 'reconciledByUid', 'reconciledByEmail',
+              'reconciledByName', 'reconciledAtIso',
+              'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+            ])
+          ) ||
+          // Action 3: Restore an ignored transaction back to pending
+          (
+            existing().status == 'ignored' &&
+            incoming().status == 'pending' &&
+            incoming().allocations.size() == 0 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'reconciledNote', 'reconciledByUid', 'reconciledByEmail',
+              'reconciledByName', 'reconciledAtIso',
+              'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(txId) &&
+        isOfficeMember() &&
+        (existing().isTest == true || isAdmin());
     }
   }
 }

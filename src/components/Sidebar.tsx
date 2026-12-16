@@ -8,6 +8,7 @@ import {
   Clock,
   Cloud,
   History,
+  Landmark,
   LayoutDashboard,
   LogOut,
   Mail,
@@ -34,6 +35,7 @@ interface SidebarProps {
   accountingTokenAlertsCount: number;
   accountingTaxPendingCount: number;
   accountingDebtCount: number;
+  bankPendingCount: number;
   auditLogsCount: number;
   membersCount: number;
   userName: string;
@@ -93,6 +95,7 @@ const SidebarInner: React.FC<SidebarProps> = ({
   accountingTokenAlertsCount,
   accountingTaxPendingCount,
   accountingDebtCount,
+  bankPendingCount,
   auditLogsCount,
   membersCount,
   userName,
@@ -179,6 +182,13 @@ const SidebarInner: React.FC<SidebarProps> = ({
       icon: <Wallet className="w-[18px] h-[18px] shrink-0" />,
       alertCount: accountingDebtCount > 0 ? accountingDebtCount : undefined,
       alertSuffix: 'nợ',
+    },
+    {
+      key: 'bank_transactions',
+      label: 'Giao dịch Ngân hàng',
+      icon: <Landmark className="w-[18px] h-[18px] shrink-0" />,
+      alertCount: bankPendingCount > 0 ? bankPendingCount : undefined,
+      alertSuffix: 'chờ',
     },
   ];
 

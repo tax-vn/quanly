@@ -4,6 +4,7 @@ import {
   AccountingTaxFiling,
   AllowedMember,
   AuditLogRecord,
+  BankTransaction,
   JobRecord,
   SavedEmailRecord,
   SmtpDevSettings,
@@ -71,6 +72,7 @@ export interface StorageStatsInput {
   accountingClients?: AccountingClient[];
   accountingTaxFilings?: AccountingTaxFiling[];
   accountingDebts?: AccountingDebt[];
+  bankTransactions?: BankTransaction[];
   savedEmails: SavedEmailRecord[];
   virtualMailboxes: VirtualMailbox[];
   auditLogs: AuditLogRecord[];
@@ -104,11 +106,13 @@ export function computeFirebaseStorageStats(
   const accClients = input.accountingClients || [];
   const accFilings = input.accountingTaxFilings || [];
   const accDebts = input.accountingDebts || [];
-  const accountingCount = accClients.length + accFilings.length + accDebts.length;
+  const bankTxs = input.bankTransactions || [];
+  const accountingCount = accClients.length + accFilings.length + accDebts.length + bankTxs.length;
   const accountingBytes =
     accClients.reduce((sum, item) => sum + estimateDocBytes(item, 46), 0) +
     accFilings.reduce((sum, item) => sum + estimateDocBytes(item, 52), 0) +
-    accDebts.reduce((sum, item) => sum + estimateDocBytes(item, 48), 0);
+    accDebts.reduce((sum, item) => sum + estimateDocBytes(item, 48), 0) +
+    bankTxs.reduce((sum, item) => sum + estimateDocBytes(item, 54), 0);
 
   const auditLogsBytes = input.auditLogs.reduce(
     (sum, item) => sum + estimateDocBytes(item, 36),

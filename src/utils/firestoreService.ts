@@ -21,9 +21,12 @@ import {
   AppearanceSettings,
   AuditAction,
   AuditModule,
+  BankAllocationItem,
+  BankTransaction,
   JobProgress,
   JobRecord,
   MemberRole,
+  NormalizedBankWebhookEvent,
   SavedEmailRecord,
   SmtpMessageSummary,
   SuspensionRecord,
@@ -58,6 +61,7 @@ import {
   ParsedExcelClientDraft,
   taxFilingDocId,
 } from './accountingHelpers';
+import { extractBankIdentifiers, formatBankDateTime } from './bankWebhookApi';
 
 function clampStr(value: unknown, maxLen: number): string {
   if (value === null || value === undefined) return '';
@@ -3318,6 +3322,335 @@ export async function restoreSystemBackupToFirestore(
     skippedOrphans,
     totalRestored,
   };
+}
+
+// --- BANKOPENAPI WEBHOOK TRANSACTIONS & RECONCILIATION ---
+
+export function bankWebhookEventToDocId(eventId: string): string {
+  const clean = String(eventId || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 110);
+  return `banktx_${clean || Date.now().toString()}`;
+}
+
+export async function syncBankWebhookEventsToFirestore(
+  user: User,
+  events: NormalizedBankWebhookEvent[],
+  existingDocIds: Set<string>,
+  knownMsts: Set<string>
+): Promise<number> {
+  if (!events.length) return 0;
+  const actor = getActorInfo(user);
+
+  const pendingNew = events.filter((ev) => {
+    if (!ev.eventId) return false;
+    const docId = bankWebhookEventToDocId(ev.eventId);
+    return !existingDocIds.has(docId);
+  });
+
+  if (pendingNew.length === 0) return 0;
+
+  let added = 0;
+  const chunkSize = 200;
+  for (let i = 0; i < pendingNew.length; i += chunkSize) {
+    const slice = pendingNew.slice(i, i + chunkSize);
+    const batch = writeBatch(db);
+    let ops = 0;
+
+    for (const ev of slice) {
+      const docId = bankWebhookEventToDocId(ev.eventId);
+      if (existingDocIds.has(docId)) continue;
+      existingDocIds.add(docId);
+
+      const extracted = extractBankIdentifiers(ev.content, ev.reference, knownMsts);
+      const ref = doc(db, 'bankTransactions', docId);
+      batch.set(ref, {
+        eventId: clampStr(ev.eventId, 120) || docId,
+        transactionId: clampStr(ev.transactionId || ev.eventId, 120) || docId,
+        eventType: clampStr(ev.eventType, 64) || 'transaction.received',
+        amount: clampFee(ev.amount),
+        content: clampStr(ev.content, 1000),
+        reference: clampStr(ev.reference, 120),
+        accountNumber: clampStr(ev.accountNumber, 64),
+        transactedAt: clampStr(ev.transactedAt, 64) || new Date().toISOString(),
+        receivedAtIso: clampStr(ev.receivedAtIso, 64) || new Date().toISOString(),
+        isTest: Boolean(ev.isTest),
+        signatureVerified: Boolean(ev.signatureVerified),
+        detectedMst: clampStr(extracted.detectedMst, 40),
+        detectedCode: clampStr(extracted.detectedCode, 60),
+        status: 'pending',
+        allocations: [],
+        reconciledNote: '',
+        reconciledByUid: '',
+        reconciledByEmail: '',
+        reconciledByName: '',
+        reconciledAtIso: '',
+        createdByUid: actor.uid,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+      ops += 1;
+      added += 1;
+    }
+
+    if (ops > 0) {
+      try {
+        await batch.commit();
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, 'bankTransactions');
+      }
+    }
+  }
+
+  return added;
+}
+
+export async function reconcileBankTransactionDoc(
+  user: User,
+  tx: BankTransaction,
+  params: {
+    allocations: Array<{
+      item: BankAllocationItem;
+      accountingDebt?: AccountingDebt;
+      job?: JobRecord;
+      autoCompleteJobIfPaid?: boolean;
+    }>;
+    reconciledNote: string;
+    detectedMst?: string;
+    detectedCode?: string;
+  }
+): Promise<void> {
+  if (!tx.docId) return;
+  if (params.allocations.length === 0 || params.allocations.length > 20) {
+    throw new Error('Vui lòng chọn từ 1 đến 20 khoản công nợ để phân bổ.');
+  }
+
+  const actor = getActorInfo(user);
+  const nowIso = new Date().toISOString();
+  const txYmd = formatBankDateTime(tx.transactedAt).ymd || nowIso.slice(0, 10);
+  const cleanNote = clampStr(params.reconciledNote, 500);
+
+  const sanitizedAllocations: BankAllocationItem[] = params.allocations.map(({ item }) => ({
+    targetType: item.targetType,
+    targetId: clampStr(item.targetId, 128),
+    mst: clampStr(item.mst, 40),
+    ten_cty: clampStr(item.ten_cty, 300),
+    label: clampStr(item.label, 120),
+    allocatedAmount: clampFee(item.allocatedAmount),
+  }));
+
+  const primaryMst = clampStr(
+    params.detectedMst || sanitizedAllocations[0]?.mst || tx.detectedMst,
+    40
+  );
+  const primaryCode = clampStr(params.detectedCode ?? tx.detectedCode, 60);
+
+  const batch = writeBatch(db);
+
+  // 1. Update bank transaction to matched
+  batch.update(doc(db, 'bankTransactions', tx.docId), {
+    status: 'matched',
+    allocations: sanitizedAllocations,
+    detectedMst: primaryMst,
+    detectedCode: primaryCode,
+    reconciledNote: cleanNote,
+    reconciledByUid: actor.uid,
+    reconciledByEmail: actor.email,
+    reconciledByName: actor.name,
+    reconciledAtIso: nowIso,
+    updatedByUid: actor.uid,
+    updatedByEmail: actor.email,
+    updatedByName: actor.name,
+    updatedAt: serverTimestamp(),
+  });
+
+  // 2. Atomically settle each linked accounting debt or job debt
+  const tagNote = `[Bank ${tx.transactionId.slice(0, 28)} · +${formatFee(tx.amount)}đ]`;
+
+  for (const entry of params.allocations) {
+    const addAmt = clampFee(entry.item.allocatedAmount);
+    if (addAmt <= 0) continue;
+
+    if (entry.item.targetType === 'accounting_debt' && entry.accountingDebt?.docId) {
+      const d = entry.accountingDebt;
+      const debtDocId = entry.accountingDebt.docId;
+      const tongPhi = clampFee(d.tong_phi);
+      const nextPaid = clampFee((d.da_thu || 0) + addAmt);
+      const nextStatus: AccountingDebtStatus =
+        tongPhi <= 0 && nextPaid > 0
+          ? 'Ứng trước'
+          : nextPaid > tongPhi
+          ? 'Ứng trước'
+          : nextPaid >= tongPhi && tongPhi > 0
+          ? 'Đã thu đủ'
+          : nextPaid > 0
+          ? 'Thu một phần'
+          : 'Chưa thu';
+
+      const prevNote = (d.ghi_chu || '').trim();
+      const nextNote = clampStr(
+        prevNote ? `${prevNote} | ${tagNote}` : tagNote,
+        500
+      );
+
+      batch.update(doc(db, 'accountingDebts', debtDocId), {
+        da_thu: nextPaid,
+        ngay_thu: txYmd,
+        trang_thai: nextStatus,
+        ghi_chu: nextNote,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        updatedAt: serverTimestamp(),
+      });
+    } else if (entry.item.targetType === 'job' && entry.job?.docId) {
+      const j = entry.job;
+      const jobDocId = entry.job.docId;
+      const totalFee = clampFee(j.phi);
+      const nextPaid = clampFee((j.da_thu || 0) + addAmt);
+      const autoComplete = entry.autoCompleteJobIfPaid !== false;
+      const currentProgress = getEffectiveProgress(j);
+      const nextProgress: JobProgress =
+        autoComplete && totalFee > 0 && nextPaid >= totalFee && isDebtProgress(currentProgress)
+          ? 'Hoàn thành'
+          : currentProgress;
+
+      const prevNote = (j.ghi_chu_no || '').trim();
+      const nextNote = clampStr(
+        prevNote ? `${prevNote} | ${tagNote}` : tagNote,
+        500
+      );
+
+      batch.update(doc(db, 'jobs', jobDocId), {
+        da_thu: nextPaid,
+        ngay_thu: txYmd,
+        ghi_chu_no: nextNote,
+        tien_do: nextProgress,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  }
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `bankTransactions/${tx.docId}`);
+  }
+
+  const totalAllocated = sanitizedAllocations.reduce((s, a) => s + a.allocatedAmount, 0);
+  const targetSummary = sanitizedAllocations
+    .slice(0, 3)
+    .map((a) => `${a.label} (${formatFee(a.allocatedAmount)}đ)`)
+    .join(', ');
+  const moreText =
+    sanitizedAllocations.length > 3 ? ` và +${sanitizedAllocations.length - 3} khoản khác` : '';
+
+  await writeAuditLog(user, {
+    action: 'progress',
+    module: 'bank',
+    mst: primaryMst,
+    ten_cty: sanitizedAllocations[0]?.ten_cty || '',
+    summary: `Đối soát giao dịch ${tx.transactionId} (+${formatFee(tx.amount)}đ) → gạch ${formatFee(totalAllocated)}đ: ${targetSummary}${moreText}`,
+  });
+}
+
+export async function markBankTransactionIgnoredDoc(
+  user: User,
+  tx: BankTransaction,
+  note: string
+): Promise<void> {
+  if (!tx.docId) return;
+  const actor = getActorInfo(user);
+  const nowIso = new Date().toISOString();
+  const cleanNote = clampStr(note, 500) || 'Không phải công nợ khách hàng';
+  const path = `bankTransactions/${tx.docId}`;
+
+  try {
+    await updateDoc(doc(db, 'bankTransactions', tx.docId), {
+      status: 'ignored',
+      reconciledNote: cleanNote,
+      reconciledByUid: actor.uid,
+      reconciledByEmail: actor.email,
+      reconciledByName: actor.name,
+      reconciledAtIso: nowIso,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'bank',
+    mst: tx.detectedMst || '',
+    ten_cty: '',
+    summary: `Bỏ qua giao dịch ngân hàng ${tx.transactionId} (${formatFee(tx.amount)}đ): ${cleanNote}`,
+  });
+}
+
+export async function restoreBankTransactionPendingDoc(
+  user: User,
+  tx: BankTransaction
+): Promise<void> {
+  if (!tx.docId) return;
+  const actor = getActorInfo(user);
+  const path = `bankTransactions/${tx.docId}`;
+
+  try {
+    await updateDoc(doc(db, 'bankTransactions', tx.docId), {
+      status: 'pending',
+      reconciledNote: '',
+      reconciledByUid: '',
+      reconciledByEmail: '',
+      reconciledByName: '',
+      reconciledAtIso: '',
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'bank',
+    mst: tx.detectedMst || '',
+    ten_cty: '',
+    summary: `Chuyển giao dịch ${tx.transactionId} (${formatFee(tx.amount)}đ) về lại trạng thái Chờ đối soát`,
+  });
+}
+
+export async function deleteBankTransactionDoc(
+  user: User,
+  tx: BankTransaction
+): Promise<void> {
+  if (!tx.docId) return;
+  const path = `bankTransactions/${tx.docId}`;
+  try {
+    await deleteDoc(doc(db, 'bankTransactions', tx.docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'bank',
+    mst: tx.detectedMst || '',
+    ten_cty: '',
+    summary: `Xóa bản ghi giao dịch ngân hàng ${tx.isTest ? '(Thử nghiệm) ' : ''}${tx.transactionId} (${formatFee(tx.amount)}đ)`,
+  });
 }
 
 export { collection };
