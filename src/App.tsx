@@ -98,6 +98,7 @@ import {
   restoreSystemBackupToFirestore,
   saveAccountingDebtDoc,
   saveAppearanceSettingsDoc,
+  saveBankWebhookSettingsDoc,
   saveEmailArchiveDoc,
   saveSmtpDevSettingsDoc,
   syncBankWebhookEventsToFirestore,
@@ -300,6 +301,7 @@ export default function App() {
   const [accountingDebts, setAccountingDebts] = useState<AccountingDebt[]>([]);
   const [bankTransactions, setBankTransactions] = useState<BankTransaction[]>([]);
   const [bankTransactionsLoaded, setBankTransactionsLoaded] = useState(false);
+  const [bankWebhookBridgeUrl, setBankWebhookBridgeUrl] = useState('');
   const [isSyncingBankInbox, setIsSyncingBankInbox] = useState(false);
   const [isLoadingData, setIsLoadingData] = useState(true);
 
@@ -661,6 +663,22 @@ export default function App() {
       }
     );
 
+    const bankWebhookSettingsRef = doc(db, 'appSettings', 'bankWebhook');
+    const unsubBankWebhookSettings = onSnapshot(
+      bankWebhookSettingsRef,
+      (snap) => {
+        if (snap.exists()) {
+          const data = snap.data();
+          setBankWebhookBridgeUrl(typeof data.bridgeUrl === 'string' ? data.bridgeUrl : '');
+        } else {
+          setBankWebhookBridgeUrl('');
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, 'appSettings/bankWebhook');
+      }
+    );
+
     const appearanceSettingsRef = doc(db, 'appSettings', 'appearance');
     const unsubAppearanceSettings = onSnapshot(
       appearanceSettingsRef,
@@ -977,6 +995,7 @@ export default function App() {
       unsubSusp();
       unsubLogs();
       unsubSmtpSettings();
+      unsubBankWebhookSettings();
       unsubAppearanceSettings();
       unsubMailboxes();
       unsubSavedEmails();
@@ -1389,12 +1408,20 @@ export default function App() {
     [user]
   );
 
+  const handleSaveBankWebhookBridgeUrl = useCallback(
+    async (bridgeUrl: string) => {
+      if (!user) return;
+      await saveBankWebhookSettingsDoc(user, bridgeUrl);
+    },
+    [user]
+  );
+
   const handleSyncBankInbox = useCallback(
     async (silent = false): Promise<number> => {
       if (!user || accessStatus !== 'authorized') return 0;
       setIsSyncingBankInbox(true);
       try {
-        const res = await fetchBankWebhookInbox();
+        const res = await fetchBankWebhookInbox(bankWebhookBridgeUrl);
         const added = await handleBankEventsImported(res.events);
         if (!silent) {
           if (added > 0) {
@@ -1427,7 +1454,7 @@ export default function App() {
         setIsSyncingBankInbox(false);
       }
     },
-    [user, accessStatus, handleBankEventsImported, pushToast]
+    [user, accessStatus, bankWebhookBridgeUrl, handleBankEventsImported, pushToast]
   );
 
   // Auto-sync verified webhook inbox once after login + whenever switching to bank_transactions
@@ -3146,6 +3173,8 @@ export default function App() {
               accountingDebts={accountingDebts}
               jobs={jobs}
               userRole={userRole}
+              webhookBridgeUrl={bankWebhookBridgeUrl}
+              onSaveWebhookBridgeUrl={handleSaveBankWebhookBridgeUrl}
               isLoading={!bankTransactionsLoaded && isLoadingData}
               isSyncingInbox={isSyncingBankInbox}
               onSyncInbox={handleSyncBankInbox}

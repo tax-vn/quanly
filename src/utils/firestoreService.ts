@@ -3653,4 +3653,36 @@ export async function deleteBankTransactionDoc(
   });
 }
 
+export async function saveBankWebhookSettingsDoc(
+  user: User,
+  bridgeUrl: string
+): Promise<void> {
+  const actor = getActorInfo(user);
+  const cleanUrl = clampStr(bridgeUrl, 300).replace(/\/+$/, '');
+  const path = 'appSettings/bankWebhook';
+
+  try {
+    await setDoc(doc(db, 'appSettings', 'bankWebhook'), {
+      bridgeUrl: cleanUrl,
+      updatedByUid: actor.uid,
+      updatedByEmail: actor.email,
+      updatedByName: actor.name,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'bank',
+    mst: '',
+    ten_cty: '',
+    summary: cleanUrl
+      ? `Cập nhật đường dẫn cầu nối BankOpenAPI Webhook: ${cleanUrl}`
+      : 'Xóa đường dẫn cầu nối BankOpenAPI Webhook (dùng máy chủ mặc định)',
+  });
+}
+
+
 export { collection };

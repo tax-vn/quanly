@@ -2,9 +2,14 @@ import React, { useEffect, useState } from 'react';
 import {
   Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Database,
+  ExternalLink,
   FileJson,
   FlaskConical,
+  Globe,
   KeyRound,
   RefreshCw,
   ShieldAlert,
@@ -12,18 +17,28 @@ import {
   Webhook,
   X,
 } from 'lucide-react';
-import { BankWebhookStatusInfo, NormalizedBankWebhookEvent } from '../types';
+import {
+  BankWebhookStatusInfo,
+  MemberRole,
+  NormalizedBankWebhookEvent,
+} from '../types';
 import {
   fetchBankWebhookStatus,
   importBankWebhookJson,
+  normalizeBankWebhookBridgeUrl,
   ReconcilableDebtCandidate,
   simulateBankWebhook,
+  StaticHostingWebhookError,
 } from '../utils/bankWebhookApi';
+import { buildCloudflareBankWebhookWorkerCode } from '../utils/cloudflareBankWebhookWorkerTemplate';
 import { formatFee } from '../utils/formatters';
 
 interface BankWebhookConfigDrawerProps {
   isOpen: boolean;
   onClose: () => void;
+  userRole: MemberRole;
+  webhookBridgeUrl: string;
+  onSaveWebhookBridgeUrl: (bridgeUrl: string) => Promise<void>;
   openDebtCandidates: ReconcilableDebtCandidate[];
   onEventsImported: (events: NormalizedBankWebhookEvent[]) => Promise<number>;
   onNotify: (
@@ -38,6 +53,9 @@ type DrawerTab = 'setup' | 'simulate' | 'import_json';
 export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = ({
   isOpen,
   onClose,
+  userRole,
+  webhookBridgeUrl,
+  onSaveWebhookBridgeUrl,
   openDebtCandidates,
   onEventsImported,
   onNotify,
@@ -45,7 +63,14 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
   const [activeTab, setActiveTab] = useState<DrawerTab>('setup');
   const [statusInfo, setStatusInfo] = useState<BankWebhookStatusInfo | null>(null);
   const [loadingStatus, setLoadingStatus] = useState(false);
+  const [isStaticHosting, setIsStaticHosting] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+
+  // Bridge URL config state
+  const [bridgeInput, setBridgeInput] = useState(webhookBridgeUrl || '');
+  const [isSavingBridge, setIsSavingBridge] = useState(false);
+  const [showWorkerGuide, setShowWorkerGuide] = useState(false);
 
   // Simulator form state
   const [selectedCandidateKey, setSelectedCandidateKey] = useState('');
@@ -62,17 +87,33 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
   const [rawJsonText, setRawJsonText] = useState('');
   const [isImportingJson, setIsImportingJson] = useState(false);
 
-  const loadStatus = async () => {
+  useEffect(() => {
+    setBridgeInput(webhookBridgeUrl || '');
+  }, [webhookBridgeUrl, isOpen]);
+
+  const loadStatus = async (overrideBridge?: string) => {
+    const activeBridge =
+      overrideBridge !== undefined ? overrideBridge : webhookBridgeUrl;
     setLoadingStatus(true);
+    setStatusError(null);
     try {
-      const info = await fetchBankWebhookStatus();
+      const info = await fetchBankWebhookStatus(activeBridge);
       setStatusInfo(info);
+      setIsStaticHosting(false);
     } catch (err) {
-      onNotify(
-        'Không thể kiểm tra trạng thái Webhook',
-        'error',
-        err instanceof Error ? err.message : undefined
-      );
+      setStatusInfo(null);
+      if (err instanceof StaticHostingWebhookError) {
+        setIsStaticHosting(true);
+        setShowWorkerGuide(true);
+        setStatusError(err.message);
+      } else {
+        setIsStaticHosting(false);
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Không thể kết nối tới cầu nối Webhook.';
+        setStatusError(msg);
+      }
     } finally {
       setLoadingStatus(false);
     }
@@ -81,7 +122,7 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
   useEffect(() => {
     if (!isOpen) return;
     void loadStatus();
-  }, [isOpen]);
+  }, [isOpen, webhookBridgeUrl]);
 
   // Pre-fill simulator with first open debt candidate if empty
   useEffect(() => {
@@ -100,8 +141,21 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
 
   if (!isOpen) return null;
 
-  const webhookUrl =
-    statusInfo?.webhookUrl || `${window.location.origin}/api/webhooks/bankopenapi`;
+  const normalizedSavedBridge = (() => {
+    try {
+      return normalizeBankWebhookBridgeUrl(webhookBridgeUrl);
+    } catch {
+      return '';
+    }
+  })();
+
+  const webhookUrl = statusInfo?.webhookUrl
+    ? statusInfo.webhookUrl
+    : normalizedSavedBridge
+    ? `${normalizedSavedBridge}/api/webhooks/bankopenapi`
+    : isStaticHosting
+    ? ''
+    : `${window.location.origin}/api/webhooks/bankopenapi`;
 
   const copyText = async (key: string, text: string, label: string) => {
     try {
@@ -113,6 +167,64 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
       }, 2000);
     } catch {
       onNotify('Không thể sao chép vào clipboard', 'error');
+    }
+  };
+
+  const handleCopyWorkerCode = () => {
+    const code = buildCloudflareBankWebhookWorkerCode();
+    void copyText('worker_code', code, 'mã Cloudflare Worker BankOpenAPI');
+  };
+
+  const handleSaveBridge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (userRole !== 'admin') {
+      onNotify('Chỉ Quản trị viên (Admin) mới được đổi đường dẫn cầu nối', 'warning');
+      return;
+    }
+
+    let cleanUrl = '';
+    try {
+      cleanUrl = normalizeBankWebhookBridgeUrl(bridgeInput);
+    } catch (err) {
+      onNotify(
+        'Đường dẫn cầu nối chưa hợp lệ',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+      return;
+    }
+
+    setIsSavingBridge(true);
+    try {
+      // Verify reachability before saving when non-empty
+      if (cleanUrl) {
+        const info = await fetchBankWebhookStatus(cleanUrl);
+        setStatusInfo(info);
+        setIsStaticHosting(false);
+        setStatusError(null);
+      }
+      await onSaveWebhookBridgeUrl(cleanUrl);
+      setBridgeInput(cleanUrl);
+      if (!cleanUrl) {
+        await loadStatus('');
+      }
+      onNotify(
+        cleanUrl
+          ? 'Đã kết nối & lưu cầu nối Webhook thành công'
+          : 'Đã xóa cầu nối tùy chỉnh',
+        'success',
+        cleanUrl
+          ? `URL Endpoint mới: ${cleanUrl}/api/webhooks/bankopenapi`
+          : 'Hệ thống sẽ sử dụng máy chủ mặc định.'
+      );
+    } catch (err) {
+      onNotify(
+        'Không thể kết nối cầu nối Webhook',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+    } finally {
+      setIsSavingBridge(false);
     }
   };
 
@@ -139,13 +251,16 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
 
     setIsSimulating(true);
     try {
-      const result = await simulateBankWebhook({
-        amount: numericAmount,
-        content: simContent.trim(),
-        reference: simReference.trim(),
-        accountNumber: simAccount.trim(),
-        eventType: simEventType,
-      });
+      const result = await simulateBankWebhook(
+        {
+          amount: numericAmount,
+          content: simContent.trim(),
+          reference: simReference.trim(),
+          accountNumber: simAccount.trim(),
+          eventType: simEventType,
+        },
+        webhookBridgeUrl
+      );
       await onEventsImported([result.event]);
       await loadStatus();
       onNotify(
@@ -173,7 +288,7 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
     }
     setIsImportingJson(true);
     try {
-      const res = await importBankWebhookJson(rawJsonText.trim());
+      const res = await importBankWebhookJson(rawJsonText.trim(), webhookBridgeUrl);
       const synced = await onEventsImported(res.events);
       await loadStatus();
       onNotify(
@@ -231,7 +346,7 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
               Kết nối Webhook BankOpenAPI
             </h2>
             <p className="text-xs text-[#64748B] mt-0.5">
-              Chuẩn Standard Webhooks (HMAC-SHA256) · Chống trùng theo webhook-id
+              Chuẩn Standard Webhooks (HMAC-SHA256) · Hỗ trợ cả GitHub Pages &amp; Máy chủ riêng
             </p>
           </div>
           <button
@@ -290,15 +405,166 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
         <div className="flex-1 overflow-y-auto px-5 py-5 space-y-6">
           {activeTab === 'setup' && (
             <>
+              {/* Bridge URL section (essential for GitHub Pages / custom static domains) */}
+              <form
+                onSubmit={handleSaveBridge}
+                className="pb-5 border-b border-[#E2E8F0] space-y-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-semibold text-[#334155]">
+                    Cầu nối nhận Webhook (dành cho tên miền GitHub Pages)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setShowWorkerGuide((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#1D4ED8] hover:text-[#1E40AF] shrink-0"
+                  >
+                    <span>Hướng dẫn tạo miễn phí (4 bước)</span>
+                    {showWorkerGuide ? (
+                      <ChevronUp className="w-3.5 h-3.5" />
+                    ) : (
+                      <ChevronDown className="w-3.5 h-3.5" />
+                    )}
+                  </button>
+                </div>
+
+                {isStaticHosting && !normalizedSavedBridge && (
+                  <div className="p-3.5 rounded-lg bg-[#FEF2F2] border border-[#FECACA] flex items-start gap-2.5">
+                    <ShieldAlert className="w-4 h-4 text-[#DC2626] shrink-0 mt-0.5" />
+                    <div className="text-xs text-[#991B1B] space-y-1 leading-relaxed">
+                      <div className="font-semibold">
+                        Vì sao BankOpenAPI báo lỗi HTTP 405 trên tên miền này?
+                      </div>
+                      <p>
+                        Trang <span className="font-mono font-semibold">{window.location.hostname}</span> đang chạy trên{' '}
+                        <strong>GitHub Pages (web tĩnh)</strong> nên máy chủ GitHub từ chối mọi request{' '}
+                        <code className="font-mono">POST</code> (trả về HTTP 405). Hãy tạo cầu nối{' '}
+                        <strong>Cloudflare Worker miễn phí</strong> bên dưới (mất ~2 phút) và dán link{' '}
+                        <code className="font-mono">https://...workers.dev</code> vào ô này.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex items-center gap-2">
+                  <div className="relative flex-1 min-w-0">
+                    <Globe className="w-3.5 h-3.5 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="url"
+                      value={bridgeInput}
+                      onChange={(e) => setBridgeInput(e.target.value)}
+                      disabled={userRole !== 'admin'}
+                      placeholder="https://bank-webhook.xxx.workers.dev"
+                      className="w-full pl-9 pr-3 py-2 text-xs font-mono bg-white border border-[#CBD5E1] rounded-lg text-[#0F172A] placeholder:font-sans placeholder:text-[#94A3B8] focus:outline-none focus:border-[#1D4ED8] disabled:bg-[#F8FAFC] disabled:text-[#64748B]"
+                    />
+                  </div>
+                  {userRole === 'admin' && (
+                    <button
+                      type="submit"
+                      disabled={isSavingBridge}
+                      className="px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap shrink-0 disabled:opacity-60"
+                    >
+                      {isSavingBridge ? 'Đang kiểm tra...' : 'Kiểm tra & Lưu'}
+                    </button>
+                  )}
+                </div>
+
+                <p className="text-[11px] text-[#64748B] leading-relaxed">
+                  {userRole === 'admin'
+                    ? 'Để trống nếu ứng dụng đang chạy trực tiếp trên máy chủ Node/Cloud Run. Khi chạy trên GitHub Pages, bắt buộc dán link Cloudflare Worker.'
+                    : 'Chỉ Quản trị viên (Admin) mới có quyền thay đổi đường dẫn cầu nối Webhook.'}
+                </p>
+
+                {showWorkerGuide && (
+                  <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#CBD5E1] space-y-2.5 text-xs text-[#334155]">
+                    <div className="font-semibold text-[#0F172A]">
+                      Thiết lập Cloudflare Worker nhận BankOpenAPI Webhook (Miễn phí, làm 1 lần):
+                    </div>
+                    <ol className="list-decimal pl-4 space-y-2 text-[11.5px] leading-relaxed text-[#475569]">
+                      <li>
+                        Mở{' '}
+                        <a
+                          href="https://dash.cloudflare.com"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[#1D4ED8] font-medium hover:underline inline-flex items-center gap-0.5"
+                        >
+                          dash.cloudflare.com
+                          <ExternalLink className="w-3 h-3" />
+                        </a>{' '}
+                        → chọn <strong>Workers &amp; Pages → Create → Create Worker</strong> → đặt tên (VD:{' '}
+                        <code className="font-mono text-[#0F172A]">bank-webhook</code>) → bấm{' '}
+                        <strong>Deploy</strong> → bấm <strong>Edit code</strong>, xóa hết code mẫu, dán mã bên dưới vào rồi bấm{' '}
+                        <strong>Deploy</strong>.
+                      </li>
+                      <li>
+                        Sao chép link Worker (dạng{' '}
+                        <code className="font-mono text-[#0F172A]">
+                          https://bank-webhook.xxx.workers.dev
+                        </code>
+                        ), dán vào ô <strong>Cầu nối nhận Webhook</strong> phía trên và bấm{' '}
+                        <strong>Kiểm tra &amp; Lưu</strong>.
+                      </li>
+                      <li>
+                        Sao chép <strong>URL Endpoint Webhook</strong> vừa tạo bên dưới (đuôi{' '}
+                        <code className="font-mono text-[#0F172A]">/api/webhooks/bankopenapi</code>) dán vào{' '}
+                        <strong>BankOpenAPI → Thêm endpoint → Kiểm tra URL</strong> (sẽ báo thông HTTP 200 ngay) và lưu endpoint.
+                      </li>
+                      <li>
+                        Trong Cloudflare Worker, mở <strong>Settings</strong> để thêm 2 mục:
+                        <div className="mt-1 pl-2 border-l-2 border-[#CBD5E1] space-y-1 text-[#334155]">
+                          <div>
+                            • <strong>Variables and Secrets → Add Secret</strong>: Tên{' '}
+                            <code className="font-mono font-semibold text-[#0F172A]">
+                              BANKOPENAPI_WEBHOOK_SECRET
+                            </code>{' '}
+                            = khóa <code className="font-mono">whsec_...</code> lấy từ BankOpenAPI.
+                          </div>
+                          <div>
+                            • <strong>Bindings → Add KV Namespace</strong> (tạo 1 KV miễn phí trước tại{' '}
+                            <em>Storage &amp; Databases → KV</em>): đặt Variable name là{' '}
+                            <code className="font-mono font-semibold text-[#0F172A]">BANK_INBOX</code>{' '}
+                            để lưu giao dịch bền vững 24/7.
+                          </div>
+                        </div>
+                      </li>
+                    </ol>
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        onClick={handleCopyWorkerCode}
+                        className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+                          copiedKey === 'worker_code'
+                            ? 'bg-[#F0FDF4] text-[#15803D] border-[#86EFAC]'
+                            : 'bg-white text-[#1D4ED8] hover:bg-[#EFF6FF] border-[#BFDBFE]'
+                        }`}
+                      >
+                        {copiedKey === 'worker_code' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5" />
+                            <span>Đã sao chép mã Cloudflare Worker!</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5" />
+                            <span>Sao chép mã Cloudflare Worker</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </form>
+
               {/* Server verification status */}
               <div className="pb-5 border-b border-[#E2E8F0] space-y-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#334155]">
-                    Trạng thái xác thực chữ ký trên máy chủ
+                    Trạng thái kết nối &amp; xác thực chữ ký
                   </span>
                   <button
                     type="button"
-                    onClick={loadStatus}
+                    onClick={() => void loadStatus()}
                     disabled={loadingStatus}
                     className="inline-flex items-center gap-1 text-xs font-medium text-[#1D4ED8] hover:text-[#1E40AF] disabled:opacity-50"
                   >
@@ -309,32 +575,56 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
                   </button>
                 </div>
 
-                {statusInfo?.configured ? (
+                {statusError && !statusInfo ? (
+                  <div className="p-3.5 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] flex items-start gap-3">
+                    <ShieldAlert className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
+                    <div className="text-xs text-[#92400E] leading-relaxed">
+                      <div className="font-semibold">Chưa kết nối được cầu nối Webhook</div>
+                      <p className="mt-0.5">{statusError}</p>
+                    </div>
+                  </div>
+                ) : statusInfo?.configured ? (
                   <div className="p-3.5 rounded-lg bg-[#F0FDF4] border border-[#BBF7D0] flex items-start gap-3">
                     <ShieldCheck className="w-5 h-5 text-[#16A34A] shrink-0 mt-0.5" />
                     <div className="text-xs text-[#166534] space-y-1">
                       <div className="font-semibold">
-                        Đã cấu hình BANKOPENAPI_WEBHOOK_SECRET trên máy chủ
+                        Đã sẵn sàng nhận Webhook (
+                        {statusInfo.runtime === 'cloudflare-worker'
+                          ? 'Cloudflare Worker'
+                          : 'Máy chủ Node'}
+                        )
                       </div>
                       <p className="text-[#15803D] leading-relaxed">
-                        Mọi sự kiện gửi từ BankOpenAPI sẽ được kiểm tra chữ ký{' '}
-                        <code className="font-mono">webhook-signature</code> và cửa sổ chống phát lại 5 phút trước khi lưu.
+                        Đã bật xác thực chữ ký{' '}
+                        <code className="font-mono">BANKOPENAPI_WEBHOOK_SECRET</code> và cửa sổ chống phát lại 5 phút.
                       </p>
                     </div>
                   </div>
-                ) : (
+                ) : statusInfo ? (
                   <div className="p-3.5 rounded-lg bg-[#FFFBEB] border border-[#FDE68A] flex items-start gap-3">
                     <ShieldAlert className="w-5 h-5 text-[#D97706] shrink-0 mt-0.5" />
                     <div className="text-xs text-[#92400E] space-y-1">
                       <div className="font-semibold">
-                        Chưa thiết lập Signing Secret (BANKOPENAPI_WEBHOOK_SECRET)
+                        Cầu nối đã thông · Chưa thêm Signing Secret (BANKOPENAPI_WEBHOOK_SECRET)
                       </div>
                       <p className="leading-relaxed">
-                        Để nhận giao dịch thật từ BankOpenAPI, hãy thêm biến môi trường bí mật{' '}
+                        Bạn đã có thể bấm <strong>Kiểm tra URL</strong> trên BankOpenAPI ngay bây giờ. Sau khi tạo xong endpoint trên BankOpenAPI, hãy lưu khóa{' '}
+                        <code className="font-mono">whsec_...</code> vào biến bí mật{' '}
                         <code className="font-mono font-semibold">BANKOPENAPI_WEBHOOK_SECRET</code>{' '}
-                        với giá trị <code className="font-mono">whsec_...</code> trong phần Cài đặt Secrets của ứng dụng. Bạn vẫn có thể dùng tab{' '}
-                        <strong>Test Webhook</strong> để chạy thử toàn bộ luồng đối soát ngay lúc này.
+                        {statusInfo.runtime === 'cloudflare-worker'
+                          ? 'trong Cloudflare Worker → Settings → Variables and Secrets.'
+                          : 'trong Settings → Secrets của ứng dụng.'}
                       </p>
+                    </div>
+                  </div>
+                ) : null}
+
+                {statusInfo?.runtime === 'cloudflare-worker' && statusInfo.kvBound === false && (
+                  <div className="p-3 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] flex items-start gap-2.5 text-xs text-[#1E3A8A]">
+                    <Database className="w-4 h-4 text-[#1D4ED8] shrink-0 mt-0.5" />
+                    <div className="leading-relaxed">
+                      <strong>Gợi ý gắn bộ nhớ KV (BANK_INBOX):</strong> Worker hiện chưa gắn KV Namespace{' '}
+                      <code className="font-mono font-semibold">BANK_INBOX</code>. Hãy gắn KV miễn phí trong Cloudflare → Worker → <em>Settings → Bindings</em> để giao dịch tiền về ban đêm không bị mất khi Worker ngủ.
                     </div>
                   </div>
                 )}
@@ -343,76 +633,46 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
               {/* Endpoint URL */}
               <div className="pb-5 border-b border-[#E2E8F0] space-y-2.5">
                 <label className="block text-xs font-semibold text-[#334155]">
-                  URL Endpoint Webhook (dán vào Dashboard BankOpenAPI)
+                  URL Endpoint Webhook (dán vào BankOpenAPI → Thêm endpoint)
                 </label>
-                <div className="flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={webhookUrl}
-                    className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => copyText('url', webhookUrl, 'URL Webhook')}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F172A] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap shrink-0"
-                  >
-                    {copiedKey === 'url' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-[#16A34A]" />
-                        <span>Đã chép</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5 text-[#64748B]" />
-                        <span>Sao chép</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-                <p className="text-[11.5px] text-[#64748B] leading-relaxed">
-                  Phương thức <span className="font-mono text-[#334155]">POST</span> · Định dạng{' '}
-                  <span className="font-mono text-[#334155]">application/json</span> · Hỗ trợ xoay vòng Secret 24 giờ theo chuẩn Standard Webhooks.
-                </p>
-              </div>
-
-              {/* 3-step setup guide */}
-              <div className="pb-5 border-b border-[#E2E8F0] space-y-3">
-                <h3 className="text-xs font-semibold text-[#334155]">
-                  Hướng dẫn thiết lập trên BankOpenAPI (3 bước)
-                </h3>
-                <ol className="space-y-2.5 text-xs text-[#334155] leading-relaxed">
-                  <li className="flex items-start gap-2.5">
-                    <span className="font-mono text-[11px] font-semibold text-[#1D4ED8] mt-0.5 shrink-0">
-                      01.
-                    </span>
-                    <span>
-                      Đăng nhập bảng điều khiển <strong>BankOpenAPI</strong>, mở mục{' '}
-                      <strong>Webhook → Thêm Endpoint</strong> và dán URL Endpoint ở trên.
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <span className="font-mono text-[11px] font-semibold text-[#1D4ED8] mt-0.5 shrink-0">
-                      02.
-                    </span>
-                    <span>
-                      Chọn các sự kiện cần theo dõi:{' '}
-                      <code className="font-mono text-[#0F172A]">transaction.received</code> (biến động tiền vào) và/hoặc{' '}
-                      <code className="font-mono text-[#0F172A]">payment_request.paid</code> (thanh toán VietQR).
-                    </span>
-                  </li>
-                  <li className="flex items-start gap-2.5">
-                    <span className="font-mono text-[11px] font-semibold text-[#1D4ED8] mt-0.5 shrink-0">
-                      03.
-                    </span>
-                    <span>
-                      Sao chép <strong>Signing Secret</strong> (bắt đầu bằng{' '}
-                      <code className="font-mono text-[#0F172A]">whsec_...</code>) và lưu vào biến{' '}
-                      <code className="font-mono text-[#0F172A]">BANKOPENAPI_WEBHOOK_SECRET</code> trong phần{' '}
-                      <strong>Settings → Secrets</strong>. Khóa bí mật không bao giờ lộ xuống trình duyệt.
-                    </span>
-                  </li>
-                </ol>
+                {webhookUrl ? (
+                  <>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        readOnly
+                        value={webhookUrl}
+                        className="flex-1 min-w-0 px-3 py-2 text-xs font-mono bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => copyText('url', webhookUrl, 'URL Webhook')}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#0F172A] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap shrink-0"
+                      >
+                        {copiedKey === 'url' ? (
+                          <>
+                            <Check className="w-3.5 h-3.5 text-[#16A34A]" />
+                            <span>Đã chép</span>
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="w-3.5 h-3.5 text-[#64748B]" />
+                            <span>Sao chép</span>
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="text-[11.5px] text-[#64748B] leading-relaxed">
+                      Phương thức <span className="font-mono text-[#334155]">POST</span> · Sự kiện nên chọn:{' '}
+                      <span className="font-mono text-[#334155]">transaction.received</span>,{' '}
+                      <span className="font-mono text-[#334155]">payment_request.paid</span>.
+                    </p>
+                  </>
+                ) : (
+                  <div className="p-3 rounded-lg bg-[#F8FAFC] border border-dashed border-[#CBD5E1] text-xs text-[#64748B] leading-relaxed">
+                    Hãy dán và lưu <strong>Cầu nối nhận Webhook (Cloudflare Worker)</strong> ở mục đầu tiên để sinh ra URL Endpoint hỗ trợ <code className="font-mono">POST</code> hợp lệ cho BankOpenAPI.
+                  </div>
+                )}
               </div>
 
               {/* Reconciliation syntax conventions */}
@@ -471,7 +731,7 @@ export const BankWebhookConfigDrawer: React.FC<BankWebhookConfigDrawerProps> = (
           {activeTab === 'simulate' && (
             <form onSubmit={handleRunSimulation} className="space-y-4">
               <div className="p-3.5 rounded-lg bg-[#EFF6FF] border border-[#BFDBFE] text-xs text-[#1E3A8A] leading-relaxed">
-                Công cụ này tạo một sự kiện chuẩn BankOpenAPI, <strong>ký mã hóa HMAC-SHA256 thật trên máy chủ</strong>, xác thực chữ ký Standard Webhooks và đẩy vào bảng Giao dịch Ngân hàng (gắn nhãn <em>Thử nghiệm</em>, có thể xóa sau khi kiểm tra).
+                Công cụ này tạo một sự kiện chuẩn BankOpenAPI, <strong>ký mã hóa HMAC-SHA256 thật trên cầu nối/máy chủ</strong>, xác thực chữ ký Standard Webhooks và đẩy vào bảng Giao dịch Ngân hàng (gắn nhãn <em>Thử nghiệm</em>, có thể xóa sau khi kiểm tra).
               </div>
 
               {openDebtCandidates.length > 0 && (

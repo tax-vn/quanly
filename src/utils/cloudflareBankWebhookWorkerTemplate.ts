@@ -1,0 +1,595 @@
+import firebaseConfig from '../../firebase-applet-config.json';
+
+/**
+ * Generates a ready-to-deploy, zero-dependency Cloudflare Worker script
+ * that receives BankOpenAPI Standard Webhooks (POST /api/webhooks/bankopenapi)
+ * for GitHub Pages / static frontend deployments.
+ *
+ * Security:
+ * - Verifies Standard Webhooks HMAC-SHA256 signatures using Web Crypto API (whsec_... secret in Cloudflare Secrets).
+ * - Enforces ±5-minute timestamp replay window and secret rotation (space-separated signatures).
+ * - Authenticates office UI routes (/api/bank-webhooks/*) against Google Firebase Auth (accounts:lookup).
+ * - Persists verified events in Cloudflare KV (binding: BANK_INBOX) with deduplication by eventId.
+ */
+export function buildCloudflareBankWebhookWorkerCode(): string {
+  const firebaseWebApiKey = String(firebaseConfig.apiKey || '').trim();
+
+  return `// Cầu nối miễn phí Cloudflare Worker cho BankOpenAPI Webhook (dùng với GitHub Pages)
+// 1. Cloudflare -> Workers & Pages -> Create -> Create Worker (VD: bank-webhook) -> Edit code -> dán mã này -> Deploy
+// 2. Tạo KV Namespace (VD: BANK_INBOX) -> Settings -> Bindings -> Add KV Namespace -> Variable name: BANK_INBOX
+// 3. Sau khi tạo Endpoint trên BankOpenAPI, thêm Secret: Settings -> Variables and Secrets -> Add Secret -> BANKOPENAPI_WEBHOOK_SECRET = whsec_...
+
+const FIREBASE_WEB_API_KEY = '${firebaseWebApiKey}';
+const WEBHOOK_TOLERANCE_SECONDS = 300;
+const MAX_INBOX_EVENTS = 500;
+const KV_INBOX_KEY = 'bankopenapi_inbox_v1';
+
+// Bộ nhớ tạm dự phòng khi chưa gắn KV Namespace BANK_INBOX
+const memoryInbox = new Map();
+
+function corsHeaders(origin) {
+  const allowOrigin = origin || '*';
+  return {
+    'Access-Control-Allow-Origin': allowOrigin,
+    'Vary': 'Origin',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept',
+    'Access-Control-Max-Age': '86400',
+  };
+}
+
+function jsonResponse(data, status, origin) {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      ...corsHeaders(origin),
+    },
+  });
+}
+
+function base64ToBytes(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) {
+    bytes[i] = bin.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function bytesToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) {
+    bin += String.fromCharCode(bytes[i]);
+  }
+  return btoa(bin);
+}
+
+function constantTimeEqualStrings(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length) {
+    return false;
+  }
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function decodeWebhookSecretBytes(secret) {
+  const trimmed = String(secret || '').trim();
+  if (trimmed.startsWith('whsec_')) {
+    return base64ToBytes(trimmed.slice(6));
+  }
+  return new TextEncoder().encode(trimmed);
+}
+
+async function computeStandardWebhookSignature(secret, webhookId, webhookTimestamp, rawBody) {
+  const keyBytes = decodeWebhookSecretBytes(secret);
+  const cryptoKey = await crypto.subtle.importKey(
+    'raw',
+    keyBytes,
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const signedPayload = webhookId + '.' + webhookTimestamp + '.' + rawBody;
+  const sigBuf = await crypto.subtle.sign(
+    'HMAC',
+    cryptoKey,
+    new TextEncoder().encode(signedPayload)
+  );
+  return 'v1,' + bytesToBase64(new Uint8Array(sigBuf));
+}
+
+async function verifyStandardWebhookSignature(secret, webhookId, webhookTimestamp, webhookSignature, rawBody) {
+  if (!secret) {
+    return { ok: false, reason: 'Chưa cấu hình BANKOPENAPI_WEBHOOK_SECRET trên Worker.' };
+  }
+  if (!webhookId || !webhookTimestamp || !webhookSignature) {
+    return { ok: false, reason: 'Thiếu header Standard Webhooks (webhook-id, webhook-timestamp, webhook-signature).' };
+  }
+  const tsSec = Number(webhookTimestamp);
+  if (!Number.isFinite(tsSec) || tsSec <= 0) {
+    return { ok: false, reason: 'Header webhook-timestamp không hợp lệ.' };
+  }
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSec - tsSec) > WEBHOOK_TOLERANCE_SECONDS) {
+    return { ok: false, reason: 'Timestamp webhook vượt quá ngưỡng an toàn 5 phút.' };
+  }
+
+  let expectedFull;
+  try {
+    expectedFull = await computeStandardWebhookSignature(secret, webhookId, webhookTimestamp, rawBody);
+  } catch {
+    return { ok: false, reason: 'Định dạng BANKOPENAPI_WEBHOOK_SECRET không hợp lệ.' };
+  }
+  const expectedSig = expectedFull.slice(3);
+
+  const candidates = String(webhookSignature).trim().split(/\\s+/);
+  for (const entry of candidates) {
+    const commaIdx = entry.indexOf(',');
+    if (commaIdx <= 0) continue;
+    const version = entry.slice(0, commaIdx).trim();
+    const providedSig = entry.slice(commaIdx + 1).trim();
+    if (version !== 'v1' || !providedSig) continue;
+    if (constantTimeEqualStrings(providedSig, expectedSig)) {
+      return { ok: true };
+    }
+  }
+  return { ok: false, reason: 'Chữ ký webhook-signature không khớp.' };
+}
+
+function parseBankAmount(val) {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    return Math.max(0, Math.min(1000000000000, Math.round(val)));
+  }
+  if (typeof val === 'string') {
+    const cleaned = val.replace(/[^\\d.-]/g, '');
+    const n = Number(cleaned);
+    if (Number.isFinite(n)) {
+      return Math.max(0, Math.min(1000000000000, Math.round(n)));
+    }
+  }
+  return 0;
+}
+
+function randomHex(len) {
+  const arr = new Uint8Array(Math.ceil(len / 2));
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('').slice(0, len);
+}
+
+function sanitizeEventId(raw, prefix) {
+  const cleaned = String(raw || '').trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 100);
+  if (cleaned) return cleaned;
+  return prefix + '_' + Date.now() + '_' + randomHex(8);
+}
+
+function normalizeBankPayload(payload, headerEventId, options) {
+  const data =
+    payload && payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+      ? payload.data
+      : payload || {};
+
+  const eventType = String(
+    (payload && (payload.type || payload.event)) || data.type || 'transaction.received'
+  ).trim().slice(0, 64);
+
+  const eventId = sanitizeEventId(headerEventId || (payload && payload.id) || data.id || '', 'evt');
+  const transactionId = sanitizeEventId(
+    data.id || data.transactionId || data.txnId || (payload && payload.id) || eventId,
+    'txn'
+  );
+  const amount = parseBankAmount(
+    data.amountReceived ?? data.amount ?? data.transferAmount ?? (payload && payload.amount) ?? 0
+  );
+  const content = String(
+    data.content ?? data.description ?? data.memo ?? data.remark ?? data.transferContent ?? (payload && payload.content) ?? ''
+  ).trim().slice(0, 1000);
+  const reference = String(
+    data.reference ?? data.referenceCode ?? data.orderCode ?? data.code ?? (payload && payload.reference) ?? ''
+  ).trim().slice(0, 120);
+  const accountNumber = String(
+    data.accountNumber ?? data.bankAccount ?? data.subAccount ?? (payload && payload.accountNumber) ?? ''
+  ).trim().slice(0, 64);
+  const rawDate = String(
+    data.transactedAt ?? data.paidAt ?? data.transactionDate ?? data.createdAt ?? (payload && payload.createdAt) ?? new Date().toISOString()
+  ).trim().slice(0, 64);
+  const parsedDate = new Date(rawDate);
+  const transactedAt = Number.isNaN(parsedDate.getTime()) ? new Date().toISOString() : parsedDate.toISOString();
+
+  const isTest =
+    options && options.isTestOverride !== undefined
+      ? Boolean(options.isTestOverride)
+      : (payload && payload.livemode === false) || data.livemode === false || eventType.toLowerCase().includes('test');
+
+  return {
+    eventId,
+    transactionId,
+    eventType,
+    amount,
+    content,
+    reference,
+    accountNumber,
+    transactedAt,
+    receivedAtIso: new Date().toISOString(),
+    isTest,
+    signatureVerified: Boolean(options && options.signatureVerified),
+  };
+}
+
+async function readInboxEvents(env) {
+  if (env && env.BANK_INBOX && typeof env.BANK_INBOX.get === 'function') {
+    try {
+      const stored = await env.BANK_INBOX.get(KV_INBOX_KEY, 'json');
+      if (Array.isArray(stored)) {
+        return stored;
+      }
+    } catch {}
+    return [];
+  }
+  return Array.from(memoryInbox.values()).sort((a, b) =>
+    String(b.receivedAtIso || '').localeCompare(String(a.receivedAtIso || ''))
+  );
+}
+
+async function storeInboxEvent(env, event) {
+  const existing = await readInboxEvents(env);
+  if (existing.some((it) => it && it.eventId === event.eventId)) {
+    return { duplicate: true };
+  }
+  const next = [event, ...existing]
+    .sort((a, b) => String(b.receivedAtIso || '').localeCompare(String(a.receivedAtIso || '')))
+    .slice(0, MAX_INBOX_EVENTS);
+
+  if (env && env.BANK_INBOX && typeof env.BANK_INBOX.put === 'function') {
+    await env.BANK_INBOX.put(KV_INBOX_KEY, JSON.stringify(next));
+  } else {
+    memoryInbox.clear();
+    for (const item of next) {
+      memoryInbox.set(item.eventId, item);
+    }
+  }
+  return { duplicate: false };
+}
+
+async function verifyFirebaseIdToken(idToken, apiKey) {
+  if (!apiKey || !idToken) return null;
+  try {
+    const res = await fetch(
+      'https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=' + encodeURIComponent(apiKey),
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const u = data && data.users && data.users[0];
+    if (!u || !u.localId || !u.email || !u.emailVerified) return null;
+    return { uid: u.localId, email: String(u.email).toLowerCase() };
+  } catch {
+    return null;
+  }
+}
+
+async function requireOfficeUser(request, env, origin) {
+  const authHeader = request.headers.get('Authorization') || '';
+  const match = authHeader.match(/^Bearer\\s+(.+)$/i);
+  if (!match) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        { error: 'Phiên đăng nhập chưa hợp lệ. Vui lòng đăng nhập lại bằng Google.' },
+        401,
+        origin
+      ),
+    };
+  }
+  const fbKey = (env && env.FIREBASE_WEB_API_KEY) || FIREBASE_WEB_API_KEY;
+  const caller = await verifyFirebaseIdToken(match[1].trim(), fbKey);
+  if (!caller) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        { error: 'Không thể xác thực tài khoản Google. Vui lòng tải lại trang và thử lại.' },
+        401,
+        origin
+      ),
+    };
+  }
+  return { ok: true, caller };
+}
+
+export default {
+  async fetch(request, env) {
+    const origin = request.headers.get('Origin') || '';
+    const url = new URL(request.url);
+    const pathname = url.pathname.replace(/\\/+$/, '') || '/';
+    const configuredSecret = String((env && env.BANKOPENAPI_WEBHOOK_SECRET) || '').trim();
+    const kvBound = Boolean(env && env.BANK_INBOX && typeof env.BANK_INBOX.get === 'function');
+
+    if (request.method === 'OPTIONS') {
+      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+    }
+
+    if (request.method === 'GET' && (pathname === '/' || pathname === '/api/health')) {
+      return jsonResponse(
+        { ok: true, service: 'bankopenapi-webhook-worker', configured: Boolean(configuredSecret), kvBound },
+        200,
+        origin
+      );
+    }
+
+    // 1. Public BankOpenAPI Webhook Receiver
+    if (pathname === '/api/webhooks/bankopenapi') {
+      if (request.method === 'GET') {
+        return jsonResponse(
+          { ok: true, ready: true, method: 'POST', configured: Boolean(configuredSecret), kvBound },
+          200,
+          origin
+        );
+      }
+      if (request.method !== 'POST') {
+        return jsonResponse({ error: 'Method not allowed' }, 405, origin);
+      }
+
+      const rawBody = await request.text();
+      let payload = {};
+      if (rawBody && rawBody.trim()) {
+        try {
+          const parsed = JSON.parse(rawBody);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            payload = parsed;
+          }
+        } catch {
+          return jsonResponse({ error: 'Payload JSON không hợp lệ.' }, 400, origin);
+        }
+      }
+
+      const webhookId = (request.headers.get('webhook-id') || request.headers.get('svix-id') || '').trim();
+      const webhookTimestamp = (request.headers.get('webhook-timestamp') || request.headers.get('svix-timestamp') || '').trim();
+      const webhookSignature = (request.headers.get('webhook-signature') || request.headers.get('svix-signature') || '').trim();
+
+      const bodyData =
+        payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+          ? payload.data
+          : payload;
+      const eventTypeLower = String(payload.type || payload.event || bodyData.type || '').trim().toLowerCase();
+      const probeAmount = parseBankAmount(
+        bodyData.amountReceived ?? bodyData.amount ?? bodyData.transferAmount ?? payload.amount ?? 0
+      );
+      const isLikelyUrlProbe =
+        probeAmount <= 0 &&
+        (eventTypeLower === '' ||
+          eventTypeLower.includes('ping') ||
+          eventTypeLower.includes('test') ||
+          eventTypeLower.includes('verify') ||
+          eventTypeLower.includes('check') ||
+          eventTypeLower.includes('health'));
+
+      // Cho phép nút "Kiểm tra URL" của BankOpenAPI kiểm tra thông POST mà KHÔNG lưu dữ liệu giả
+      if (!webhookSignature && isLikelyUrlProbe) {
+        return jsonResponse({ ok: true, received: false, ping: true, configured: Boolean(configuredSecret) }, 200, origin);
+      }
+
+      if (!configuredSecret) {
+        if (isLikelyUrlProbe || payload.livemode === false || bodyData.livemode === false) {
+          return jsonResponse(
+            {
+              ok: true,
+              received: false,
+              ping: true,
+              configured: false,
+              message: 'Endpoint đã thông POST. Hãy thêm BANKOPENAPI_WEBHOOK_SECRET vào Cloudflare Secrets.',
+            },
+            200,
+            origin
+          );
+        }
+        return jsonResponse(
+          { error: 'Worker chưa cấu hình BANKOPENAPI_WEBHOOK_SECRET trong Cloudflare Secrets.' },
+          503,
+          origin
+        );
+      }
+
+      const verification = await verifyStandardWebhookSignature(
+        configuredSecret,
+        webhookId,
+        webhookTimestamp,
+        webhookSignature,
+        rawBody
+      );
+      if (!verification.ok) {
+        return jsonResponse({ error: verification.reason || 'Chữ ký Webhook không hợp lệ.' }, 401, origin);
+      }
+
+      const normalized = normalizeBankPayload(payload, webhookId, { signatureVerified: true });
+      const { duplicate } = await storeInboxEvent(env, normalized);
+
+      return jsonResponse(
+        {
+          received: true,
+          duplicate,
+          eventId: normalized.eventId,
+          transactionId: normalized.transactionId,
+        },
+        200,
+        origin
+      );
+    }
+
+    // 2. Authenticated office routes
+    if (pathname === '/api/bank-webhooks/status' && request.method === 'GET') {
+      const authCheck = await requireOfficeUser(request, env, origin);
+      if (!authCheck.ok) return authCheck.response;
+
+      const events = await readInboxEvents(env);
+      return jsonResponse(
+        {
+          configured: Boolean(configuredSecret),
+          kvBound,
+          runtime: 'cloudflare-worker',
+          endpointPath: '/api/webhooks/bankopenapi',
+          webhookUrl: url.origin + '/api/webhooks/bankopenapi',
+          inboxCount: events.length,
+          lastReceivedAtIso: (events[0] && events[0].receivedAtIso) || null,
+        },
+        200,
+        origin
+      );
+    }
+
+    if (pathname === '/api/bank-webhooks/inbox' && request.method === 'GET') {
+      const authCheck = await requireOfficeUser(request, env, origin);
+      if (!authCheck.ok) return authCheck.response;
+
+      const events = await readInboxEvents(env);
+      return jsonResponse(
+        {
+          configured: Boolean(configuredSecret),
+          kvBound,
+          events,
+        },
+        200,
+        origin
+      );
+    }
+
+    if (pathname === '/api/bank-webhooks/simulate' && request.method === 'POST') {
+      const authCheck = await requireOfficeUser(request, env, origin);
+      if (!authCheck.ok) return authCheck.response;
+
+      let body = {};
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Dữ liệu JSON không hợp lệ.' }, 400, origin);
+      }
+
+      const amount = parseBankAmount(body.amount);
+      const content = String(body.content || '').trim().slice(0, 500);
+      const reference = String(body.reference || '').trim().slice(0, 120);
+      const accountNumber = String(body.accountNumber || '').trim().slice(0, 64);
+      const eventType =
+        body.eventType === 'payment_request.paid' ? 'payment_request.paid' : 'transaction.received';
+
+      if (amount <= 0) {
+        return jsonResponse({ error: 'Số tiền giao dịch thử nghiệm phải lớn hơn 0.' }, 400, origin);
+      }
+      if (!content) {
+        return jsonResponse({ error: 'Vui lòng nhập nội dung chuyển khoản thử nghiệm.' }, 400, origin);
+      }
+
+      const eventId = 'evt_test_' + Date.now() + '_' + randomHex(8);
+      const txId = 'txn_test_' + Date.now() + '_' + randomHex(8);
+      const nowIso = new Date().toISOString();
+      const payloadObj =
+        eventType === 'payment_request.paid'
+          ? {
+              type: 'payment_request.paid',
+              id: eventId,
+              livemode: false,
+              data: { id: txId, amountReceived: amount, content, reference, accountNumber, paidAt: nowIso },
+            }
+          : {
+              type: 'transaction.received',
+              id: eventId,
+              livemode: false,
+              data: { id: txId, amount, content, reference, accountNumber, transactedAt: nowIso },
+            };
+
+      const rawBody = JSON.stringify(payloadObj);
+      const ts = String(Math.floor(Date.now() / 1000));
+      const simSecret = configuredSecret || 'whsec_' + bytesToBase64(crypto.getRandomValues(new Uint8Array(24)));
+      const signature = await computeStandardWebhookSignature(simSecret, eventId, ts, rawBody);
+      const verification = await verifyStandardWebhookSignature(simSecret, eventId, ts, signature, rawBody);
+      if (!verification.ok) {
+        return jsonResponse({ error: verification.reason || 'Lỗi kiểm thử chữ ký.' }, 500, origin);
+      }
+
+      const normalized = normalizeBankPayload(payloadObj, eventId, {
+        isTestOverride: true,
+        signatureVerified: true,
+      });
+      await storeInboxEvent(env, normalized);
+
+      return jsonResponse(
+        {
+          ok: true,
+          usedConfiguredSecret: Boolean(configuredSecret),
+          verified: true,
+          event: normalized,
+        },
+        200,
+        origin
+      );
+    }
+
+    if (pathname === '/api/bank-webhooks/import-json' && request.method === 'POST') {
+      const authCheck = await requireOfficeUser(request, env, origin);
+      if (!authCheck.ok) return authCheck.response;
+
+      let body = {};
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse({ error: 'Dữ liệu JSON không hợp lệ.' }, 400, origin);
+      }
+
+      const rawJson = typeof body.rawJson === 'string' ? body.rawJson.trim() : '';
+      if (!rawJson || rawJson.length > 50000) {
+        return jsonResponse({ error: 'Chuỗi JSON Webhook không hợp lệ hoặc quá lớn.' }, 400, origin);
+      }
+
+      let parsed;
+      try {
+        parsed = JSON.parse(rawJson);
+      } catch {
+        return jsonResponse({ error: 'Không thể đọc JSON. Vui lòng kiểm tra cú pháp JSON.' }, 400, origin);
+      }
+
+      const items = Array.isArray(parsed)
+        ? parsed.filter((it) => it && typeof it === 'object' && !Array.isArray(it))
+        : parsed && typeof parsed === 'object'
+        ? [parsed]
+        : [];
+
+      if (items.length === 0 || items.length > 50) {
+        return jsonResponse({ error: 'Vui lòng dán 1 đến 50 sự kiện JSON hợp lệ từ BankOpenAPI.' }, 400, origin);
+      }
+
+      const imported = [];
+      let duplicates = 0;
+      for (const item of items) {
+        const normalized = normalizeBankPayload(item, '', { signatureVerified: false });
+        if (normalized.amount <= 0) continue;
+        const { duplicate } = await storeInboxEvent(env, normalized);
+        if (duplicate) duplicates += 1;
+        imported.push(normalized);
+      }
+
+      if (imported.length === 0) {
+        return jsonResponse({ error: 'Không tìm thấy giao dịch nào có số tiền (amount) hợp lệ trong JSON.' }, 400, origin);
+      }
+
+      return jsonResponse(
+        {
+          ok: true,
+          importedCount: imported.length - duplicates,
+          duplicateCount: duplicates,
+          events: imported,
+        },
+        200,
+        origin
+      );
+    }
+
+    return jsonResponse({ error: 'Not found' }, 404, origin);
+  },
+};
+`;
+}

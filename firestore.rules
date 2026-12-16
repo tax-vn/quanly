@@ -207,6 +207,28 @@ service cloud.firestore {
         data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
+    function isValidBankWebhookSettingsData(data) {
+      return data.keys().hasAll([
+          'bridgeUrl',
+          'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'bridgeUrl',
+          'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+        ]) &&
+        data.bridgeUrl is string &&
+        data.bridgeUrl.size() <= 300 &&
+        (
+          data.bridgeUrl == '' ||
+          data.bridgeUrl.matches('^https://.+$') ||
+          data.bridgeUrl.matches('^http://(localhost|127\\.0\\.0\\.1)(:[0-9]+)?(/.*)?$')
+        ) &&
+        data.updatedByUid is string && data.updatedByUid == request.auth.uid &&
+        data.updatedByEmail is string && data.updatedByEmail.lower() == request.auth.token.email.lower() &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
     function isValidBrandImageValue(val) {
       return val is string &&
         val.size() <= 65000 &&
@@ -697,11 +719,11 @@ service cloud.firestore {
       allow update, delete: if false;
     }
 
-    // --- Collection 5: App Settings (SMTP.dev Config + Workspace Appearance & Branding) ---
+    // --- Collection 5: App Settings (SMTP.dev Config + Bank Webhook Bridge + Appearance) ---
     match /appSettings/{settingId} {
       allow get: if isVerifiedUser() &&
         isValidId(settingId) &&
-        (settingId == 'smtpDev' || settingId == 'appearance') &&
+        (settingId == 'smtpDev' || settingId == 'appearance' || settingId == 'bankWebhook') &&
         isOfficeMember();
 
       allow list: if false;
@@ -711,6 +733,10 @@ service cloud.firestore {
           (
             settingId == 'smtpDev' &&
             isValidSmtpSettingsData(incoming()) &&
+            isAdmin()
+          ) || (
+            settingId == 'bankWebhook' &&
+            isValidBankWebhookSettingsData(incoming()) &&
             isAdmin()
           ) || (
             settingId == 'appearance' &&
@@ -730,6 +756,14 @@ service cloud.firestore {
               'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
             ])
           ) || (
+            settingId == 'bankWebhook' &&
+            isValidBankWebhookSettingsData(incoming()) &&
+            isAdmin() &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'bridgeUrl',
+              'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+            ])
+          ) || (
             settingId == 'appearance' &&
             isValidAppearanceSettingsData(incoming()) &&
             isOfficeMember() &&
@@ -745,6 +779,7 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() &&
         isValidId(settingId) && (
           (settingId == 'smtpDev' && isAdmin()) ||
+          (settingId == 'bankWebhook' && isAdmin()) ||
           (settingId == 'appearance' && isOfficeMember())
         );
     }

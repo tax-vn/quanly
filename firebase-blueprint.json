@@ -971,6 +971,42 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "BankWebhookSettings": {
+      "title": "BankWebhookSettings",
+      "description": "Shared BankOpenAPI webhook bridge URL configuration (Cloudflare Worker or backend server origin) stored at appSettings/bankWebhook.",
+      "type": "object",
+      "properties": {
+        "bridgeUrl": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Optional HTTPS origin of Cloudflare Worker or backend server handling BankOpenAPI webhook POST requests for static hosting deployments."
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedByEmail": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 200
+        },
+        "updatedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "bridgeUrl",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -992,7 +1028,7 @@
     },
     "/appSettings/{settingId}": {
       "schema": { "$ref": "#/entities/SmtpDevSettings" },
-      "description": "Application settings documents: appSettings/smtpDev (admin-managed SMTP config) and appSettings/appearance (workspace UI theme, font, size, and custom brand logo/icon managed by office members)."
+      "description": "Application settings documents: appSettings/smtpDev (admin-managed SMTP config), appSettings/bankWebhook (admin-managed BankOpenAPI webhook bridge URL), and appSettings/appearance (workspace UI theme, font, size, and custom brand logo/icon managed by office members)."
     },
     "/virtualMailboxes/{mailboxId}": {
       "schema": { "$ref": "#/entities/VirtualMailbox" },

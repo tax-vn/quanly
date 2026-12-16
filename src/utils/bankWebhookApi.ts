@@ -11,6 +11,47 @@ import {
 import { normalizeMst } from './accountingHelpers';
 import { getJobDebtInfo, parseFee, removeVietnameseTones } from './formatters';
 
+export class StaticHostingWebhookError extends Error {
+  readonly isStaticHostingError = true;
+  constructor(message: string) {
+    super(message);
+    this.name = 'StaticHostingWebhookError';
+  }
+}
+
+export function normalizeBankWebhookBridgeUrl(raw?: string): string {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return '';
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(
+      'Đường dẫn cầu nối Webhook không hợp lệ (cần bắt đầu bằng https://, ví dụ: https://bank-webhook.xxx.workers.dev).'
+    );
+  }
+
+  const isLocal =
+    parsed.protocol === 'http:' &&
+    (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1');
+  if (parsed.protocol !== 'https:' && !isLocal) {
+    throw new Error('Đường dẫn cầu nối Webhook bắt buộc phải dùng giao thức bảo mật https://.');
+  }
+
+  const cleanPath = parsed.pathname
+    .replace(/\/+$/, '')
+    .replace(/\/api\/webhooks\/bankopenapi$/i, '')
+    .replace(/\/api\/bank-webhooks\/(status|inbox|simulate|import-json)$/i, '');
+  return `${parsed.origin}${cleanPath}`;
+}
+
+function buildBankWebhookEndpoint(routePath: string, bridgeBaseUrl?: string): string {
+  const cleanBase = normalizeBankWebhookBridgeUrl(bridgeBaseUrl);
+  if (!cleanBase) return routePath;
+  return `${cleanBase}${routePath}`;
+}
+
 async function getAuthHeaders(): Promise<Record<string, string>> {
   const token = await auth.currentUser?.getIdToken();
   if (!token) {
@@ -23,39 +64,98 @@ async function getAuthHeaders(): Promise<Record<string, string>> {
   };
 }
 
-export async function fetchBankWebhookStatus(): Promise<BankWebhookStatusInfo> {
-  const headers = await getAuthHeaders();
-  const res = await fetch('/api/bank-webhooks/status', {
-    method: 'GET',
-    headers,
-  });
+async function parseWebhookApiResponse<T>(
+  res: Response,
+  hasCustomBridge: boolean,
+  fallbackLabel: string
+): Promise<T> {
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    if (res.status === 404 || res.status === 405 || res.status === 200) {
+      if (hasCustomBridge) {
+        throw new Error(
+          'Đường dẫn cầu nối Webhook chưa đúng hoặc chưa Deploy mã Cloudflare Worker. Vui lòng kiểm tra lại link Worker.'
+        );
+      }
+      throw new StaticHostingWebhookError(
+        'Tên miền tĩnh (GitHub Pages) không hỗ trợ nhận request POST trực tiếp (lỗi HTTP 405). Hãy gắn cầu nối Cloudflare Worker miễn phí trong mục "Cấu hình & Test Webhook".'
+      );
+    }
+    throw new Error(`${fallbackLabel} (HTTP ${res.status})`);
+  }
+
   const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
   if (!res.ok) {
-    throw new Error(String(data.error || `Không thể tải trạng thái Webhook (HTTP ${res.status})`));
+    throw new Error(String(data.error || `${fallbackLabel} (HTTP ${res.status})`));
   }
+  return data as T;
+}
+
+export async function fetchBankWebhookStatus(
+  bridgeBaseUrl?: string
+): Promise<BankWebhookStatusInfo> {
+  const headers = await getAuthHeaders();
+  const endpoint = buildBankWebhookEndpoint('/api/bank-webhooks/status', bridgeBaseUrl);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'GET',
+      headers,
+    });
+  } catch {
+    throw new Error(
+      bridgeBaseUrl?.trim()
+        ? 'Không thể kết nối tới đường dẫn cầu nối Webhook. Kiểm tra lại Worker đã Deploy đúng trên Cloudflare chưa.'
+        : 'Không thể kết nối máy chủ Webhook.'
+    );
+  }
+  const data = await parseWebhookApiResponse<Record<string, unknown>>(
+    res,
+    Boolean(bridgeBaseUrl?.trim()),
+    'Không thể tải trạng thái Webhook'
+  );
+  const fallbackOrigin = bridgeBaseUrl?.trim()
+    ? normalizeBankWebhookBridgeUrl(bridgeBaseUrl)
+    : window.location.origin;
   return {
     configured: Boolean(data.configured),
+    kvBound: typeof data.kvBound === 'boolean' ? data.kvBound : undefined,
+    runtime:
+      data.runtime === 'cloudflare-worker' || data.runtime === 'node-server'
+        ? data.runtime
+        : undefined,
     endpointPath: String(data.endpointPath || '/api/webhooks/bankopenapi'),
-    webhookUrl: String(data.webhookUrl || `${window.location.origin}/api/webhooks/bankopenapi`),
+    webhookUrl: String(data.webhookUrl || `${fallbackOrigin}/api/webhooks/bankopenapi`),
     inboxCount: typeof data.inboxCount === 'number' ? data.inboxCount : 0,
     lastReceivedAtIso:
       typeof data.lastReceivedAtIso === 'string' ? data.lastReceivedAtIso : null,
   };
 }
 
-export async function fetchBankWebhookInbox(): Promise<{
+export async function fetchBankWebhookInbox(bridgeBaseUrl?: string): Promise<{
   configured: boolean;
   events: NormalizedBankWebhookEvent[];
 }> {
   const headers = await getAuthHeaders();
-  const res = await fetch('/api/bank-webhooks/inbox', {
-    method: 'GET',
-    headers,
-  });
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    throw new Error(String(data.error || `Không thể đồng bộ hộp thư Webhook (HTTP ${res.status})`));
+  const endpoint = buildBankWebhookEndpoint('/api/bank-webhooks/inbox', bridgeBaseUrl);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'GET',
+      headers,
+    });
+  } catch {
+    throw new Error(
+      bridgeBaseUrl?.trim()
+        ? 'Không thể kết nối tới cầu nối Webhook để đồng bộ giao dịch.'
+        : 'Không thể kết nối máy chủ để đồng bộ hộp thư Webhook.'
+    );
   }
+  const data = await parseWebhookApiResponse<Record<string, unknown>>(
+    res,
+    Boolean(bridgeBaseUrl?.trim()),
+    'Không thể đồng bộ hộp thư Webhook'
+  );
   const events = Array.isArray(data.events)
     ? (data.events as NormalizedBankWebhookEvent[])
     : [];
@@ -65,27 +165,41 @@ export async function fetchBankWebhookInbox(): Promise<{
   };
 }
 
-export async function simulateBankWebhook(input: {
-  amount: number;
-  content: string;
-  reference?: string;
-  accountNumber?: string;
-  eventType?: 'transaction.received' | 'payment_request.paid';
-}): Promise<{
+export async function simulateBankWebhook(
+  input: {
+    amount: number;
+    content: string;
+    reference?: string;
+    accountNumber?: string;
+    eventType?: 'transaction.received' | 'payment_request.paid';
+  },
+  bridgeBaseUrl?: string
+): Promise<{
   usedConfiguredSecret: boolean;
   verified: boolean;
   event: NormalizedBankWebhookEvent;
 }> {
   const headers = await getAuthHeaders();
-  const res = await fetch('/api/bank-webhooks/simulate', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(input),
-  });
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    throw new Error(String(data.error || `Không thể giả lập Webhook (HTTP ${res.status})`));
+  const endpoint = buildBankWebhookEndpoint('/api/bank-webhooks/simulate', bridgeBaseUrl);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(input),
+    });
+  } catch {
+    throw new Error(
+      bridgeBaseUrl?.trim()
+        ? 'Không thể kết nối tới cầu nối Webhook để chạy thử nghiệm.'
+        : 'Không thể kết nối máy chủ để giả lập Webhook.'
+    );
   }
+  const data = await parseWebhookApiResponse<Record<string, unknown>>(
+    res,
+    Boolean(bridgeBaseUrl?.trim()),
+    'Không thể giả lập Webhook'
+  );
   return {
     usedConfiguredSecret: Boolean(data.usedConfiguredSecret),
     verified: Boolean(data.verified),
@@ -93,21 +207,35 @@ export async function simulateBankWebhook(input: {
   };
 }
 
-export async function importBankWebhookJson(rawJson: string): Promise<{
+export async function importBankWebhookJson(
+  rawJson: string,
+  bridgeBaseUrl?: string
+): Promise<{
   importedCount: number;
   duplicateCount: number;
   events: NormalizedBankWebhookEvent[];
 }> {
   const headers = await getAuthHeaders();
-  const res = await fetch('/api/bank-webhooks/import-json', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ rawJson }),
-  });
-  const data = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-  if (!res.ok) {
-    throw new Error(String(data.error || `Không thể nhập JSON Webhook (HTTP ${res.status})`));
+  const endpoint = buildBankWebhookEndpoint('/api/bank-webhooks/import-json', bridgeBaseUrl);
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ rawJson }),
+    });
+  } catch {
+    throw new Error(
+      bridgeBaseUrl?.trim()
+        ? 'Không thể kết nối tới cầu nối Webhook để nhập JSON.'
+        : 'Không thể kết nối máy chủ để nhập JSON Webhook.'
+    );
   }
+  const data = await parseWebhookApiResponse<Record<string, unknown>>(
+    res,
+    Boolean(bridgeBaseUrl?.trim()),
+    'Không thể nhập JSON Webhook'
+  );
   return {
     importedCount: typeof data.importedCount === 'number' ? data.importedCount : 0,
     duplicateCount: typeof data.duplicateCount === 'number' ? data.duplicateCount : 0,

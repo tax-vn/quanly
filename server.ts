@@ -438,6 +438,8 @@ async function startServer(): Promise<void> {
             (u.hostname.endsWith('.github.io') ||
               u.hostname === 'dulieu.io.vn' ||
               u.hostname.endsWith('.dulieu.io.vn') ||
+              u.hostname === 'dulieu.top' ||
+              u.hostname.endsWith('.dulieu.top') ||
               u.hostname.endsWith('.run.app') ||
               u.hostname.endsWith('.usercontent.goog') ||
               u.hostname.endsWith('.googleusercontent.com'))) ||
@@ -466,6 +468,15 @@ async function startServer(): Promise<void> {
   });
 
   // --- BANKOPENAPI STANDARD WEBHOOKS ENDPOINT ---
+  app.get('/api/webhooks/bankopenapi', (_req: Request, res: Response) => {
+    res.status(200).json({
+      ok: true,
+      ready: true,
+      method: 'POST',
+      configured: Boolean(getConfiguredBankWebhookSecret()),
+    });
+  });
+
   app.post('/api/webhooks/bankopenapi', (req: Request, res: Response) => {
     const rawReq = req as RawBodyRequest;
     const secret = getConfiguredBankWebhookSecret();
@@ -483,7 +494,55 @@ async function startServer(): Promise<void> {
         ? rawReq.rawBody
         : JSON.stringify(req.body || {});
 
+    const bodyObj =
+      req.body && typeof req.body === 'object' && !Array.isArray(req.body)
+        ? (req.body as Record<string, unknown>)
+        : {};
+    const bodyData =
+      bodyObj.data && typeof bodyObj.data === 'object' && !Array.isArray(bodyObj.data)
+        ? (bodyObj.data as Record<string, unknown>)
+        : bodyObj;
+    const eventTypeLower = String(
+      bodyObj.type || bodyObj.event || bodyData.type || ''
+    )
+      .trim()
+      .toLowerCase();
+    const probeAmount = parseBankAmount(
+      bodyData.amountReceived ?? bodyData.amount ?? bodyData.transferAmount ?? bodyObj.amount ?? 0
+    );
+    const isLikelyUrlProbe =
+      probeAmount <= 0 &&
+      (eventTypeLower === '' ||
+        eventTypeLower.includes('ping') ||
+        eventTypeLower.includes('test') ||
+        eventTypeLower.includes('verify') ||
+        eventTypeLower.includes('check') ||
+        eventTypeLower.includes('health'));
+
+    // Allow BankOpenAPI's "Kiểm tra URL" reachability check to pass (HTTP 200)
+    // WITHOUT storing any unverified data when there is no transaction payload.
+    if (!webhookSignature && isLikelyUrlProbe) {
+      res.status(200).json({
+        ok: true,
+        received: false,
+        ping: true,
+        configured: Boolean(secret),
+      });
+      return;
+    }
+
     if (!secret) {
+      if (isLikelyUrlProbe || bodyObj.livemode === false || bodyData.livemode === false) {
+        res.status(200).json({
+          ok: true,
+          received: false,
+          ping: true,
+          configured: false,
+          message:
+            'Endpoint đã thông POST. Hãy thêm BANKOPENAPI_WEBHOOK_SECRET để bắt đầu xác thực giao dịch thật.',
+        });
+        return;
+      }
       res.status(503).json({
         error:
           'Máy chủ chưa cấu hình BANKOPENAPI_WEBHOOK_SECRET. Vui lòng thêm Signing Secret (whsec_...) vào Settings → Secrets.',
@@ -541,6 +600,8 @@ async function startServer(): Promise<void> {
 
       res.json({
         configured,
+        kvBound: true,
+        runtime: 'node-server',
         endpointPath: '/api/webhooks/bankopenapi',
         webhookUrl: baseUrl ? `${baseUrl}/api/webhooks/bankopenapi` : '/api/webhooks/bankopenapi',
         inboxCount: events.length,

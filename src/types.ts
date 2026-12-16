@@ -458,9 +458,19 @@ export interface BankTransaction extends NormalizedBankWebhookEvent {
 
 export interface BankWebhookStatusInfo {
   configured: boolean;
+  kvBound?: boolean;
+  runtime?: 'node-server' | 'cloudflare-worker';
   endpointPath: string;
   webhookUrl: string;
   inboxCount: number;
   lastReceivedAtIso: string | null;
 }
+
+export interface BankWebhookSettings {
+  bridgeUrl: string;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
+}
+
 

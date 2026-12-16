@@ -44,6 +44,8 @@ interface BankTransactionsViewProps {
   accountingDebts: AccountingDebt[];
   jobs: JobRecord[];
   userRole: MemberRole;
+  webhookBridgeUrl: string;
+  onSaveWebhookBridgeUrl: (bridgeUrl: string) => Promise<void>;
   isLoading: boolean;
   isSyncingInbox: boolean;
   onSyncInbox: (silent?: boolean) => Promise<number>;
@@ -80,6 +82,8 @@ export const BankTransactionsView: React.FC<BankTransactionsViewProps> = ({
   accountingDebts,
   jobs,
   userRole,
+  webhookBridgeUrl,
+  onSaveWebhookBridgeUrl,
   isLoading,
   isSyncingInbox,
   onSyncInbox,
@@ -102,17 +106,17 @@ export const BankTransactionsView: React.FC<BankTransactionsViewProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetchBankWebhookStatus()
+    fetchBankWebhookStatus(webhookBridgeUrl)
       .then((info) => {
         if (active) setWebhookStatus(info);
       })
       .catch(() => {
-        // Non-fatal if running in static preview
+        if (active) setWebhookStatus(null);
       });
     return () => {
       active = false;
     };
-  }, [configDrawerOpen, transactions.length]);
+  }, [configDrawerOpen, transactions.length, webhookBridgeUrl]);
 
   const knownMsts = useMemo(() => {
     const set = new Set<string>();
@@ -857,6 +861,9 @@ export const BankTransactionsView: React.FC<BankTransactionsViewProps> = ({
       <BankWebhookConfigDrawer
         isOpen={configDrawerOpen}
         onClose={() => setConfigDrawerOpen(false)}
+        userRole={userRole}
+        webhookBridgeUrl={webhookBridgeUrl}
+        onSaveWebhookBridgeUrl={onSaveWebhookBridgeUrl}
         openDebtCandidates={openDebtCandidates}
         onEventsImported={onEventsImported}
         onNotify={onNotify}
