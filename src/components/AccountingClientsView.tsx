@@ -485,6 +485,90 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     compareClientsBySort,
   ]);
 
+  const hasClientFilters =
+    statusFilter !== 'all' ||
+    staffFilter !== 'all' ||
+    cycleFilter !== 'all' ||
+    tokenCodeFilter !== 'all' ||
+    tokenLocationFilter !== 'all' ||
+    driveFilter !== 'all' ||
+    Boolean(normalizedSearch);
+
+  // Faceted counts for Tab 1 dropdowns (each facet applies all other active filters)
+  const clientFilterCounts = useMemo(() => {
+    const status: Record<string, number> = { all: 0 };
+    const tokenCode = { all: 0, has_code: 0, missing_code: 0 };
+    const tokenLocation: Record<string, number> = { all: 0, __empty__: 0 };
+    const drive = { all: 0, has_drive: 0, no_drive: 0 };
+    const cycle: Record<string, number> = { all: 0, Quý: 0, Tháng: 0 };
+    const staff: Record<string, number> = { all: 0 };
+
+    for (const { client } of enrichedClients) {
+      if (normalizedSearch) {
+        const hay = removeVietnameseTones(
+          `${client.mst} ${client.token_code || ''} ${client.token_noi_giu || ''} ${client.token_serial || ''} ${client.ten_cty} ${client.ten_khach} ${client.sdt} ${client.email} ${client.nhan_vien} ${client.token_nha_cung_cap}`.toLowerCase()
+        );
+        if (!hay.includes(normalizedSearch)) continue;
+      }
+
+      const loc = (client.token_noi_giu || '').trim();
+      const hasCode = Boolean((client.token_code || '').trim());
+      const hasDrive = Boolean((client.drive_link || '').trim());
+      const staffName = (client.nhan_vien || '').trim();
+
+      const matchStatus = statusFilter === 'all' || client.trang_thai === statusFilter;
+      const matchStaff = staffFilter === 'all' || staffName === staffFilter;
+      const matchCycle = cycleFilter === 'all' || client.ky_ke_khai === cycleFilter;
+      const matchTokenCode =
+        tokenCodeFilter === 'all' ||
+        (tokenCodeFilter === 'has_code' ? hasCode : !hasCode);
+      const matchDrive =
+        driveFilter === 'all' || (driveFilter === 'has_drive' ? hasDrive : !hasDrive);
+      const matchLocation =
+        tokenLocationFilter === 'all' ||
+        (tokenLocationFilter === '__empty__' ? !loc : loc === tokenLocationFilter);
+
+      if (matchStaff && matchCycle && matchTokenCode && matchDrive && matchLocation) {
+        status.all += 1;
+        status[client.trang_thai] = (status[client.trang_thai] || 0) + 1;
+      }
+      if (matchStatus && matchStaff && matchCycle && matchDrive && matchLocation) {
+        tokenCode.all += 1;
+        if (hasCode) tokenCode.has_code += 1;
+        else tokenCode.missing_code += 1;
+      }
+      if (matchStatus && matchStaff && matchCycle && matchTokenCode && matchDrive) {
+        tokenLocation.all += 1;
+        if (loc) tokenLocation[loc] = (tokenLocation[loc] || 0) + 1;
+        else tokenLocation.__empty__ += 1;
+      }
+      if (matchStatus && matchStaff && matchCycle && matchTokenCode && matchLocation) {
+        drive.all += 1;
+        if (hasDrive) drive.has_drive += 1;
+        else drive.no_drive += 1;
+      }
+      if (matchStatus && matchStaff && matchTokenCode && matchDrive && matchLocation) {
+        cycle.all += 1;
+        if (client.ky_ke_khai) cycle[client.ky_ke_khai] = (cycle[client.ky_ke_khai] || 0) + 1;
+      }
+      if (matchStatus && matchCycle && matchTokenCode && matchDrive && matchLocation) {
+        staff.all += 1;
+        if (staffName) staff[staffName] = (staff[staffName] || 0) + 1;
+      }
+    }
+
+    return { status, tokenCode, tokenLocation, drive, cycle, staff };
+  }, [
+    enrichedClients,
+    statusFilter,
+    staffFilter,
+    cycleFilter,
+    tokenCodeFilter,
+    tokenLocationFilter,
+    driveFilter,
+    normalizedSearch,
+  ]);
+
   // Selection helpers for bulk delete
   const selectableFilteredClients = useMemo(
     () => filteredClients.map((x) => x.client).filter((c) => Boolean(c.docId)),
@@ -546,6 +630,25 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     }
     return rows;
   }, [clients, webGroupFilter, normalizedSearch]);
+
+  const hasAccountFilters = webGroupFilter !== 'all' || Boolean(normalizedSearch);
+
+  const webGroupCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: 0 };
+    for (const client of clients) {
+      for (const account of client.web_accounts || []) {
+        if (normalizedSearch) {
+          const hay = removeVietnameseTones(
+            `${client.mst} ${client.ten_cty} ${account.nhom} ${account.ten_trang} ${account.url} ${account.ten_dang_nhap} ${account.ghi_chu}`.toLowerCase()
+          );
+          if (!hay.includes(normalizedSearch)) continue;
+        }
+        counts.all += 1;
+        counts[account.nhom] = (counts[account.nhom] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [clients, normalizedSearch]);
 
   // Selection helpers for bulk deleting web accounts in Tab 2
   const allAccountRowsMap = useMemo(() => {
@@ -715,6 +818,60 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     normalizedSearch,
     sortBy,
     compareClientsBySort,
+  ]);
+
+  const hasTokenFilters =
+    tokenFilter !== 'all' ||
+    tokenProviderFilter !== 'all' ||
+    tokenCodeFilter !== 'all' ||
+    tokenLocationFilter !== 'all' ||
+    Boolean(normalizedSearch);
+
+  const tokenFacetCounts = useMemo(() => {
+    const status = {
+      all: 0,
+      needs_attention: 0,
+      expired: 0,
+      expiring_soon: 0,
+      ok: 0,
+      unknown: 0,
+    };
+    for (const { client, tokenAlert } of enrichedClients) {
+      if (
+        tokenProviderFilter !== 'all' &&
+        (client.token_nha_cung_cap || '').trim() !== tokenProviderFilter
+      ) {
+        continue;
+      }
+      if (tokenCodeFilter === 'has_code' && !(client.token_code || '').trim()) continue;
+      if (tokenCodeFilter === 'missing_code' && Boolean((client.token_code || '').trim())) {
+        continue;
+      }
+      if (tokenLocationFilter !== 'all') {
+        const loc = (client.token_noi_giu || '').trim();
+        if (tokenLocationFilter === '__empty__') {
+          if (loc) continue;
+        } else if (loc !== tokenLocationFilter) {
+          continue;
+        }
+      }
+      if (normalizedSearch) {
+        const hay = removeVietnameseTones(
+          `${client.mst} ${client.token_code || ''} ${client.ten_cty} ${client.ten_khach} ${client.sdt} ${client.token_nha_cung_cap} ${client.token_serial} ${client.token_noi_giu}`.toLowerCase()
+        );
+        if (!hay.includes(normalizedSearch)) continue;
+      }
+      status.all += 1;
+      if (tokenAlert.needsAttention) status.needs_attention += 1;
+      status[tokenAlert.level] += 1;
+    }
+    return status;
+  }, [
+    enrichedClients,
+    tokenProviderFilter,
+    tokenCodeFilter,
+    tokenLocationFilter,
+    normalizedSearch,
   ]);
 
   const handleSelectExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1151,7 +1308,13 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
               }`}
             >
               <Building2 className="w-3.5 h-3.5 shrink-0" />
-              <span>Danh sách DN ({clients.length})</span>
+              <span className="tabular-nums">
+                Danh sách DN (
+                {hasClientFilters
+                  ? `${filteredClients.length}/${clients.length}`
+                  : clients.length}
+                )
+              </span>
             </button>
 
             <button
@@ -1164,7 +1327,13 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
               }`}
             >
               <Globe className="w-3.5 h-3.5 shrink-0" />
-              <span>Kho tài khoản Web ({kpis.totalAccounts})</span>
+              <span className="tabular-nums">
+                Kho tài khoản Web (
+                {hasAccountFilters
+                  ? `${flattenedAccounts.length}/${kpis.totalAccounts}`
+                  : kpis.totalAccounts}
+                )
+              </span>
             </button>
 
             <button
@@ -1177,7 +1346,13 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
               }`}
             >
               <KeyRound className="w-3.5 h-3.5 shrink-0" />
-              <span>Thời hạn Token (CKS)</span>
+              <span className="tabular-nums">
+                Thời hạn Token (
+                {hasTokenFilters
+                  ? `${filteredTokens.length}/${clients.length}`
+                  : clients.length}
+                )
+              </span>
               {kpis.tokenAttentionCount > 0 && (
                 <span className="font-mono tabular-nums text-[11px] font-bold text-[#DC2626]">
                   · {kpis.tokenAttentionCount} cần gia hạn
@@ -1339,12 +1514,18 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
               <select
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                className={`px-2.5 py-1.5 text-xs border rounded-lg ${
+                  statusFilter !== 'all'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] font-medium'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
               >
-                <option value="all">Mọi trạng thái</option>
+                <option value="all">
+                  Mọi trạng thái ({clientFilterCounts.status.all})
+                </option>
                 {ACCOUNTING_CLIENT_STATUS_OPTIONS.map((opt) => (
                   <option key={opt} value={opt}>
-                    {opt}
+                    {opt} ({clientFilterCounts.status[opt] || 0})
                   </option>
                 ))}
               </select>
@@ -1354,25 +1535,43 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 onChange={(e) =>
                   setTokenCodeFilter(e.target.value as 'all' | 'has_code' | 'missing_code')
                 }
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                className={`px-2.5 py-1.5 text-xs border rounded-lg ${
+                  tokenCodeFilter !== 'all'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] font-medium'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
               >
-                <option value="all">Mọi Mã Token</option>
-                <option value="has_code">Đã gắn mã Token</option>
-                <option value="missing_code">Chưa gắn mã Token</option>
+                <option value="all">
+                  Mọi Mã Token ({clientFilterCounts.tokenCode.all})
+                </option>
+                <option value="has_code">
+                  Đã gắn mã Token ({clientFilterCounts.tokenCode.has_code})
+                </option>
+                <option value="missing_code">
+                  Chưa gắn mã Token ({clientFilterCounts.tokenCode.missing_code})
+                </option>
               </select>
 
               <select
                 value={tokenLocationFilter}
                 onChange={(e) => setTokenLocationFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155] max-w-[180px]"
+                className={`px-2.5 py-1.5 text-xs border rounded-lg max-w-[195px] ${
+                  tokenLocationFilter !== 'all'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] font-medium'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
               >
-                <option value="all">Mọi nơi cất Token</option>
+                <option value="all">
+                  Mọi nơi cất Token ({clientFilterCounts.tokenLocation.all})
+                </option>
                 {tokenLocationOptions.map((loc) => (
                   <option key={loc} value={loc}>
-                    {loc}
+                    {loc} ({clientFilterCounts.tokenLocation[loc] || 0})
                   </option>
                 ))}
-                <option value="__empty__">Chưa ghi nơi cất</option>
+                <option value="__empty__">
+                  Chưa ghi nơi cất ({clientFilterCounts.tokenLocation.__empty__})
+                </option>
               </select>
 
               <select
@@ -1380,33 +1579,57 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 onChange={(e) =>
                   setDriveFilter(e.target.value as 'all' | 'has_drive' | 'no_drive')
                 }
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                className={`px-2.5 py-1.5 text-xs border rounded-lg ${
+                  driveFilter !== 'all'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] font-medium'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
               >
-                <option value="all">Mọi hồ sơ Drive</option>
-                <option value="has_drive">Đã gắn Drive dữ liệu</option>
-                <option value="no_drive">Chưa gắn Drive</option>
+                <option value="all">
+                  Mọi hồ sơ Drive ({clientFilterCounts.drive.all})
+                </option>
+                <option value="has_drive">
+                  Đã gắn Drive dữ liệu ({clientFilterCounts.drive.has_drive})
+                </option>
+                <option value="no_drive">
+                  Chưa gắn Drive ({clientFilterCounts.drive.no_drive})
+                </option>
               </select>
 
               <select
                 value={cycleFilter}
                 onChange={(e) => setCycleFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                className={`px-2.5 py-1.5 text-xs border rounded-lg ${
+                  cycleFilter !== 'all'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] font-medium'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
               >
-                <option value="all">Mọi kỳ kê khai</option>
-                <option value="Quý">Theo Quý</option>
-                <option value="Tháng">Theo Tháng</option>
+                <option value="all">
+                  Mọi kỳ kê khai ({clientFilterCounts.cycle.all})
+                </option>
+                <option value="Quý">Theo Quý ({clientFilterCounts.cycle['Quý'] || 0})</option>
+                <option value="Tháng">
+                  Theo Tháng ({clientFilterCounts.cycle['Tháng'] || 0})
+                </option>
               </select>
 
               {staffOptions.length > 0 && (
                 <select
                   value={staffFilter}
                   onChange={(e) => setStaffFilter(e.target.value)}
-                  className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                  className={`px-2.5 py-1.5 text-xs border rounded-lg ${
+                    staffFilter !== 'all'
+                      ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] font-medium'
+                      : 'bg-white border-[#E2E8F0] text-[#334155]'
+                  }`}
                 >
-                  <option value="all">Mọi nhân viên</option>
+                  <option value="all">
+                    Mọi nhân viên ({clientFilterCounts.staff.all})
+                  </option>
                   {staffOptions.map((s) => (
                     <option key={s} value={s}>
-                      {s}
+                      {s} ({clientFilterCounts.staff[s] || 0})
                     </option>
                   ))}
                 </select>
@@ -1430,6 +1653,24 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 <option value="token_expiry:asc">Hạn Token: Sớm → Muộn</option>
                 <option value="token_expiry:desc">Hạn Token: Muộn → Sớm</option>
               </select>
+
+              {hasClientFilters && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setStaffFilter('all');
+                    setCycleFilter('all');
+                    setTokenCodeFilter('all');
+                    setTokenLocationFilter('all');
+                    setDriveFilter('all');
+                    setSearchTerm('');
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium text-[#64748B] hover:text-[#DC2626] hover:bg-[#FEF2F2] rounded-lg transition-colors whitespace-nowrap"
+                >
+                  Xóa lọc
+                </button>
+              )}
             </div>
           )}
 
@@ -1438,12 +1679,16 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
               <select
                 value={webGroupFilter}
                 onChange={(e) => setWebGroupFilter(e.target.value)}
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                className={`px-2.5 py-1.5 text-xs border rounded-lg ${
+                  webGroupFilter !== 'all'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] font-medium'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
               >
-                <option value="all">Mọi nhóm cổng</option>
+                <option value="all">Mọi nhóm cổng ({webGroupCounts.all})</option>
                 {ACCOUNTING_WEB_GROUP_OPTIONS.map((g) => (
                   <option key={g} value={g}>
-                    {g}
+                    {g} ({webGroupCounts[g] || 0})
                   </option>
                 ))}
               </select>
@@ -1494,18 +1739,22 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
               <select
                 value={tokenFilter}
                 onChange={(e) => setTokenFilter(e.target.value as TokenStatusFilter)}
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#334155]"
+                className={`px-2.5 py-1.5 text-xs border rounded-lg ${
+                  tokenFilter !== 'all'
+                    ? 'bg-[#EFF6FF] border-[#93C5FD] text-[#1D4ED8] font-medium'
+                    : 'bg-white border-[#E2E8F0] text-[#334155]'
+                }`}
               >
-                <option value="all">Tất cả Token ({clients.length})</option>
+                <option value="all">Tất cả Token ({tokenFacetCounts.all})</option>
                 <option value="needs_attention">
-                  Cần gia hạn ({kpis.tokenAttentionCount})
+                  Cần gia hạn ({tokenFacetCounts.needs_attention})
                 </option>
-                <option value="expired">Đã hết hạn ({kpis.expiredCount})</option>
+                <option value="expired">Đã hết hạn ({tokenFacetCounts.expired})</option>
                 <option value="expiring_soon">
-                  Sắp hết hạn ≤ {tokenWarningDays} ngày ({kpis.expiringSoonCount})
+                  Sắp hết hạn ≤ {tokenWarningDays} ngày ({tokenFacetCounts.expiring_soon})
                 </option>
-                <option value="ok">Còn hạn an toàn ({kpis.okCount})</option>
-                <option value="unknown">Chưa có hạn ({kpis.unknownCount})</option>
+                <option value="ok">Còn hạn an toàn ({tokenFacetCounts.ok})</option>
+                <option value="unknown">Chưa có hạn ({tokenFacetCounts.unknown})</option>
               </select>
 
               <select
