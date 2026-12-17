@@ -874,6 +874,32 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
     normalizedSearch,
   ]);
 
+  const exportTargetClients = useMemo<AccountingClient[]>(() => {
+    if (activeTab === 'tokens') {
+      return filteredTokens.map((x) => x.client);
+    }
+    if (activeTab === 'accounts') {
+      if (!hasAccountFilters) return clients;
+      const byKey = new Map<string, AccountingClient>();
+      for (const row of flattenedAccounts) {
+        const key = row.client.docId || row.client.mst;
+        const existing = byKey.get(key);
+        if (!existing) {
+          byKey.set(key, { ...row.client, web_accounts: [row.account] });
+        } else {
+          existing.web_accounts = [...(existing.web_accounts || []), row.account];
+        }
+      }
+      return Array.from(byKey.values());
+    }
+    return filteredClients.map((x) => x.client);
+  }, [activeTab, clients, filteredClients, filteredTokens, flattenedAccounts, hasAccountFilters]);
+
+  const isExportFiltered =
+    (activeTab === 'clients' && hasClientFilters) ||
+    (activeTab === 'tokens' && hasTokenFilters) ||
+    (activeTab === 'accounts' && hasAccountFilters);
+
   const handleSelectExcelFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -1445,17 +1471,33 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
-                <span>Xuất Excel</span>
+                <span className="tabular-nums">
+                  {isExportFiltered
+                    ? `Xuất Excel (${exportTargetClients.length})`
+                    : 'Xuất Excel'}
+                </span>
                 <ChevronDown className="w-3 h-3 shrink-0" />
               </button>
               {showExportMenu && (
-                <div className="absolute right-0 top-full mt-1 w-60 bg-white border border-[#E2E8F0] rounded-lg shadow-lg z-20 py-1 text-xs">
+                <div className="absolute right-0 top-full mt-1 w-64 bg-white border border-[#E2E8F0] rounded-lg shadow-lg z-20 py-1 text-xs">
+                  <div className="px-3.5 py-1.5 text-[11px] font-medium text-[#475569] bg-[#F8FAFC] border-b border-[#E2E8F0] tabular-nums">
+                    {isExportFiltered
+                      ? `Theo bộ lọc hiện tại: ${exportTargetClients.length}/${clients.length} DN`
+                      : `Toàn bộ danh sách: ${exportTargetClients.length} DN`}
+                  </div>
                   <button
                     type="button"
                     onClick={() => {
                       setShowExportMenu(false);
-                      exportAccountingClientsExcel(clients, tokenWarningDays, false);
-                      onNotify('Đã xuất Excel (ẩn mật khẩu & mã PIN)', 'success');
+                      if (exportTargetClients.length === 0) {
+                        onNotify('Không có doanh nghiệp nào theo bộ lọc hiện tại để xuất Excel', 'warning');
+                        return;
+                      }
+                      exportAccountingClientsExcel(exportTargetClients, tokenWarningDays, false);
+                      onNotify(
+                        `Đã xuất Excel ${exportTargetClients.length} DN (ẩn mật khẩu & mã PIN)`,
+                        'success'
+                      );
                     }}
                     className="w-full text-left px-3.5 py-2 hover:bg-[#F8FAFC] text-[#0F172A]"
                   >
@@ -1466,8 +1508,15 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                     type="button"
                     onClick={() => {
                       setShowExportMenu(false);
-                      exportAccountingClientsExcel(clients, tokenWarningDays, true);
-                      onNotify('Đã xuất Excel đầy đủ kèm mật khẩu', 'success');
+                      if (exportTargetClients.length === 0) {
+                        onNotify('Không có doanh nghiệp nào theo bộ lọc hiện tại để xuất Excel', 'warning');
+                        return;
+                      }
+                      exportAccountingClientsExcel(exportTargetClients, tokenWarningDays, true);
+                      onNotify(
+                        `Đã xuất Excel ${exportTargetClients.length} DN đầy đủ kèm mật khẩu`,
+                        'success'
+                      );
                     }}
                     className="w-full text-left px-3.5 py-2 hover:bg-[#FFFBEB] text-[#92400E] border-t border-[#F1F5F9]"
                   >
