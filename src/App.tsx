@@ -10,8 +10,9 @@ import {
   query,
   Timestamp,
 } from 'firebase/firestore';
-import { Menu, Palette, Plus, ShieldCheck } from 'lucide-react';
+import { HardDrive, Loader2, Menu, Palette, Plus, ShieldCheck } from 'lucide-react';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { useLocalBackup } from './hooks/useLocalBackup';
 import {
   AccountingClient,
   AccountingClientStatus,
@@ -86,6 +87,7 @@ import {
   importSuspensionsToFirestore,
   logSentEmailAudit,
   markBankTransactionIgnoredDoc,
+  parseSystemBackupJson,
   quickRenewClientTokenDoc,
   quickUpdateAccountingDebtInvoiceLinkDoc,
   quickUpdateClientDriveLinkDoc,
@@ -161,6 +163,7 @@ const loadGoogleDriveView = () => import('./components/GoogleDriveView');
 const loadAuditLogsView = () => import('./components/AuditLogsView');
 const loadMembersView = () => import('./components/MembersView');
 const loadAppearanceSettingsDrawer = () => import('./components/AppearanceSettingsDrawer');
+const loadLocalBackupModal = () => import('./components/LocalBackupModal');
 
 const DashboardView = lazy(() =>
   loadDashboardView().then((m) => ({ default: m.DashboardView }))
@@ -211,6 +214,9 @@ const AccountingClientModal = lazy(() =>
 );
 const AppearanceSettingsDrawer = lazy(() =>
   loadAppearanceSettingsDrawer().then((m) => ({ default: m.AppearanceSettingsDrawer }))
+);
+const LocalBackupModal = lazy(() =>
+  loadLocalBackupModal().then((m) => ({ default: m.LocalBackupModal }))
 );
 
 const VIEW_PREFETCHERS: Record<ViewKey, () => Promise<unknown>> = {
@@ -339,6 +345,7 @@ export default function App() {
   >('general');
 
   const [appearanceDrawerOpen, setAppearanceDrawerOpen] = useState(false);
+  const [localBackupModalOpen, setLocalBackupModalOpen] = useState(false);
   const appearanceDrawerOpenRef = useRef(false);
   const [savedAppearance, setSavedAppearance] = useState<AppearanceSettings>(
     loadCachedAppearanceSettings
@@ -383,6 +390,23 @@ export default function App() {
   const closeDialog = useCallback(() => {
     setDialog((prev) => ({ ...prev, isOpen: false }));
   }, []);
+
+  const localBackup = useLocalBackup({
+    enabled: Boolean(user && accessStatus === 'authorized'),
+    isLoadingData,
+    getSnapshot: () => ({
+      userEmail: user?.email || '',
+      jobs,
+      suspensions,
+      accountingClients,
+      accountingTaxFilings,
+      accountingDebts,
+      virtualMailboxes,
+      savedEmails,
+      bankTransactions,
+    }),
+    onNotify: pushToast,
+  });
 
   const handleChangeSuspensionWarningDays = useCallback(
     (days: SuspensionWarningDays) => {
@@ -2557,6 +2581,41 @@ export default function App() {
     return result;
   };
 
+  const handleRestoreLocalBackupFile = async (fileName: string) => {
+    try {
+      const rawText = await localBackup.readBackupFileContent(fileName);
+      if (!rawText) {
+        pushToast('Không thể đọc file sao lưu tại máy', 'error');
+        return;
+      }
+      const parsed = parseSystemBackupJson(rawText);
+      const sections: BackupSectionKey[] = [];
+      if (parsed.jobs.length > 0) sections.push('jobs');
+      if (parsed.suspensions.length > 0) sections.push('suspensions');
+      if (parsed.accountingClients.length > 0) sections.push('accountingClients');
+      if (parsed.accountingTaxFilings.length > 0) sections.push('accountingTaxFilings');
+      if (parsed.accountingDebts.length > 0) sections.push('accountingDebts');
+      if (parsed.virtualMailboxes.length > 0) sections.push('virtualMailboxes');
+      if (parsed.savedEmails.length > 0) sections.push('savedEmails');
+
+      if (sections.length === 0) {
+        pushToast('File sao lưu không có dữ liệu để khôi phục', 'warning');
+        return;
+      }
+
+      await handleRestoreBackup({
+        backup: parsed,
+        sections,
+        mode: 'merge',
+        sourceLabel: `Sao lưu tại máy (${fileName})`,
+        onProgress: () => {},
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Không thể khôi phục từ file sao lưu.';
+      pushToast('Khôi phục dữ liệu thất bại', 'error', msg);
+    }
+  };
+
   const handleBulkDeleteAccountingDebts = (
     debtsToDelete: AccountingDebt[],
     reasonLabel: string,
@@ -2909,6 +2968,44 @@ export default function App() {
             </span>
 
             <PWAInstallButton />
+
+            <button
+              type="button"
+              onClick={() => {
+                setLocalBackupModalOpen(true);
+                if (localBackup.dirHandle && localBackup.permissionState === 'granted') {
+                  void localBackup.refreshFiles();
+                }
+              }}
+              onMouseEnter={() => {
+                void loadLocalBackupModal();
+              }}
+              onFocus={() => {
+                void loadLocalBackupModal();
+              }}
+              title={
+                localBackup.dirHandle &&
+                (localBackup.permissionState === 'prompt' || localBackup.permissionState === 'denied')
+                  ? `Cần cấp lại quyền ghi thư mục "${localBackup.settings.folderName}" để tiếp tục tự động sao lưu`
+                  : localBackup.dirHandle
+                  ? `Sao lưu tự động vào thư mục "${localBackup.settings.folderName}" (giới hạn 1 năm)`
+                  : 'Sao lưu tại máy vào thư mục chỉ định (tự động định kỳ, giới hạn 1 năm)'
+              }
+              aria-label="Sao lưu tại máy"
+              className={`inline-flex items-center gap-1.5 px-2.5 py-2 text-xs font-medium rounded-lg border transition-colors whitespace-nowrap shrink-0 ${
+                localBackup.dirHandle &&
+                (localBackup.permissionState === 'prompt' || localBackup.permissionState === 'denied')
+                  ? 'text-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] border-[#FDE68A]'
+                  : 'text-[#334155] hover:text-[#1D4ED8] bg-[#F8FAFC] hover:bg-[#EFF6FF] border-[#E2E8F0] hover:border-[#BFDBFE]'
+              }`}
+            >
+              {localBackup.isBackingUp ? (
+                <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-[#1D4ED8]" />
+              ) : (
+                <HardDrive className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">Sao lưu máy</span>
+            </button>
 
             <button
               type="button"
@@ -3319,6 +3416,40 @@ export default function App() {
             onSave={handleSaveAppearance}
             onClose={() => setAppearanceDrawerOpen(false)}
             onNotify={pushToast}
+          />
+        )}
+
+        {localBackupModalOpen && (
+          <LocalBackupModal
+            open={localBackupModalOpen}
+            onClose={() => setLocalBackupModalOpen(false)}
+            supported={localBackup.supported}
+            settings={localBackup.settings}
+            hasFolder={Boolean(localBackup.dirHandle)}
+            permissionState={localBackup.permissionState}
+            files={localBackup.files}
+            isLoadingFiles={localBackup.isLoadingFiles}
+            isBackingUp={localBackup.isBackingUp}
+            isPruning={localBackup.isPruning}
+            dataCounts={{
+              jobs: jobs.length,
+              suspensions: suspensions.length,
+              accountingClients: accountingClients.length,
+              accountingTaxFilings: accountingTaxFilings.length,
+              accountingDebts: accountingDebts.length,
+              bankTransactions: bankTransactions.length,
+            }}
+            onUpdateSettings={localBackup.updateSettings}
+            onSelectFolder={() => void localBackup.selectFolder()}
+            onReauthorizeFolder={() => void localBackup.reauthorizeFolder()}
+            onClearFolder={() => void localBackup.clearFolder()}
+            onRunBackupNow={() => void localBackup.runFolderBackup('manual')}
+            onRefreshFiles={() => void localBackup.refreshFiles()}
+            onPruneNow={() => void localBackup.pruneNow()}
+            onDownloadManual={localBackup.downloadManualBackup}
+            onDownloadFile={(fileName) => void localBackup.downloadExistingFile(fileName)}
+            onDeleteFile={(fileName) => void localBackup.deleteExistingFile(fileName)}
+            onRestoreFromFile={handleRestoreLocalBackupFile}
           />
         )}
       </Suspense>
