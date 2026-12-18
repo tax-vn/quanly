@@ -357,42 +357,36 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
     });
   };
 
-  // Dual-sided TK 131 KPIs:
-  // Within the SAME MST, advances offset receivables automatically.
-  // Across DIFFERENT MSTs, Phải thu (Dư Nợ > 0) and Khách ứng trước (Dư Có < 0) are strictly separated.
+  // Item-level reconciled KPIs:
+  // Phải thu ròng = Nợ phí định kỳ Kế toán + Kéo từ Công việc & KH - Khách ứng trước (Dư âm)
+  // (= Tổng phí - Tổng đã thu)
   const kpis = useMemo(() => {
-    let totalReceivable = 0;
-    let totalAdvance = 0;
     let receivableCompanyCount = 0;
-    let advanceCompanyCount = 0;
-
     for (const group of allGroupedByMst) {
       if (group.totalRemainingDebt > 0) {
-        totalReceivable += group.totalRemainingDebt;
         receivableCompanyCount += 1;
-      } else if (group.totalRemainingDebt < 0) {
-        totalAdvance += Math.abs(group.totalRemainingDebt);
-        advanceCompanyCount += 1;
       }
     }
 
     let accountingReceivable = 0;
-    let accountingAdvance = 0;
+    let totalAdvance = 0;
     let jobsRemaining = 0;
     let totalPaid = 0;
     let jobsCount = 0;
     let accountingUnpaidCount = 0;
-    let accountingAdvanceCount = 0;
+    let advanceCount = 0;
+    const advanceMstSet = new Set<string>();
 
     for (const item of allUnifiedItems) {
       totalPaid += item.da_thu;
-      if (item.source === 'accounting') {
+      if (item.con_no < 0) {
+        totalAdvance += Math.abs(item.con_no);
+        advanceCount += 1;
+        advanceMstSet.add(item.normalizedMst || item.mst);
+      } else if (item.source === 'accounting') {
         if (item.con_no > 0) {
           accountingReceivable += item.con_no;
           accountingUnpaidCount += 1;
-        } else if (item.con_no < 0) {
-          accountingAdvance += Math.abs(item.con_no);
-          accountingAdvanceCount += 1;
         }
       } else if (item.con_no > 0) {
         jobsRemaining += item.con_no;
@@ -400,18 +394,19 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
       }
     }
 
+    const netReceivable = accountingReceivable + jobsRemaining - totalAdvance;
+
     return {
-      totalReceivable,
+      netReceivable,
       totalAdvance,
       receivableCompanyCount,
-      advanceCompanyCount,
+      advanceCompanyCount: advanceMstSet.size,
       accountingReceivable,
-      accountingAdvance,
       jobsRemaining,
       totalPaid,
       jobsCount,
       accountingUnpaidCount,
-      accountingAdvanceCount,
+      advanceCount,
     };
   }, [allUnifiedItems, allGroupedByMst]);
 
@@ -760,30 +755,36 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
           className={`text-left border rounded-xl p-4 transition-colors ${
             statusFilter === 'unpaid'
               ? 'bg-[#FFF1F2] border-[#FB7185]'
-              : kpis.totalReceivable > 0
+              : kpis.netReceivable > 0
               ? 'bg-[#FFF1F2]/60 border-[#FECDD3] hover:border-[#FDA4AF]'
               : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
           }`}
         >
           <div
             className={`text-xs font-medium ${
-              kpis.totalReceivable > 0 ? 'text-[#BE123C] font-semibold' : 'text-[#64748B]'
+              kpis.netReceivable > 0 ? 'text-[#BE123C] font-semibold' : 'text-[#64748B]'
             }`}
           >
-            Phải thu khách hàng (Dư Nợ)
+            Phải thu ròng (Sau cấn trừ)
           </div>
           <div className="mt-1.5 flex items-baseline gap-1.5">
             <span
               className={`text-xl font-bold font-mono tabular-nums ${
-                kpis.totalReceivable > 0 ? 'text-[#DC2626]' : 'text-[#16A34A]'
+                kpis.netReceivable > 0
+                  ? 'text-[#DC2626]'
+                  : kpis.netReceivable < 0
+                  ? 'text-[#0F766E]'
+                  : 'text-[#16A34A]'
               }`}
             >
-              {formatFee(kpis.totalReceivable)}
+              {kpis.netReceivable < 0
+                ? `-${formatFee(Math.abs(kpis.netReceivable))}`
+                : formatFee(kpis.netReceivable)}
             </span>
             <span className="text-xs text-[#64748B]">VNĐ</span>
           </div>
           <div className="mt-1 text-[11px] text-[#64748B] tabular-nums">
-            {kpis.receivableCompanyCount} DN còn nợ · đã cấn trừ cùng MST
+            {kpis.receivableCompanyCount} DN còn nợ · Phí KT + CV − Ứng trước
           </div>
         </button>
 
@@ -854,7 +855,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
             <span className="text-xs text-[#64748B]">VNĐ</span>
           </div>
           <div className="mt-1 text-[11px] text-[#0F766E]/80 tabular-nums">
-            {kpis.advanceCompanyCount} DN · {kpis.accountingAdvanceCount} khoản ứng trước
+            {kpis.advanceCompanyCount} DN · {kpis.advanceCount} khoản ứng trước
           </div>
         </button>
 
@@ -1501,6 +1502,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                   (s, i) => s + (i.con_no < 0 ? Math.abs(i.con_no) : 0),
                   0
                 );
+                const sumNet = sumReceivable - sumAdvance;
                 return (
                   <div className="shrink-0 bg-[#F8FAFC] border-t-2 border-[#CBD5E1] px-4 py-3 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs">
                     <div className="font-bold text-[13px] text-[#0F172A] tracking-wide">
@@ -1526,6 +1528,12 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                         <div className="text-[#0F766E] font-bold">
                           <span className="font-sans font-medium mr-1">Ứng trước:</span>
                           -{formatFee(sumAdvance)}
+                        </div>
+                      )}
+                      {sumReceivable > 0 && sumAdvance > 0 && (
+                        <div className="text-[#475569] font-semibold">
+                          <span className="font-sans font-medium mr-1">Ròng:</span>
+                          {sumNet < 0 ? `-${formatFee(Math.abs(sumNet))}` : formatFee(sumNet)}
                         </div>
                       )}
                     </div>
