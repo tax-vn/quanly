@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useDeferredValue, useMemo, useState } from 'react';
 import { History, Lock, RotateCcw, Search } from 'lucide-react';
 import { AuditAction, AuditLogRecord, AuditModule } from '../types';
 import { removeVietnameseTones } from '../utils/formatters';
@@ -41,11 +41,12 @@ function formatDateTime(ms: number): string {
 
 export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading }) => {
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [actionFilter, setActionFilter] = useState<string>('all');
   const [moduleFilter, setModuleFilter] = useState<string>('all');
 
   const filtered = useMemo(() => {
-    const q = removeVietnameseTones(search.trim().toLowerCase());
+    const q = removeVietnameseTones(deferredSearch.trim().toLowerCase());
     return logs.filter((item) => {
       if (actionFilter !== 'all' && item.action !== actionFilter) return false;
       if (moduleFilter !== 'all' && item.module !== moduleFilter) return false;
@@ -67,7 +68,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({ logs, isLoading })
       }
       return true;
     });
-  }, [logs, search, actionFilter, moduleFilter]);
+  }, [logs, deferredSearch, actionFilter, moduleFilter]);
 
   const getActionColor = (action: AuditAction) => {
     switch (action) {
