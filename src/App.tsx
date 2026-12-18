@@ -11,6 +11,7 @@ import {
   Timestamp,
 } from 'firebase/firestore';
 import { Menu, Palette, Plus, ShieldCheck } from 'lucide-react';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import {
   AccountingClient,
   AccountingClientStatus,
@@ -2907,6 +2908,8 @@ export default function App() {
               <span>Đồng bộ trực tiếp</span>
             </span>
 
+            <PWAInstallButton />
+
             <button
               type="button"
               onClick={handleOpenAppearance}
@@ -3322,6 +3325,7 @@ export default function App() {
 
       <ConfirmDialog dialog={dialog} onClose={closeDialog} />
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      <OfflineIndicator />
     </div>
   );
 }
