@@ -634,7 +634,7 @@ export default function App() {
     const logsQuery = query(
       collection(db, 'auditLogs'),
       orderBy('createdAt', 'desc'),
-      limit(1000)
+      limit(500)
     );
     const unsubLogs = onSnapshot(
       logsQuery,
