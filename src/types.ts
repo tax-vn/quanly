@@ -228,11 +228,109 @@ export interface AccountingDebt {
 
 export type MemberRole = 'admin' | 'staff';
 
+export type MemberAccessMode = 'full' | 'restricted';
+
+export type ModulePermissionKey = Exclude<ViewKey, 'members'>;
+
+export interface ModulePermissionOption {
+  key: ModulePermissionKey;
+  label: string;
+  shortLabel: string;
+  group: 'Không gian làm việc' | 'Dịch vụ Kế toán' | 'An toàn & Quản trị';
+  description: string;
+}
+
+export const MODULE_PERMISSION_OPTIONS: ModulePermissionOption[] = [
+  {
+    key: 'dashboard',
+    label: 'Tổng quan',
+    shortLabel: 'Tổng quan',
+    group: 'Không gian làm việc',
+    description: 'Xem bảng tổng hợp hạn xử lý, công nợ & thống kê chung',
+  },
+  {
+    key: 'jobs',
+    label: 'Công việc & Khách hàng',
+    shortLabel: 'Công việc',
+    group: 'Không gian làm việc',
+    description: 'Quản lý danh sách hồ sơ công việc và tiến độ',
+  },
+  {
+    key: 'suspensions',
+    label: 'Công ty Tạm ngưng',
+    shortLabel: 'Tạm ngưng',
+    group: 'Không gian làm việc',
+    description: 'Quản lý danh sách hồ sơ doanh nghiệp tạm ngưng',
+  },
+  {
+    key: 'suspension_stats',
+    label: 'Thống kê Tạm ngưng',
+    shortLabel: 'TK Tạm ngưng',
+    group: 'Không gian làm việc',
+    description: 'Theo dõi hạn tạm ngưng và gia hạn hồ sơ',
+  },
+  {
+    key: 'mail',
+    label: 'Mail ảo',
+    shortLabel: 'Mail ảo',
+    group: 'Không gian làm việc',
+    description: 'Xem hộp thư ảo, mã OTP và gửi/lưu email',
+  },
+  {
+    key: 'drive',
+    label: 'Google Drive & Sheets',
+    shortLabel: 'Drive & Sheets',
+    group: 'Không gian làm việc',
+    description: 'Duyệt tệp Drive, chỉnh sửa và đồng bộ Google Sheets',
+  },
+  {
+    key: 'accounting_clients',
+    label: 'Khách hàng Kế toán',
+    shortLabel: 'KH Kế toán',
+    group: 'Dịch vụ Kế toán',
+    description: 'Hồ sơ DN kế toán, USB Token, mã PIN & tài khoản web',
+  },
+  {
+    key: 'accounting_tax',
+    label: 'Tiến độ Kê khai Thuế',
+    shortLabel: 'Tờ khai thuế',
+    group: 'Dịch vụ Kế toán',
+    description: 'Cập nhật trạng thái tờ khai theo tháng/quý/năm',
+  },
+  {
+    key: 'accounting_debt',
+    label: 'Công nợ Kế toán',
+    shortLabel: 'Công nợ KT',
+    group: 'Dịch vụ Kế toán',
+    description: 'Theo dõi phí dịch vụ định kỳ và thu công nợ',
+  },
+  {
+    key: 'bank_transactions',
+    label: 'Giao dịch Ngân hàng',
+    shortLabel: 'Ngân hàng',
+    group: 'Dịch vụ Kế toán',
+    description: 'Đối soát biến động số dư và gạch nợ tự động',
+  },
+  {
+    key: 'audit',
+    label: 'Lịch sử thao tác',
+    shortLabel: 'Lịch sử',
+    group: 'An toàn & Quản trị',
+    description: 'Xem nhật ký thay đổi dữ liệu trong hệ thống',
+  },
+];
+
+export const MODULE_PERMISSION_KEYS: ModulePermissionKey[] = MODULE_PERMISSION_OPTIONS.map(
+  (item) => item.key
+);
+
 export interface AllowedMember {
   docId: string;
   email: string;
   displayName: string;
   role: MemberRole;
+  accessMode?: MemberAccessMode;
+  allowedModules?: ModulePermissionKey[];
   addedByUid: string;
   addedByEmail: string;
   createdAtMs?: number;

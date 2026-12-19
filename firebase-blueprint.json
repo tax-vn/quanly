@@ -21,6 +21,15 @@
           "enum": ["admin", "staff"],
           "description": "Access role inside the office workspace."
         },
+        "accessMode": {
+          "type": "string",
+          "enum": ["full", "restricted"],
+          "description": "Whether a staff member can access all business modules or only selected modules."
+        },
+        "allowedModules": {
+          "type": "array",
+          "description": "Permitted business module keys when accessMode is restricted (max 11)."
+        },
         "addedByUid": {
           "type": "string",
           "maxLength": 128,

@@ -17,7 +17,13 @@ import {
   Wallet,
   X,
 } from 'lucide-react';
-import { AppearanceSettings, MemberRole, ViewKey } from '../types';
+import {
+  AppearanceSettings,
+  MemberAccessMode,
+  MemberRole,
+  ModulePermissionKey,
+  ViewKey,
+} from '../types';
 import { BrandLockup } from './BrandLogo';
 
 interface SidebarProps {
@@ -42,6 +48,8 @@ interface SidebarProps {
   userEmail: string;
   userPhotoUrl?: string | null;
   userRole: MemberRole;
+  userAccessMode?: MemberAccessMode;
+  userAllowedModules?: ModulePermissionKey[];
   onSignOut: () => void;
   mobileOpen: boolean;
   onCloseMobile: () => void;
@@ -102,10 +110,17 @@ const SidebarInner: React.FC<SidebarProps> = ({
   userEmail,
   userPhotoUrl,
   userRole,
+  userAccessMode = 'full',
+  userAllowedModules = [],
   onSignOut,
   mobileOpen,
   onCloseMobile,
 }) => {
+  const canView = (view: ViewKey): boolean => {
+    if (view === 'members') return userRole === 'admin';
+    if (userRole === 'admin' || userAccessMode === 'full') return true;
+    return userAllowedModules.includes(view);
+  };
 
   const workspaceItems: Array<{
     key: ViewKey;
@@ -216,6 +231,10 @@ const SidebarInner: React.FC<SidebarProps> = ({
       : []),
   ];
 
+  const visibleWorkspaceItems = workspaceItems.filter((item) => canView(item.key));
+  const visibleAccountingItems = accountingItems.filter((item) => canView(item.key));
+  const visibleSecurityItems = securityItems.filter((item) => canView(item.key));
+
   const handleNavClick = (view: ViewKey) => {
     onSelectView(view);
     onCloseMobile();
@@ -293,26 +312,32 @@ const SidebarInner: React.FC<SidebarProps> = ({
         className="flex-1 px-3 py-4 space-y-5 overflow-y-auto"
         aria-label="Điều hướng chính"
       >
-        <div className="space-y-1">
-          <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[#64748B]">
-            Không gian làm việc
+        {visibleWorkspaceItems.length > 0 && (
+          <div className="space-y-1">
+            <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[#64748B]">
+              Không gian làm việc
+            </div>
+            {visibleWorkspaceItems.map(renderNavButton)}
           </div>
-          {workspaceItems.map(renderNavButton)}
-        </div>
+        )}
 
-        <div className="space-y-1">
-          <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[#64748B]">
-            Dịch vụ Kế toán
+        {visibleAccountingItems.length > 0 && (
+          <div className="space-y-1">
+            <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[#64748B]">
+              Dịch vụ Kế toán
+            </div>
+            {visibleAccountingItems.map(renderNavButton)}
           </div>
-          {accountingItems.map(renderNavButton)}
-        </div>
+        )}
 
-        <div className="space-y-1">
-          <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[#64748B]">
-            An toàn &amp; Quản trị
+        {visibleSecurityItems.length > 0 && (
+          <div className="space-y-1">
+            <div className="px-2.5 pb-1.5 text-[11px] font-semibold tracking-wide text-[#64748B]">
+              An toàn &amp; Quản trị
+            </div>
+            {visibleSecurityItems.map(renderNavButton)}
           </div>
-          {securityItems.map(renderNavButton)}
-        </div>
+        )}
       </nav>
 
       {/* Bottom Utility Section: Signed-in Account + Live Clock */}
@@ -344,7 +369,13 @@ const SidebarInner: React.FC<SidebarProps> = ({
           <div className="flex items-center justify-between text-[11px]">
             <span className="inline-flex items-center gap-1 text-[#16A34A] font-medium">
               <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-              <span>{userRole === 'admin' ? 'Quản trị viên' : 'Nhân viên'}</span>
+              <span>
+                {userRole === 'admin'
+                  ? 'Quản trị viên'
+                  : userAccessMode === 'full'
+                    ? 'Nhân viên · Full'
+                    : `Nhân viên · ${userAllowedModules.length} nghiệp vụ`}
+              </span>
             </span>
             <button
               type="button"

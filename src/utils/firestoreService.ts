@@ -25,7 +25,10 @@ import {
   BankTransaction,
   JobProgress,
   JobRecord,
+  MemberAccessMode,
   MemberRole,
+  ModulePermissionKey,
+  MODULE_PERMISSION_KEYS,
   NormalizedBankWebhookEvent,
   SavedEmailRecord,
   SmtpMessageSummary,
@@ -542,23 +545,52 @@ export async function importSuspensionsToFirestore(
 }
 
 // --- ALLOWED MEMBERS (ADMIN ONLY) ---
+function sanitizeAllowedModules(list?: ModulePermissionKey[]): ModulePermissionKey[] {
+  if (!Array.isArray(list)) return [];
+  const valid = new Set<string>(MODULE_PERMISSION_KEYS);
+  const dedup: ModulePermissionKey[] = [];
+  for (const item of list) {
+    if (valid.has(item) && !dedup.includes(item)) {
+      dedup.push(item);
+    }
+  }
+  return dedup.slice(0, MODULE_PERMISSION_KEYS.length);
+}
+
+function describeAccessScope(
+  role: MemberRole,
+  accessMode: MemberAccessMode,
+  allowedModules: ModulePermissionKey[]
+): string {
+  if (role === 'admin') return 'Quản trị viên (Full)';
+  if (accessMode === 'full') return 'Nhân viên (Full nghiệp vụ)';
+  return `Nhân viên (${allowedModules.length} nghiệp vụ: ${allowedModules.join(', ') || 'chưa chọn'})`;
+}
+
 export async function addAllowedMemberDoc(
   user: User,
   email: string,
   displayName: string,
-  role: MemberRole
+  role: MemberRole,
+  accessMode: MemberAccessMode = 'full',
+  allowedModules: ModulePermissionKey[] = []
 ): Promise<void> {
   const actor = getActorInfo(user);
   const cleanEmail = email.trim().toLowerCase().slice(0, 200);
   const cleanName = displayName.trim().slice(0, 120);
   const memberId = emailToMemberId(cleanEmail);
   const path = `allowedMembers/${memberId}`;
+  const normalizedMode: MemberAccessMode = role === 'admin' ? 'full' : accessMode;
+  const normalizedModules: ModulePermissionKey[] =
+    normalizedMode === 'restricted' ? sanitizeAllowedModules(allowedModules) : [];
 
   try {
     await setDoc(doc(db, 'allowedMembers', memberId), {
       email: cleanEmail,
       displayName: cleanName || cleanEmail.split('@')[0],
       role,
+      accessMode: normalizedMode,
+      allowedModules: normalizedModules,
       addedByUid: actor.uid,
       addedByEmail: actor.email,
       createdAt: serverTimestamp(),
@@ -573,7 +605,7 @@ export async function addAllowedMemberDoc(
     module: 'members',
     mst: '',
     ten_cty: cleanEmail,
-    summary: `Cấp quyền ${role === 'admin' ? 'Quản trị viên' : 'Nhân viên'} cho ${cleanName || cleanEmail}`,
+    summary: `Cấp quyền ${describeAccessScope(role, normalizedMode, normalizedModules)} cho ${cleanName || cleanEmail}`,
   });
 }
 
@@ -582,13 +614,21 @@ export async function updateAllowedMemberDoc(
   memberId: string,
   email: string,
   displayName: string,
-  role: MemberRole
+  role: MemberRole,
+  accessMode: MemberAccessMode = 'full',
+  allowedModules: ModulePermissionKey[] = []
 ): Promise<void> {
   const path = `allowedMembers/${memberId}`;
+  const normalizedMode: MemberAccessMode = role === 'admin' ? 'full' : accessMode;
+  const normalizedModules: ModulePermissionKey[] =
+    normalizedMode === 'restricted' ? sanitizeAllowedModules(allowedModules) : [];
+
   try {
     await updateDoc(doc(db, 'allowedMembers', memberId), {
       displayName: displayName.trim().slice(0, 120),
       role,
+      accessMode: normalizedMode,
+      allowedModules: normalizedModules,
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
@@ -600,7 +640,7 @@ export async function updateAllowedMemberDoc(
     module: 'members',
     mst: '',
     ten_cty: email,
-    summary: `Cập nhật quyền thành ${role === 'admin' ? 'Quản trị viên' : 'Nhân viên'} cho ${email}`,
+    summary: `Cập nhật quyền thành ${describeAccessScope(role, normalizedMode, normalizedModules)} cho ${email}`,
   });
 }
 

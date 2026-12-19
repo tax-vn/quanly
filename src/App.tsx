@@ -34,7 +34,10 @@ import {
   DialogState,
   JobProgress,
   JobRecord,
+  MemberAccessMode,
   MemberRole,
+  ModulePermissionKey,
+  MODULE_PERMISSION_KEYS,
   NormalizedBankWebhookEvent,
   SavedEmailRecord,
   SmtpDevSettings,
@@ -283,6 +286,8 @@ export default function App() {
   const [user, setUser] = useState<User | null>(null);
   const [accessStatus, setAccessStatus] = useState<'checking' | 'authorized' | 'unauthorized'>('checking');
   const [userRole, setUserRole] = useState<MemberRole>('staff');
+  const [userAccessMode, setUserAccessMode] = useState<MemberAccessMode>('full');
+  const [userAllowedModules, setUserAllowedModules] = useState<ModulePermissionKey[]>([]);
   const [isSigningIn, setIsSigningIn] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
   const [recheckNonce, setRecheckNonce] = useState(0);
@@ -474,8 +479,29 @@ export default function App() {
       return;
     }
 
+    const applyMemberDoc = (data: Record<string, unknown>) => {
+      const nextRole: MemberRole = data.role === 'admin' ? 'admin' : 'staff';
+      const nextMode: MemberAccessMode =
+        nextRole === 'admin'
+          ? 'full'
+          : data.accessMode === 'restricted'
+            ? 'restricted'
+            : 'full';
+      const rawMods = Array.isArray(data.allowedModules) ? data.allowedModules : [];
+      const validSet = new Set<string>(MODULE_PERMISSION_KEYS);
+      const nextMods = rawMods.filter(
+        (m): m is ModulePermissionKey => typeof m === 'string' && validSet.has(m)
+      );
+      setUserRole(nextRole);
+      setUserAccessMode(nextMode);
+      setUserAllowedModules(nextMode === 'restricted' ? nextMods : []);
+      setAccessStatus('authorized');
+    };
+
     if (email === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
       setUserRole('admin');
+      setUserAccessMode('full');
+      setUserAllowedModules([]);
       setAccessStatus('authorized');
       return;
     }
@@ -483,16 +509,16 @@ export default function App() {
     const memberId = emailToMemberId(email);
     const memberRef = doc(db, 'allowedMembers', memberId);
 
-    // Live check so admin grant or revocation takes effect immediately
+    // Live check so admin grant, permission update, or revocation takes effect immediately
     const unsubscribe = onSnapshot(
       memberRef,
       (snap) => {
         if (snap.exists()) {
-          const data = snap.data();
-          setUserRole(data.role === 'admin' ? 'admin' : 'staff');
-          setAccessStatus('authorized');
+          applyMemberDoc(snap.data() as Record<string, unknown>);
         } else {
           setAccessStatus('unauthorized');
+          setUserAccessMode('full');
+          setUserAllowedModules([]);
           setJobs([]);
           setSuspensions([]);
           setAuditLogs([]);
@@ -513,9 +539,7 @@ export default function App() {
         try {
           const snap = await getDoc(memberRef);
           if (snap.exists()) {
-            const data = snap.data();
-            setUserRole(data.role === 'admin' ? 'admin' : 'staff');
-            setAccessStatus('authorized');
+            applyMemberDoc(snap.data() as Record<string, unknown>);
           } else {
             setAccessStatus('unauthorized');
           }
@@ -528,24 +552,91 @@ export default function App() {
     return unsubscribe;
   }, [authReady, user, recheckNonce]);
 
-  // 3. Real-time Firestore listeners (strictly gated on auth + approved membership)
+  // Effective module permission helpers (mirror firestore.rules 1-to-1)
+  const isFullAccess = userRole === 'admin' || userAccessMode === 'full';
+  const hasModuleAccess = useCallback(
+    (mod: ModulePermissionKey) => isFullAccess || userAllowedModules.includes(mod),
+    [isFullAccess, userAllowedModules]
+  );
+  const canAccessView = useCallback(
+    (view: ViewKey) => (view === 'members' ? userRole === 'admin' : hasModuleAccess(view)),
+    [userRole, hasModuleAccess]
+  );
+  const permissionSignature = isFullAccess
+    ? 'full'
+    : `restricted:${[...userAllowedModules].sort().join(',')}`;
+
+  // 3. Real-time Firestore listeners (strictly gated on auth + approved membership + module permissions)
   const uid = user?.uid;
   useEffect(() => {
     if (!authReady || !uid || accessStatus !== 'authorized') return;
 
-    setIsLoadingData(true);
-    let jobsReady = false;
-    let suspReady = false;
+    const full = permissionSignature === 'full';
+    const modSet = full
+      ? null
+      : new Set(
+          permissionSignature
+            .replace(/^restricted:/, '')
+            .split(',')
+            .filter(Boolean)
+        );
+    const allowMod = (m: ModulePermissionKey) => full || Boolean(modSet?.has(m));
+
+    const canReadJobs =
+      allowMod('jobs') ||
+      allowMod('suspension_stats') ||
+      allowMod('accounting_debt') ||
+      allowMod('bank_transactions') ||
+      allowMod('dashboard');
+    const canReadSusp = allowMod('suspensions') || allowMod('dashboard');
+    const canReadLogs = allowMod('audit');
+    const canReadMail = allowMod('mail');
+    const canReadAccClients =
+      allowMod('accounting_clients') ||
+      allowMod('accounting_tax') ||
+      allowMod('accounting_debt') ||
+      allowMod('bank_transactions') ||
+      allowMod('dashboard');
+    const canReadAccTax = allowMod('accounting_tax');
+    const canReadAccDebt = allowMod('accounting_debt') || allowMod('bank_transactions');
+    const canReadBank = allowMod('bank_transactions');
+
+    const unsubs: Array<() => void> = [];
+    let jobsReady = !canReadJobs;
+    let suspReady = !canReadSusp;
     const markDone = () => {
       if (jobsReady && suspReady) setIsLoadingData(false);
     };
+    if (canReadJobs || canReadSusp) {
+      setIsLoadingData(true);
+    } else {
+      setIsLoadingData(false);
+    }
+
+    if (!canReadJobs) setJobs([]);
+    if (!canReadSusp) setSuspensions([]);
+    if (!canReadLogs) setAuditLogs([]);
+    if (!canReadMail) {
+      setSmtpSettings(null);
+      setSmtpSettingsLoaded(false);
+      setVirtualMailboxes([]);
+      setSavedEmails([]);
+    }
+    if (!canReadAccClients) setAccountingClients([]);
+    if (!canReadAccTax) setAccountingTaxFilings([]);
+    if (!canReadAccDebt) setAccountingDebts([]);
+    if (!canReadBank) {
+      setBankWebhookBridgeUrl('');
+      setBankTransactions([]);
+      setBankTransactionsLoaded(false);
+    }
 
     const jobsQuery = query(
       collection(db, 'jobs'),
       orderBy('updatedAt', 'desc'),
       limit(500)
     );
-    const unsubJobs = onSnapshot(
+    const unsubJobs = canReadJobs ? onSnapshot(
       jobsQuery,
       (snapshot) => {
         const list: JobRecord[] = snapshot.docs.map((d) => {
@@ -592,14 +683,14 @@ export default function App() {
         setIsLoadingData(false);
         handleFirestoreError(error, OperationType.LIST, 'jobs');
       }
-    );
+    ) : () => {};
 
     const suspQuery = query(
       collection(db, 'suspensions'),
       orderBy('updatedAt', 'desc'),
       limit(500)
     );
-    const unsubSusp = onSnapshot(
+    const unsubSusp = canReadSusp ? onSnapshot(
       suspQuery,
       (snapshot) => {
         const list: SuspensionRecord[] = snapshot.docs.map((d) => {
@@ -629,14 +720,14 @@ export default function App() {
         setIsLoadingData(false);
         handleFirestoreError(error, OperationType.LIST, 'suspensions');
       }
-    );
+    ) : () => {};
 
     const logsQuery = query(
       collection(db, 'auditLogs'),
       orderBy('createdAt', 'desc'),
       limit(500)
     );
-    const unsubLogs = onSnapshot(
+    const unsubLogs = canReadLogs ? onSnapshot(
       logsQuery,
       (snapshot) => {
         const list: AuditLogRecord[] = snapshot.docs.map((d) => {
@@ -659,10 +750,10 @@ export default function App() {
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'auditLogs');
       }
-    );
+    ) : () => {};
 
     const smtpSettingsRef = doc(db, 'appSettings', 'smtpDev');
-    const unsubSmtpSettings = onSnapshot(
+    const unsubSmtpSettings = canReadMail ? onSnapshot(
       smtpSettingsRef,
       (snap) => {
         if (snap.exists()) {
@@ -686,10 +777,10 @@ export default function App() {
         setSmtpSettingsLoaded(true);
         handleFirestoreError(error, OperationType.GET, 'appSettings/smtpDev');
       }
-    );
+    ) : () => {};
 
     const bankWebhookSettingsRef = doc(db, 'appSettings', 'bankWebhook');
-    const unsubBankWebhookSettings = onSnapshot(
+    const unsubBankWebhookSettings = canReadBank ? onSnapshot(
       bankWebhookSettingsRef,
       (snap) => {
         if (snap.exists()) {
@@ -702,7 +793,7 @@ export default function App() {
       (error) => {
         handleFirestoreError(error, OperationType.GET, 'appSettings/bankWebhook');
       }
-    );
+    ) : () => {};
 
     const appearanceSettingsRef = doc(db, 'appSettings', 'appearance');
     const unsubAppearanceSettings = onSnapshot(
@@ -730,7 +821,7 @@ export default function App() {
       orderBy('updatedAt', 'desc'),
       limit(200)
     );
-    const unsubMailboxes = onSnapshot(
+    const unsubMailboxes = canReadMail ? onSnapshot(
       mailboxesQuery,
       (snapshot) => {
         const list: VirtualMailbox[] = snapshot.docs.map((d) => {
@@ -756,14 +847,14 @@ export default function App() {
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'virtualMailboxes');
       }
-    );
+    ) : () => {};
 
     const savedEmailsQuery = query(
       collection(db, 'savedEmails'),
       orderBy('savedAt', 'desc'),
       limit(300)
     );
-    const unsubSavedEmails = onSnapshot(
+    const unsubSavedEmails = canReadMail ? onSnapshot(
       savedEmailsQuery,
       (snapshot) => {
         const list: SavedEmailRecord[] = snapshot.docs.map((d) => {
@@ -795,14 +886,14 @@ export default function App() {
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'savedEmails');
       }
-    );
+    ) : () => {};
 
     const accountingClientsQuery = query(
       collection(db, 'accountingClients'),
       orderBy('updatedAt', 'desc'),
       limit(1000)
     );
-    const unsubAccountingClients = onSnapshot(
+    const unsubAccountingClients = canReadAccClients ? onSnapshot(
       accountingClientsQuery,
       (snapshot) => {
         const list: AccountingClient[] = snapshot.docs.map((d) => {
@@ -864,14 +955,14 @@ export default function App() {
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'accountingClients');
       }
-    );
+    ) : () => {};
 
     const accountingTaxQuery = query(
       collection(db, 'accountingTaxFilings'),
       orderBy('updatedAt', 'desc'),
       limit(500)
     );
-    const unsubAccountingTax = onSnapshot(
+    const unsubAccountingTax = canReadAccTax ? onSnapshot(
       accountingTaxQuery,
       (snapshot) => {
         const list: AccountingTaxFiling[] = snapshot.docs.map((d) => {
@@ -910,14 +1001,14 @@ export default function App() {
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'accountingTaxFilings');
       }
-    );
+    ) : () => {};
 
     const accountingDebtsQuery = query(
       collection(db, 'accountingDebts'),
       orderBy('updatedAt', 'desc'),
       limit(2000)
     );
-    const unsubAccountingDebts = onSnapshot(
+    const unsubAccountingDebts = canReadAccDebt ? onSnapshot(
       accountingDebtsQuery,
       (snapshot) => {
         const list: AccountingDebt[] = snapshot.docs.map((d) => {
@@ -952,14 +1043,14 @@ export default function App() {
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'accountingDebts');
       }
-    );
+    ) : () => {};
 
     const bankTxQuery = query(
       collection(db, 'bankTransactions'),
       orderBy('transactedAt', 'desc'),
       limit(500)
     );
-    const unsubBankTransactions = onSnapshot(
+    const unsubBankTransactions = canReadBank ? onSnapshot(
       bankTxQuery,
       (snapshot) => {
         const list: BankTransaction[] = snapshot.docs.map((d) => {
@@ -1013,23 +1104,27 @@ export default function App() {
         setBankTransactionsLoaded(true);
         handleFirestoreError(error, OperationType.LIST, 'bankTransactions');
       }
+    ) : () => {};
+
+    unsubs.push(
+      unsubJobs,
+      unsubSusp,
+      unsubLogs,
+      unsubSmtpSettings,
+      unsubBankWebhookSettings,
+      unsubAppearanceSettings,
+      unsubMailboxes,
+      unsubSavedEmails,
+      unsubAccountingClients,
+      unsubAccountingTax,
+      unsubAccountingDebts,
+      unsubBankTransactions
     );
 
     return () => {
-      unsubJobs();
-      unsubSusp();
-      unsubLogs();
-      unsubSmtpSettings();
-      unsubBankWebhookSettings();
-      unsubAppearanceSettings();
-      unsubMailboxes();
-      unsubSavedEmails();
-      unsubAccountingClients();
-      unsubAccountingTax();
-      unsubAccountingDebts();
-      unsubBankTransactions();
+      unsubs.forEach((fn) => fn());
     };
-  }, [authReady, uid, accessStatus]);
+  }, [authReady, uid, accessStatus, permissionSignature]);
 
   // 4. Admin-only real-time listener for allowedMembers
   useEffect(() => {
@@ -1053,6 +1148,17 @@ export default function App() {
             email: data.email || '',
             displayName: data.displayName || '',
             role: data.role === 'admin' ? 'admin' : 'staff',
+            accessMode:
+              data.role === 'admin'
+                ? 'full'
+                : data.accessMode === 'restricted'
+                  ? 'restricted'
+                  : 'full',
+            allowedModules: Array.isArray(data.allowedModules)
+              ? data.allowedModules.filter((m: unknown): m is ModulePermissionKey =>
+                  typeof m === 'string' && MODULE_PERMISSION_KEYS.includes(m as ModulePermissionKey)
+                )
+              : [],
             addedByUid: data.addedByUid || '',
             addedByEmail: data.addedByEmail || '',
             createdAtMs: tsToMs(data.createdAt),
@@ -1069,12 +1175,16 @@ export default function App() {
     return unsub;
   }, [authReady, uid, accessStatus, userRole]);
 
-  // Redirect non-admin away from members view if role changes
+  // Redirect user away from any view they are no longer permitted to access
   useEffect(() => {
-    if (activeView === 'members' && userRole !== 'admin') {
-      setActiveView('dashboard');
+    if (accessStatus !== 'authorized') return;
+    if (!canAccessView(activeView)) {
+      const firstAllowed = MODULE_PERMISSION_KEYS.find((k) => canAccessView(k));
+      if (firstAllowed) {
+        setActiveView(firstAllowed);
+      }
     }
-  }, [activeView, userRole]);
+  }, [accessStatus, activeView, canAccessView]);
 
   useEffect(() => {
     return subscribeDriveSession((session) => {
@@ -1519,7 +1629,12 @@ export default function App() {
   }, [authReady, user, accessStatus, bankTransactionsLoaded, handleSyncBankInbox]);
 
   useEffect(() => {
-    if (activeView === 'bank_transactions' && accessStatus === 'authorized' && bankTransactionsLoaded) {
+    if (
+      activeView === 'bank_transactions' &&
+      canAccessView('bank_transactions') &&
+      accessStatus === 'authorized' &&
+      bankTransactionsLoaded
+    ) {
       void handleSyncBankInbox(true);
     }
   }, [activeView, accessStatus, bankTransactionsLoaded, handleSyncBankInbox]);
@@ -1926,20 +2041,24 @@ export default function App() {
   const handleAddMember = async (
     email: string,
     displayName: string,
-    role: MemberRole
+    role: MemberRole,
+    accessMode: MemberAccessMode,
+    allowedModules: ModulePermissionKey[]
   ) => {
     if (!user) return;
     try {
-      await addAllowedMemberDoc(user, email, displayName, role);
+      await addAllowedMemberDoc(user, email, displayName, role, accessMode, allowedModules);
       pushToast('Đã cấp quyền thành công', 'success', `${email} có thể đăng nhập ngay.`);
     } catch {
       pushToast('Không thể thêm thành viên', 'error');
     }
   };
 
-  const handleChangeMemberRole = async (
+  const handleUpdateMemberAccess = async (
     member: AllowedMember,
-    nextRole: MemberRole
+    nextRole: MemberRole,
+    nextAccessMode: MemberAccessMode,
+    nextAllowedModules: ModulePermissionKey[]
   ) => {
     if (!user) return;
     try {
@@ -1948,15 +2067,21 @@ export default function App() {
         member.docId,
         member.email,
         member.displayName,
-        nextRole
+        nextRole,
+        nextAccessMode,
+        nextAllowedModules
       );
       pushToast(
-        'Đã cập nhật vai trò',
+        'Đã cập nhật phân quyền',
         'success',
-        `${member.email} → ${nextRole === 'admin' ? 'Quản trị viên' : 'Nhân viên'}`
+        nextRole === 'admin'
+          ? `${member.email} → Quản trị viên (Full)`
+          : nextAccessMode === 'full'
+            ? `${member.email} → Nhân viên (Full nghiệp vụ)`
+            : `${member.email} → Nhân viên (${nextAllowedModules.length} nghiệp vụ)`
       );
     } catch {
-      pushToast('Không thể cập nhật vai trò', 'error');
+      pushToast('Không thể cập nhật phân quyền', 'error');
     }
   };
 
@@ -2927,6 +3052,8 @@ export default function App() {
         userEmail={user.email || ''}
         userPhotoUrl={user.photoURL}
         userRole={userRole}
+        userAccessMode={userAccessMode}
+        userAllowedModules={userAllowedModules}
         onSignOut={handleSignOut}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={handleCloseMobileMenu}
@@ -3042,7 +3169,7 @@ export default function App() {
           }`}
         >
           <Suspense fallback={<ViewLoadingFallback />}>
-          {activeView === 'dashboard' && firebaseStorageStats && (
+          {activeView === 'dashboard' && canAccessView('dashboard') && firebaseStorageStats && (
             <DashboardView
               jobs={jobs}
               suspensions={suspensions}
@@ -3095,7 +3222,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'jobs' && (
+          {activeView === 'jobs' && canAccessView('jobs') && (
             <JobsView
               jobs={jobs}
               isLoading={isLoadingData}
@@ -3132,7 +3259,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'suspensions' && (
+          {activeView === 'suspensions' && canAccessView('suspensions') && (
             <SuspensionsView
               suspensions={suspensions}
               isLoading={isLoadingData}
@@ -3151,7 +3278,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'suspension_stats' && (
+          {activeView === 'suspension_stats' && canAccessView('suspension_stats') && (
             <SuspensionStatsView
               jobs={jobs}
               isLoading={isLoadingData}
@@ -3171,7 +3298,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'mail' && firebaseStorageStats && (
+          {activeView === 'mail' && canAccessView('mail') && firebaseStorageStats && (
             <VirtualMailView
               smtpSettings={smtpSettings}
               smtpSettingsLoaded={smtpSettingsLoaded}
@@ -3194,7 +3321,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'drive' && (
+          {activeView === 'drive' && canAccessView('drive') && (
             <GoogleDriveView
               currentUser={user}
               accessToken={driveAccessToken}
@@ -3217,7 +3344,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'accounting_clients' && (
+          {activeView === 'accounting_clients' && canAccessView('accounting_clients') && (
             <AccountingClientsView
               clients={accountingClients}
               isLoading={isLoadingData}
@@ -3252,7 +3379,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'accounting_tax' && (
+          {activeView === 'accounting_tax' && canAccessView('accounting_tax') && (
             <AccountingTaxView
               clients={accountingClients}
               filings={accountingTaxFilings}
@@ -3267,7 +3394,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'accounting_debt' && (
+          {activeView === 'accounting_debt' && canAccessView('accounting_debt') && (
             <AccountingDebtView
               clients={accountingClients}
               debts={accountingDebts}
@@ -3291,7 +3418,7 @@ export default function App() {
             />
           )}
 
-          {activeView === 'bank_transactions' && (
+          {activeView === 'bank_transactions' && canAccessView('bank_transactions') && (
             <BankTransactionsView
               transactions={bankTransactions}
               accountingClients={accountingClients}
@@ -3312,8 +3439,19 @@ export default function App() {
             />
           )}
 
-          {activeView === 'audit' && (
+          {activeView === 'audit' && canAccessView('audit') && (
             <AuditLogsView logs={auditLogs} isLoading={isLoadingData} />
+          )}
+
+          {!canAccessView(activeView) && userRole !== 'admin' && userAccessMode === 'restricted' && userAllowedModules.length === 0 && (
+            <div className="bg-white border border-[#E2E8F0] rounded-xl p-10 text-center space-y-2">
+              <h2 className="text-base font-semibold text-[#0F172A]">
+                Chưa được cấp quyền nghiệp vụ
+              </h2>
+              <p className="text-sm text-[#64748B]">
+                Tài khoản của bạn đã được xác nhận nhưng chưa có nghiệp vụ nào được bật. Vui lòng liên hệ quản trị viên.
+              </p>
+            </div>
           )}
 
           {activeView === 'members' && userRole === 'admin' && (
@@ -3322,7 +3460,7 @@ export default function App() {
               currentUserEmail={user.email || ''}
               isLoading={isLoadingData}
               onAddMember={handleAddMember}
-              onChangeRole={handleChangeMemberRole}
+              onUpdateMemberAccess={handleUpdateMemberAccess}
               onRemoveMember={handleRemoveMember}
             />
           )}

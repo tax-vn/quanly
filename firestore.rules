@@ -47,8 +47,12 @@ service cloud.firestore {
       return exists(/databases/$(database)/documents/allowedMembers/$(emailKey(request.auth.token.email)));
     }
 
+    function memberDoc() {
+      return get(/databases/$(database)/documents/allowedMembers/$(emailKey(request.auth.token.email))).data;
+    }
+
     function memberDocRole() {
-      return get(/databases/$(database)/documents/allowedMembers/$(emailKey(request.auth.token.email))).data.role;
+      return memberDoc().role;
     }
 
     function isAdmin() {
@@ -66,17 +70,48 @@ service cloud.firestore {
       );
     }
 
+    function hasFullAccess() {
+      return isAdmin() || (
+        isVerifiedUser() &&
+        memberDocExists() &&
+        (!('accessMode' in memberDoc()) || memberDoc().accessMode != 'restricted')
+      );
+    }
+
+    function hasModule(mod) {
+      return hasFullAccess() || (
+        isVerifiedUser() &&
+        memberDocExists() &&
+        ('allowedModules' in memberDoc()) &&
+        (memberDoc().allowedModules is list) &&
+        memberDoc().allowedModules.hasAny([mod])
+      );
+    }
+
+    function isValidAllowedModules(arr) {
+      return arr is list &&
+        arr.size() <= 11 &&
+        arr.hasOnly([
+          'dashboard', 'jobs', 'suspensions', 'suspension_stats',
+          'accounting_clients', 'accounting_tax', 'accounting_debt',
+          'bank_transactions', 'mail', 'drive', 'audit'
+        ]);
+    }
+
     // --- Validation Blueprints ---
     function isValidMemberData(data) {
       return data.keys().hasAll([
           'email', 'displayName', 'role', 'addedByUid', 'addedByEmail', 'createdAt', 'updatedAt'
         ]) &&
         data.keys().hasOnly([
-          'email', 'displayName', 'role', 'addedByUid', 'addedByEmail', 'createdAt', 'updatedAt'
+          'email', 'displayName', 'role', 'accessMode', 'allowedModules',
+          'addedByUid', 'addedByEmail', 'createdAt', 'updatedAt'
         ]) &&
         data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
         data.displayName is string && data.displayName.size() <= 120 &&
         data.role in ['admin', 'staff'] &&
+        (!('accessMode' in data) || data.accessMode in ['full', 'restricted']) &&
+        (!('allowedModules' in data) || isValidAllowedModules(data.allowedModules)) &&
         data.addedByUid is string && data.addedByUid.size() >= 1 && data.addedByUid.size() <= 128 &&
         data.addedByEmail is string && data.addedByEmail.size() >= 3 && data.addedByEmail.size() <= 200 &&
         data.createdAt is timestamp &&
@@ -600,7 +635,7 @@ service cloud.firestore {
         incoming().addedByEmail == existing().addedByEmail &&
         incoming().createdAt == existing().createdAt &&
         incoming().updatedAt == request.time &&
-        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt']);
+        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'accessMode', 'allowedModules', 'updatedAt']);
 
       allow delete: if isVerifiedUser() &&
         isValidId(memberId) &&
@@ -612,10 +647,10 @@ service cloud.firestore {
     match /jobs/{jobId} {
       allow get: if isVerifiedUser() &&
         isValidId(jobId) &&
-        isOfficeMember();
+        (hasModule('jobs') || hasModule('suspension_stats') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        (hasModule('jobs') || hasModule('suspension_stats') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
 
       allow create: if isVerifiedUser() &&
         isValidId(jobId) &&
@@ -625,7 +660,7 @@ service cloud.firestore {
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isOfficeMember();
+        (hasModule('jobs') || hasModule('suspension_stats'));
 
       allow update: if isVerifiedUser() &&
         isValidId(jobId) &&
@@ -635,7 +670,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() && (
+        (hasModule('jobs') || hasModule('suspension_stats') || hasModule('accounting_debt') || hasModule('bank_transactions')) && (
           isAdmin() ||
           // Action 1: Inline progress update
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -646,7 +681,7 @@ service cloud.firestore {
             'da_thu', 'ngay_thu', 'ghi_chu_no', 'tien_do',
             'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
           ]) ||
-          // Action 3: Full job details edit by verified office member
+          // Action 3: Full job details edit by permitted office member
           incoming().diff(existing()).affectedKeys().hasOnly([
             'mst', 'ten_cty', 'ten_khach', 'fone', 'nhan_vien', 'loai_hs', 'phi',
             'ngay_nhan', 'ngay_kt', 'noi_dung', 'link_hs', 'links_hs', 'ghi_chu', 'tien_do',
@@ -657,17 +692,17 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(jobId) &&
-        isOfficeMember();
+        hasModule('jobs');
     }
 
     // --- Collection 3: Suspended Companies ---
     match /suspensions/{suspensionId} {
       allow get: if isVerifiedUser() &&
         isValidId(suspensionId) &&
-        isOfficeMember();
+        (hasModule('suspensions') || hasModule('dashboard'));
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        (hasModule('suspensions') || hasModule('dashboard'));
 
       allow create: if isVerifiedUser() &&
         isValidId(suspensionId) &&
@@ -677,7 +712,7 @@ service cloud.firestore {
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isOfficeMember();
+        hasModule('suspensions');
 
       allow update: if isVerifiedUser() &&
         isValidId(suspensionId) &&
@@ -687,7 +722,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() && (
+        hasModule('suspensions') && (
           isAdmin() ||
           // Action: Edit suspension record
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -699,17 +734,17 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(suspensionId) &&
-        isOfficeMember();
+        hasModule('suspensions');
     }
 
     // --- Collection 4: Immutable Audit Logs (Append-Only) ---
     match /auditLogs/{logId} {
       allow get: if isVerifiedUser() &&
         isValidId(logId) &&
-        isOfficeMember();
+        hasModule('audit');
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        hasModule('audit');
 
       allow create: if isVerifiedUser() &&
         isValidId(logId) &&
@@ -722,9 +757,11 @@ service cloud.firestore {
     // --- Collection 5: App Settings (SMTP.dev Config + Bank Webhook Bridge + Appearance) ---
     match /appSettings/{settingId} {
       allow get: if isVerifiedUser() &&
-        isValidId(settingId) &&
-        (settingId == 'smtpDev' || settingId == 'appearance' || settingId == 'bankWebhook') &&
-        isOfficeMember();
+        isValidId(settingId) && (
+          (settingId == 'appearance' && isOfficeMember()) ||
+          (settingId == 'smtpDev' && hasModule('mail')) ||
+          (settingId == 'bankWebhook' && hasModule('bank_transactions'))
+        );
 
       allow list: if false;
 
@@ -788,10 +825,10 @@ service cloud.firestore {
     match /virtualMailboxes/{mailboxId} {
       allow get: if isVerifiedUser() &&
         isValidId(mailboxId) &&
-        isOfficeMember();
+        hasModule('mail');
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        hasModule('mail');
 
       allow create: if isVerifiedUser() &&
         isValidId(mailboxId) &&
@@ -801,7 +838,7 @@ service cloud.firestore {
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isOfficeMember();
+        hasModule('mail');
 
       allow update: if isVerifiedUser() &&
         isValidId(mailboxId) &&
@@ -812,7 +849,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() && (
+        hasModule('mail') && (
           isAdmin() ||
           // Action 1: Toggle pin
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -827,17 +864,17 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(mailboxId) &&
-        isOfficeMember();
+        hasModule('mail');
     }
 
     // --- Collection 7: Archived Emails (With Storage Cleanup Support) ---
     match /savedEmails/{savedEmailId} {
       allow get: if isVerifiedUser() &&
         isValidId(savedEmailId) &&
-        isOfficeMember();
+        hasModule('mail');
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        hasModule('mail');
 
       allow create: if isVerifiedUser() &&
         isValidId(savedEmailId) &&
@@ -845,7 +882,7 @@ service cloud.firestore {
         incoming().savedByUid == request.auth.uid &&
         incoming().savedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().savedAt == request.time &&
-        isOfficeMember();
+        hasModule('mail');
 
       allow update: if isVerifiedUser() &&
         isValidId(savedEmailId) &&
@@ -855,7 +892,7 @@ service cloud.firestore {
         incoming().savedByUid == existing().savedByUid &&
         incoming().savedByEmail == existing().savedByEmail &&
         incoming().savedAt == existing().savedAt &&
-        isOfficeMember() && (
+        hasModule('mail') && (
           isAdmin() ||
           // Action: Edit note or company label on archived email
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -865,17 +902,17 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(savedEmailId) &&
-        isOfficeMember();
+        hasModule('mail');
     }
 
     // --- Collection 8: Accounting Service Clients (Profile, Token Expiry & Web Portals) ---
     match /accountingClients/{clientId} {
       allow get: if isVerifiedUser() &&
         isValidId(clientId) &&
-        isOfficeMember();
+        (hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        (hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
 
       allow create: if isVerifiedUser() &&
         isValidId(clientId) &&
@@ -885,7 +922,7 @@ service cloud.firestore {
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isOfficeMember();
+        hasModule('accounting_clients');
 
       allow update: if isVerifiedUser() &&
         isValidId(clientId) &&
@@ -895,7 +932,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() && (
+        hasModule('accounting_clients') && (
           isAdmin() ||
           // Action 1: Quick inline edit of Token label code / storage location / Drive link on table
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -926,17 +963,17 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(clientId) &&
-        isOfficeMember();
+        hasModule('accounting_clients');
     }
 
     // --- Collection 9: Accounting Tax Filing Progress by Period ---
     match /accountingTaxFilings/{filingId} {
       allow get: if isVerifiedUser() &&
         isValidId(filingId) &&
-        isOfficeMember();
+        hasModule('accounting_tax');
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        hasModule('accounting_tax');
 
       allow create: if isVerifiedUser() &&
         isValidId(filingId) &&
@@ -946,7 +983,7 @@ service cloud.firestore {
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() &&
+        hasModule('accounting_tax') &&
         exists(/databases/$(database)/documents/accountingClients/$(incoming().clientId));
 
       allow update: if isVerifiedUser() &&
@@ -960,7 +997,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() && (
+        hasModule('accounting_tax') && (
           isAdmin() ||
           incoming().diff(existing()).affectedKeys().hasOnly([
             'mst', 'ten_cty', 'nhan_vien', 'items',
@@ -970,17 +1007,17 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(filingId) &&
-        isOfficeMember();
+        hasModule('accounting_tax');
     }
 
     // --- Collection 10: Accounting Periodic Service Debts ---
     match /accountingDebts/{debtId} {
       allow get: if isVerifiedUser() &&
         isValidId(debtId) &&
-        isOfficeMember();
+        (hasModule('accounting_debt') || hasModule('bank_transactions'));
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        (hasModule('accounting_debt') || hasModule('bank_transactions'));
 
       allow create: if isVerifiedUser() &&
         isValidId(debtId) &&
@@ -990,7 +1027,7 @@ service cloud.firestore {
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() &&
+        hasModule('accounting_debt') &&
         exists(/databases/$(database)/documents/accountingClients/$(incoming().clientId));
 
       allow update: if isVerifiedUser() &&
@@ -1002,7 +1039,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() && (
+        (hasModule('accounting_debt') || hasModule('bank_transactions')) && (
           isAdmin() ||
           // Action 1: Record partial/full payment or attach invoice photo link
           incoming().diff(existing()).affectedKeys().hasOnly([
@@ -1020,17 +1057,17 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(debtId) &&
-        isOfficeMember();
+        hasModule('accounting_debt');
     }
 
     // --- Collection 11: Incoming Bank Transactions (BankOpenAPI Webhooks & Reconciliation) ---
     match /bankTransactions/{txId} {
       allow get: if isVerifiedUser() &&
         isValidId(txId) &&
-        isOfficeMember();
+        hasModule('bank_transactions');
 
       allow list: if isVerifiedUser() &&
-        isOfficeMember();
+        hasModule('bank_transactions');
 
       allow create: if isVerifiedUser() &&
         isValidId(txId) &&
@@ -1042,7 +1079,7 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         incoming().status == 'pending' &&
         incoming().allocations.size() == 0 &&
-        isOfficeMember();
+        hasModule('bank_transactions');
 
       allow update: if isVerifiedUser() &&
         isValidId(txId) &&
@@ -1063,7 +1100,7 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().updatedAt == request.time &&
-        isOfficeMember() && (
+        hasModule('bank_transactions') && (
           isAdmin() ||
           // Action 1: Confirm reconciliation of a pending transaction
           (
@@ -1105,7 +1142,7 @@ service cloud.firestore {
 
       allow delete: if isVerifiedUser() &&
         isValidId(txId) &&
-        isOfficeMember() &&
+        hasModule('bank_transactions') &&
         (existing().isTest == true || isAdmin());
     }
   }
