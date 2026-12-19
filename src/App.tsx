@@ -2873,7 +2873,7 @@ export default function App() {
       title: 'Mail ảo',
     },
     drive: {
-      title: 'Google Drive',
+      title: 'Google Drive & Sheets',
     },
     accounting_clients: {
       title: 'Khách hàng Kế toán',

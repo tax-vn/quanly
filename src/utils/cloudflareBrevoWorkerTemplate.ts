@@ -9,7 +9,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 export function buildCloudflareBrevoWorkerCode(): string {
   const firebaseWebApiKey = String(firebaseConfig.apiKey || '').trim();
   const firebaseProjectId = String(firebaseConfig.projectId || '').trim();
-  const firebaseDatabaseId = String(firebaseConfig.firestoreDatabaseId || '').trim();
+  const firebaseDatabaseId = String(
+    (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+      'ai-studio-qunlhstmngngdoan-46146824-70d1-416f-b3a4-4c681fd4852a'
+  ).trim();
 
   return `// Cầu nối miễn phí Cloudflare Worker cho Brevo (dùng với GitHub Pages)
 // Dán toàn bộ đoạn mã này vào Cloudflare -> Workers & Pages -> Create Worker -> Deploy

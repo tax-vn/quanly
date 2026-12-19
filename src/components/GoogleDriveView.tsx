@@ -70,6 +70,7 @@ import { formatBytes } from '../utils/smtpDevApi';
 import { GoogleSignInButton } from './GoogleSignInButton';
 import { DriveBatchDownloadModal } from './DriveBatchDownloadModal';
 import { DriveRestoreModal } from './DriveRestoreModal';
+import { GoogleSheetsPanel } from './GoogleSheetsPanel';
 
 interface GoogleDriveViewProps {
   accessToken: string | null;
@@ -171,6 +172,9 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   onRestoreBackup,
   onNotify,
 }) => {
+  // Workspace tab switcher: Google Drive | Google Sheets
+  const [workspaceTab, setWorkspaceTab] = useState<'drive' | 'sheets'>('drive');
+
   // Drive browse state
   const [quota, setQuota] = useState<DriveStorageQuota | null>(null);
   const [breadcrumbs, setBreadcrumbs] = useState<BreadcrumbItem[]>([
@@ -603,15 +607,15 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
           </div>
           <div className="space-y-1.5">
             <h2 className="text-base font-semibold text-[#0F172A]">
-              Kết nối tài khoản Google Drive
+              Kết nối tài khoản Google Drive &amp; Google Sheets
             </h2>
             <p className="text-[13px] text-[#475569] leading-relaxed">
-              Bạn có thể chọn <strong className="text-[#0F172A]">bất kỳ tài khoản Google nào</strong> (cùng tài khoản đang đăng nhập hoặc một tài khoản Google Drive riêng của văn phòng) để xem, tải lên và chia sẻ hồ sơ mà không làm thay đổi phiên đăng nhập hệ thống.
+              Bạn có thể chọn <strong className="text-[#0F172A]">bất kỳ tài khoản Google nào</strong> (cùng tài khoản đang đăng nhập hoặc một tài khoản riêng của văn phòng) để quản lý hồ sơ, sao lưu dữ liệu và làm việc trực tiếp với bảng tính Google Sheets mà không làm thay đổi phiên đăng nhập hệ thống.
             </p>
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs text-[#334155]">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs text-[#334155]">
           <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-1">
             <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
               <Folder className="w-3.5 h-3.5 text-[#D97706]" />
@@ -623,11 +627,20 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
           </div>
           <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-1">
             <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
-              <DatabaseBackup className="w-3.5 h-3.5 text-[#1D4ED8]" />
-              <span>Sao lưu &amp; Khôi phục dữ liệu an toàn</span>
+              <FileSpreadsheet className="w-3.5 h-3.5 text-[#16A34A]" />
+              <span>Google Sheets trực tiếp</span>
             </div>
             <p className="text-[#64748B] leading-relaxed">
-              Sao lưu đầy đủ hồ sơ công việc, tạm ngưng, khách hàng &amp; công nợ kế toán, thư đã lưu lên Google Drive và khôi phục lại bất cứ lúc nào.
+              Đọc, chỉnh sửa, thêm dòng và xuất danh sách công việc, khách hàng &amp; công nợ sang Google Sheets.
+            </p>
+          </div>
+          <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-1">
+            <div className="font-semibold text-[#0F172A] flex items-center gap-1.5">
+              <DatabaseBackup className="w-3.5 h-3.5 text-[#1D4ED8]" />
+              <span>Sao lưu &amp; Khôi phục an toàn</span>
+            </div>
+            <p className="text-[#64748B] leading-relaxed">
+              Sao lưu đầy đủ dữ liệu hệ thống lên Google Drive và khôi phục lại bất cứ lúc nào.
             </p>
           </div>
         </div>
@@ -668,11 +681,41 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
       {/* Top Storage Quota & Primary Actions Bar */}
       <div className="shrink-0 bg-white border border-[#E2E8F0] rounded-xl p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
         <div className="space-y-1.5 min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#0F172A]">
-              <HardDrive className="w-4 h-4 text-[#1D4ED8]" />
-              <span>Google Drive</span>
-            </span>
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-xs">
+            <div
+              className="inline-flex items-center p-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg"
+              role="tablist"
+              aria-label="Chọn dịch vụ Google Workspace"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'drive'}
+                onClick={() => setWorkspaceTab('drive')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  workspaceTab === 'drive'
+                    ? 'bg-white text-[#1D4ED8] shadow-2xs'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                <HardDrive className="w-3.5 h-3.5" />
+                <span>Google Drive</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'sheets'}
+                onClick={() => setWorkspaceTab('sheets')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors ${
+                  workspaceTab === 'sheets'
+                    ? 'bg-white text-[#15803D] shadow-2xs'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Google Sheets</span>
+              </button>
+            </div>
             {activeDriveEmail && (
               <>
                 <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
@@ -724,62 +767,66 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => uploadInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
-          >
-            <Upload className="w-3.5 h-3.5" />
-            <span>Tải tệp lên</span>
-          </button>
+          {workspaceTab === 'drive' && (
+            <>
+              <button
+                type="button"
+                onClick={() => uploadInputRef.current?.click()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Tải tệp lên</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setNewFolderName('');
-              setFolderCompanyMst('');
-              setCreateFolderOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap"
-          >
-            <FolderPlus className="w-3.5 h-3.5" />
-            <span>Tạo thư mục</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNewFolderName('');
+                  setFolderCompanyMst('');
+                  setCreateFolderOpen(true);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <FolderPlus className="w-3.5 h-3.5" />
+                <span>Tạo thư mục</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setBackupModalOpen(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-lg transition-colors whitespace-nowrap"
-          >
-            <DatabaseBackup className="w-3.5 h-3.5" />
-            <span>Sao lưu dữ liệu</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => setBackupModalOpen(true)}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <DatabaseBackup className="w-3.5 h-3.5" />
+                <span>Sao lưu dữ liệu</span>
+              </button>
 
-          <button
-            type="button"
-            onClick={() => {
-              setRestoreInitialFile(null);
-              setRestoreModalOpen(true);
-            }}
-            title="Khôi phục dữ liệu hệ thống từ tệp backup JSON đã sao lưu trên Google Drive"
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] rounded-lg transition-colors whitespace-nowrap"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Khôi phục từ Drive</span>
-          </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setRestoreInitialFile(null);
+                  setRestoreModalOpen(true);
+                }}
+                title="Khôi phục dữ liệu hệ thống từ tệp backup JSON đã sao lưu trên Google Drive"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] rounded-lg transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Khôi phục từ Drive</span>
+              </button>
 
-          <button
-            type="button"
-            disabled={loadingFiles}
-            onClick={() => {
-              void loadFiles();
-              void loadQuota();
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg transition-colors whitespace-nowrap disabled:opacity-60"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingFiles ? 'animate-spin' : ''}`} />
-            <span>Làm mới</span>
-          </button>
+              <button
+                type="button"
+                disabled={loadingFiles}
+                onClick={() => {
+                  void loadFiles();
+                  void loadQuota();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#334155] bg-white hover:bg-[#F8FAFC] border border-[#CBD5E1] rounded-lg transition-colors whitespace-nowrap disabled:opacity-60"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingFiles ? 'animate-spin' : ''}`} />
+                <span>Làm mới</span>
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -804,7 +851,19 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
         </div>
       </div>
 
-      {/* Main Drive Browser Card */}
+      {workspaceTab === 'sheets' ? (
+        <GoogleSheetsPanel
+          accessToken={accessToken}
+          jobs={jobs}
+          suspensions={suspensions}
+          accountingClients={accountingClients}
+          accountingTaxFilings={accountingTaxFilings}
+          accountingDebts={accountingDebts}
+          onTokenExpired={onTokenExpired}
+          onReconnect={onConnectDrive}
+          onNotify={onNotify}
+        />
+      ) : (
       <div className="flex-1 min-h-[380px] bg-white border-x border-t border-[#E2E8F0] rounded-t-xl overflow-hidden flex flex-col">
         {/* Breadcrumb + Search + Filters */}
         <div className="p-4 border-b border-[#E2E8F0] space-y-3 bg-[#F8FAFC]/60">
@@ -1181,6 +1240,7 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
           </div>
         )}
       </div>
+      )}
 
       {/* MODAL 1: Create Folder (Explicit Confirmation) */}
       {createFolderOpen && (

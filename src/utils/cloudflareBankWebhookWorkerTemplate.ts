@@ -10,7 +10,10 @@ import firebaseConfig from '../../firebase-applet-config.json';
 export function buildCloudflareBankWebhookWorkerCode(): string {
   const firebaseWebApiKey = String(firebaseConfig.apiKey || '').trim();
   const firebaseProjectId = String(firebaseConfig.projectId || '').trim();
-  const firebaseDatabaseId = String(firebaseConfig.firestoreDatabaseId || '').trim();
+  const firebaseDatabaseId = String(
+    (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId ||
+      'ai-studio-qunlhstmngngdoan-46146824-70d1-416f-b3a4-4c681fd4852a'
+  ).trim();
 
   return `// Cầu nối miễn phí Cloudflare Worker cho BankOpenAPI (Webhook + Kéo giao dịch qua API)
 // 1. Cloudflare -> Workers & Pages -> Create Worker (VD: bank-webhook) -> Edit code -> dán mã này -> Deploy

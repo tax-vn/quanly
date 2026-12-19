@@ -355,7 +355,10 @@ function loadFirebaseRuntimeConfig(): FirebaseAppletRuntimeConfig {
   if (cachedFirebaseConfig) return cachedFirebaseConfig;
   let apiKey = (process.env.FIREBASE_WEB_API_KEY || '').trim();
   let projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
-  let firestoreDatabaseId = (process.env.FIREBASE_DATABASE_ID || '').trim();
+  let firestoreDatabaseId = (
+    process.env.FIREBASE_DATABASE_ID ||
+    'ai-studio-qunlhstmngngdoan-46146824-70d1-416f-b3a4-4c681fd4852a'
+  ).trim();
   try {
     const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
     if (fs.existsSync(configPath)) {
