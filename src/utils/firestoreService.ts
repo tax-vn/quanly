@@ -189,7 +189,7 @@ export async function writeAuditLog(
 }
 
 // --- JOBS CRUD ---
-export async function createJobDoc(user: User, entry: JobRecord): Promise<void> {
+export async function createJobDoc(user: User, entry: JobRecord): Promise<string> {
   const actor = getActorInfo(user);
   const core = sanitizeJobCore(entry);
   const docId = generateSafeId('job');
@@ -215,6 +215,7 @@ export async function createJobDoc(user: User, entry: JobRecord): Promise<void> 
     ten_cty: core.ten_cty,
     summary: `Thêm hồ sơ công việc (${core.loai_hs || 'Chung'})`,
   });
+  return docId;
 }
 
 export async function updateJobDoc(
@@ -408,7 +409,7 @@ export async function importJobsToFirestore(
 export async function createSuspensionDoc(
   user: User,
   entry: SuspensionRecord
-): Promise<void> {
+): Promise<string> {
   const actor = getActorInfo(user);
   const core = sanitizeSuspensionCore(entry);
   const docId = generateSafeId('susp');
@@ -434,6 +435,7 @@ export async function createSuspensionDoc(
     ten_cty: core.ten_cty,
     summary: `Thêm công ty tạm ngưng (${core.trangthai || 'Chưa rõ trạng thái'})`,
   });
+  return docId;
 }
 
 export async function updateSuspensionDoc(

@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
   AlertTriangle,
   ArrowLeftRight,
@@ -71,8 +72,10 @@ import { GoogleSignInButton } from './GoogleSignInButton';
 import { DriveBatchDownloadModal } from './DriveBatchDownloadModal';
 import { DriveRestoreModal } from './DriveRestoreModal';
 import { GoogleSheetsPanel } from './GoogleSheetsPanel';
+import { GoogleSheetsSyncPanel } from './GoogleSheetsSyncPanel';
 
 interface GoogleDriveViewProps {
+  currentUser: User;
   accessToken: string | null;
   userEmail: string;
   driveAccountEmail?: string | null;
@@ -154,6 +157,7 @@ function renderMimeIcon(mimeType: string) {
 }
 
 export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
+  currentUser,
   accessToken,
   userEmail,
   driveAccountEmail,
@@ -172,8 +176,8 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
   onRestoreBackup,
   onNotify,
 }) => {
-  // Workspace tab switcher: Google Drive | Google Sheets
-  const [workspaceTab, setWorkspaceTab] = useState<'drive' | 'sheets'>('drive');
+  // Workspace tab switcher: Google Drive | Google Sheets | Đồng bộ 2 chiều
+  const [workspaceTab, setWorkspaceTab] = useState<'drive' | 'sheets' | 'sync'>('drive');
 
   // Drive browse state
   const [quota, setQuota] = useState<DriveStorageQuota | null>(null);
@@ -715,6 +719,20 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>Google Sheets</span>
               </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceTab === 'sync'}
+                onClick={() => setWorkspaceTab('sync')}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition-colors whitespace-nowrap ${
+                  workspaceTab === 'sync'
+                    ? 'bg-white text-[#1D4ED8] shadow-2xs'
+                    : 'text-[#475569] hover:text-[#0F172A]'
+                }`}
+              >
+                <ArrowLeftRight className="w-3.5 h-3.5" />
+                <span>Đồng bộ 2 chiều</span>
+              </button>
             </div>
             {activeDriveEmail && (
               <>
@@ -853,6 +871,19 @@ export const GoogleDriveView: React.FC<GoogleDriveViewProps> = ({
 
       {workspaceTab === 'sheets' ? (
         <GoogleSheetsPanel
+          accessToken={accessToken}
+          jobs={jobs}
+          suspensions={suspensions}
+          accountingClients={accountingClients}
+          accountingTaxFilings={accountingTaxFilings}
+          accountingDebts={accountingDebts}
+          onTokenExpired={onTokenExpired}
+          onReconnect={onConnectDrive}
+          onNotify={onNotify}
+        />
+      ) : workspaceTab === 'sync' ? (
+        <GoogleSheetsSyncPanel
+          currentUser={currentUser}
           accessToken={accessToken}
           jobs={jobs}
           suspensions={suspensions}

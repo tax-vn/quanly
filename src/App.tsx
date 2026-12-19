@@ -3196,6 +3196,7 @@ export default function App() {
 
           {activeView === 'drive' && (
             <GoogleDriveView
+              currentUser={user}
               accessToken={driveAccessToken}
               userEmail={user.email || ''}
               driveAccountEmail={driveAccountEmail}

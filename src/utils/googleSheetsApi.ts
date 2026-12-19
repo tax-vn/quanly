@@ -362,6 +362,181 @@ export async function appendSheetRow(
   );
 }
 
+export async function appendSheetRows(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string,
+  rows: Array<Array<string | number>>
+): Promise<void> {
+  if (!SPREADSHEET_ID_RE.test(spreadsheetId)) {
+    throw new Error('Mã bảng tính Google Sheets không hợp lệ.');
+  }
+  if (rows.length === 0) return;
+
+  const fullRange = `${quoteSheetTitle(sheetTitle)}!A1`;
+  const params = new URLSearchParams({
+    valueInputOption: 'RAW',
+    insertDataOption: 'INSERT_ROWS',
+  });
+  const safeRows = rows.map((row) =>
+    row.map((cell) => (typeof cell === 'number' ? cell : String(cell ?? '')))
+  );
+  await sheetsFetch(
+    accessToken,
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(fullRange)}:append?${params.toString()}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        values: safeRows,
+      }),
+    }
+  );
+}
+
+export async function batchUpdateSheetRows(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string,
+  updates: Array<{ rowIndex: number; values: Array<string | number> }>
+): Promise<void> {
+  if (!SPREADSHEET_ID_RE.test(spreadsheetId)) {
+    throw new Error('Mã bảng tính Google Sheets không hợp lệ.');
+  }
+  if (updates.length === 0) return;
+
+  const quoted = quoteSheetTitle(sheetTitle);
+  const data = updates.map((u) => {
+    const endCol = columnIndexToLetter(Math.max(0, u.values.length - 1));
+    return {
+      range: `${quoted}!A${u.rowIndex + 1}:${endCol}${u.rowIndex + 1}`,
+      values: [u.values.map((v) => (typeof v === 'number' ? v : String(v ?? '')))],
+    };
+  });
+
+  await sheetsFetch(
+    accessToken,
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        valueInputOption: 'RAW',
+        data,
+      }),
+    }
+  );
+}
+
+export async function ensureSheetTabsExist(
+  accessToken: string,
+  spreadsheetId: string,
+  requiredTitles: string[]
+): Promise<SpreadsheetMetadata> {
+  const meta = await getSpreadsheetMetadata(accessToken, spreadsheetId);
+  const existingSet = new Set(meta.sheets.map((s) => s.title.toLowerCase()));
+  const missing = requiredTitles.filter((t) => !existingSet.has(t.toLowerCase()));
+  if (missing.length === 0) return meta;
+
+  await sheetsFetch(
+    accessToken,
+    `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}:batchUpdate`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        requests: missing.map((title) => ({
+          addSheet: {
+            properties: {
+              title: title.slice(0, 80),
+              gridProperties: { frozenRowCount: 1 },
+            },
+          },
+        })),
+      }),
+    }
+  );
+  return getSpreadsheetMetadata(accessToken, spreadsheetId);
+}
+
+export async function createMultiSheetWorkbook(
+  accessToken: string,
+  options: {
+    title: string;
+    sheets: Array<{
+      title: string;
+      rows: Array<Array<string | number>>;
+    }>;
+  }
+): Promise<{ spreadsheetId: string; title: string; spreadsheetUrl: string; sheetTitles: string[] }> {
+  const cleanTitle = options.title.trim().slice(0, 180) || 'SoDongBo_QuanLyDoanhNghiep';
+  const createRes = await sheetsFetch(accessToken, SHEETS_API_BASE, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      properties: { title: cleanTitle },
+      sheets: options.sheets.map((s) => ({
+        properties: {
+          title: s.title.slice(0, 80),
+          gridProperties: { frozenRowCount: 1 },
+        },
+      })),
+    }),
+  });
+
+  const created = (await createRes.json()) as {
+    spreadsheetId?: string;
+    properties?: { title?: string };
+    spreadsheetUrl?: string;
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+
+  const spreadsheetId = created.spreadsheetId;
+  if (!spreadsheetId) {
+    throw new Error('Google Sheets không trả về mã bảng tính sau khi tạo.');
+  }
+
+  const createdTitles = (created.sheets || []).map((s, idx) => s.properties?.title || options.sheets[idx]?.title || `Sheet${idx + 1}`);
+  const data = options.sheets
+    .map((s, idx) => {
+      if (!s.rows.length) return null;
+      const tabTitle = createdTitles[idx] || s.title;
+      return {
+        range: `${quoteSheetTitle(tabTitle)}!A1`,
+        values: s.rows.map((row) =>
+          row.map((cell) => (typeof cell === 'number' ? cell : String(cell ?? '')))
+        ),
+      };
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+  if (data.length > 0) {
+    // Chunk writes to stay well under payload limits for large offices
+    const CHUNK_SIZE = 2;
+    for (let i = 0; i < data.length; i += CHUNK_SIZE) {
+      await sheetsFetch(
+        accessToken,
+        `${SHEETS_API_BASE}/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            valueInputOption: 'RAW',
+            data: data.slice(i, i + CHUNK_SIZE),
+          }),
+        }
+      );
+    }
+  }
+
+  return {
+    spreadsheetId,
+    title: created.properties?.title || cleanTitle,
+    spreadsheetUrl: isSafeSpreadsheetUrl(created.spreadsheetUrl, spreadsheetId),
+    sheetTitles: createdTitles,
+  };
+}
+
 export async function createSpreadsheetWithData(
   accessToken: string,
   options: {
