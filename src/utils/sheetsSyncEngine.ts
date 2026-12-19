@@ -10,12 +10,15 @@
 import type { User } from 'firebase/auth';
 import {
   ACCOUNTING_CLIENT_STATUS_OPTIONS,
+  ACCOUNTING_WEB_GROUP_OPTIONS,
   AccountingClient,
   AccountingClientStatus,
   AccountingDebt,
   AccountingFilingCycle,
   AccountingTaxFiling,
   AccountingTaxItem,
+  AccountingWebAccount,
+  AccountingWebAccountGroup,
   JOB_PROGRESS_OPTIONS,
   JobProgress,
   JobRecord,
@@ -23,6 +26,7 @@ import {
   TaxFilingPeriodType,
   TaxFilingStatus,
 } from '../types';
+import { createWebAccountId } from './accountingHelpers';
 import {
   createAccountingClientDoc,
   createJobDoc,
@@ -200,8 +204,15 @@ export const SYNC_TABLE_CONFIGS: Record<SyncTableKey, SyncTableConfig> = {
       { key: 'ky_ke_khai', header: 'Kỳ kê khai', aliases: ['ky ke khai'] },
       { key: 'chu_ky_phi', header: 'Chu kỳ phí', aliases: ['chu ky phi'] },
       { key: 'phi_dich_vu', header: 'Phí dịch vụ', aliases: ['phi dich vu', 'phí'], type: 'number' },
+      { key: 'token_code', header: 'Mã Token', aliases: ['ma token'] },
+      { key: 'token_nha_cung_cap', header: 'Nhà cung cấp Token', aliases: ['nha cung cap token', 'ncc token'] },
+      { key: 'token_serial', header: 'Serial Token', aliases: ['serial token', 'serial'] },
+      { key: 'token_pin', header: 'Mã PIN Token', aliases: ['ma pin token', 'pin token', 'pin'] },
+      { key: 'token_ngay_cap', header: 'Ngày cấp Token', aliases: ['ngay cap token'], type: 'date' },
       { key: 'token_ngay_het_han', header: 'Hạn Token', aliases: ['han token'], type: 'date' },
       { key: 'token_noi_giu', header: 'Nơi giữ Token', aliases: ['noi giu token'] },
+      { key: 'token_ghi_chu', header: 'Ghi chú Token', aliases: ['ghi chu token'] },
+      { key: 'web_accounts_text', header: 'Tài khoản & Mật khẩu Web', aliases: ['tai khoan & mat khau web', 'tài khoản web', 'tai khoan web', 'mật khẩu web', 'tai khoan pass'] },
       { key: 'ghi_chu', header: 'Ghi chú', aliases: ['ghi chu'] },
       { key: '_id', header: 'ID_HE_THONG', isMeta: true },
       { key: '_updatedAt', header: 'CAP_NHAT_LUC', isMeta: true },
@@ -421,11 +432,169 @@ function buildRowFromMap(config: SyncTableConfig, map: Record<string, string>): 
   });
 }
 
+const SENSITIVE_SYNC_KEYS = new Set(['token_pin', 'web_accounts_text']);
+
+function hashSensitiveValue(raw: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x811c9dc5;
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    h1 ^= c;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= c ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x01000193);
+  }
+  return `h:${(h1 >>> 0).toString(16)}_${(h2 >>> 0).toString(16)}_${raw.length}`;
+}
+
+export function formatWebAccountsForSheet(accounts: AccountingWebAccount[] | undefined): string {
+  if (!Array.isArray(accounts) || accounts.length === 0) return '';
+  return accounts
+    .map((acc) => {
+      const group = (acc.nhom || 'Khác').trim();
+      const site = (acc.ten_trang || '').trim();
+      const parts: string[] = [];
+      const head = site ? `[${group}] ${site}` : `[${group}]`;
+      parts.push(head);
+      if (acc.ten_dang_nhap?.trim()) parts.push(`TK: ${acc.ten_dang_nhap.trim()}`);
+      if (acc.mat_khau?.trim()) parts.push(`MK: ${acc.mat_khau.trim()}`);
+      if (acc.ma_pin?.trim()) parts.push(`PIN: ${acc.ma_pin.trim()}`);
+      if (acc.url?.trim()) parts.push(`URL: ${acc.url.trim()}`);
+      if (acc.ghi_chu?.trim()) parts.push(`Ghi chú: ${acc.ghi_chu.trim()}`);
+      return parts.join(' | ');
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
+function normalizeWebGroup(raw: string): AccountingWebAccountGroup {
+  const lower = normKey(raw);
+  const matched = ACCOUNTING_WEB_GROUP_OPTIONS.find((g) => normKey(g) === lower);
+  return matched || 'Khác';
+}
+
+export function parseWebAccountsFromSheetText(
+  rawText: string,
+  existingAccounts: AccountingWebAccount[] = []
+): AccountingWebAccount[] {
+  const trimmed = String(rawText || '').trim();
+  if (!trimmed) return [];
+
+  // Reuse existing IDs where portal name + username match
+  const findExistingId = (tenTrang: string, tenDangNhap: string): string => {
+    const tKey = normKey(tenTrang);
+    const uKey = normKey(tenDangNhap);
+    const match = existingAccounts.find(
+      (a) => normKey(a.ten_trang) === tKey && normKey(a.ten_dang_nhap) === uKey
+    );
+    return match?.id || createWebAccountId();
+  };
+
+  if (trimmed.startsWith('[')) {
+    try {
+      const maybeJson = JSON.parse(trimmed);
+      if (Array.isArray(maybeJson)) {
+        return maybeJson
+          .filter((item) => item && typeof item === 'object')
+          .slice(0, 20)
+          .map((item) => {
+            const obj = item as Partial<AccountingWebAccount>;
+            const tenTrang = String(obj.ten_trang || '').trim();
+            const tenDangNhap = String(obj.ten_dang_nhap || '').trim();
+            return {
+              id: obj.id ? String(obj.id) : findExistingId(tenTrang, tenDangNhap),
+              nhom: normalizeWebGroup(String(obj.nhom || 'Khác')),
+              ten_trang: tenTrang,
+              url: String(obj.url || '').trim(),
+              ten_dang_nhap: tenDangNhap,
+              mat_khau: String(obj.mat_khau || '').trim(),
+              ma_pin: String(obj.ma_pin || '').trim(),
+              ghi_chu: String(obj.ghi_chu || '').trim(),
+            };
+          });
+      }
+    } catch {
+      // Not JSON — fall through to line-by-line format parser (e.g. "[Thuế điện tử] ...")
+    }
+  }
+
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .slice(0, 20);
+
+  return lines.map((line) => {
+    let nhom: AccountingWebAccountGroup = 'Khác';
+    let tenTrang = '';
+    let url = '';
+    let tenDangNhap = '';
+    let matKhau = '';
+    let maPin = '';
+    let ghiChu = '';
+
+    const segments = line.split('|').map((s) => s.trim()).filter(Boolean);
+    segments.forEach((seg, idx) => {
+      const kvMatch = seg.match(/^([^:]{1,20}):\s*(.*)$/);
+      if (kvMatch) {
+        const label = normKey(kvMatch[1]);
+        const value = kvMatch[2].trim();
+        if (['tk', 'user', 'username', 'đăng nhập', 'dang nhap', 'tên đăng nhập', 'ten dang nhap', 'tai khoan', 'tài khoản'].includes(label)) {
+          tenDangNhap = value;
+          return;
+        }
+        if (['mk', 'pass', 'password', 'mật khẩu', 'mat khau'].includes(label)) {
+          matKhau = value;
+          return;
+        }
+        if (['pin', 'mã pin', 'ma pin'].includes(label)) {
+          maPin = value;
+          return;
+        }
+        if (['url', 'link', 'web', 'trang'].includes(label)) {
+          url = value;
+          return;
+        }
+        if (['ghi chú', 'ghi chu', 'note', 'notes'].includes(label)) {
+          ghiChu = value;
+          return;
+        }
+      }
+
+      if (idx === 0) {
+        const groupMatch = seg.match(/^\[([^\]]+)\]\s*(.*)$/);
+        if (groupMatch) {
+          nhom = normalizeWebGroup(groupMatch[1]);
+          tenTrang = groupMatch[2].trim();
+        } else {
+          tenTrang = seg;
+        }
+      } else if (!ghiChu) {
+        ghiChu = seg;
+      } else {
+        ghiChu = `${ghiChu} | ${seg}`;
+      }
+    });
+
+    return {
+      id: findExistingId(tenTrang, tenDangNhap),
+      nhom,
+      ten_trang: tenTrang,
+      url,
+      ten_dang_nhap: tenDangNhap,
+      mat_khau: matKhau,
+      ma_pin: maPin,
+      ghi_chu: ghiChu,
+    };
+  });
+}
+
 function comparableSnapshot(config: SyncTableConfig, map: Record<string, string>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const f of config.fields) {
     if (f.isMeta || f.readOnly) continue;
-    out[f.key] = normalizeComparableVal(f, map[f.key] ?? '');
+    const norm = normalizeComparableVal(f, map[f.key] ?? '');
+    out[f.key] = SENSITIVE_SYNC_KEYS.has(f.key) ? hashSensitiveValue(norm) : norm;
   }
   return out;
 }
@@ -474,8 +643,15 @@ export function serializeAppTableRows(
         ky_ke_khai: c.ky_ke_khai || 'Quý',
         chu_ky_phi: c.chu_ky_phi || 'Tháng',
         phi_dich_vu: String(Number(c.phi_dich_vu) || 0),
+        token_code: c.token_code || '',
+        token_nha_cung_cap: c.token_nha_cung_cap || '',
+        token_serial: c.token_serial || '',
+        token_pin: c.token_pin || '',
+        token_ngay_cap: c.token_ngay_cap || '',
         token_ngay_het_han: c.token_ngay_het_han || '',
         token_noi_giu: c.token_noi_giu || '',
+        token_ghi_chu: c.token_ghi_chu || '',
+        web_accounts_text: formatWebAccountsForSheet(c.web_accounts),
         ghi_chu: c.ghi_chu || '',
         _id: c.docId,
         _updatedAt: formatTs(c.updatedAtMs),
@@ -900,20 +1076,23 @@ export async function compareTableWithSheet(
         if (f.isMeta || f.readOnly) continue;
         // Skip fields that are absent from the linked sheet header so partial sheets remain safe
         if (colIdxMap[f.key] === undefined) continue;
-        const aVal = appSnap[f.key] ?? '';
-        const sVal = sheetSnap[f.key] ?? '';
+        const aVal = normalizeComparableVal(f, appMap[f.key] ?? '');
+        const sVal = normalizeComparableVal(f, parsedMap[f.key] ?? '');
         if (aVal === sVal) continue;
         const bVal = baseMap ? (baseMap[f.key] ?? '') : '';
+        const isSensitive = SENSITIVE_SYNC_KEYS.has(f.key);
+        const cmpA = isSensitive ? hashSensitiveValue(aVal) : aVal;
+        const cmpS = isSensitive ? hashSensitiveValue(sVal) : sVal;
         if (baseMap) {
-          if (aVal !== bVal) appChanged = true;
-          if (sVal !== bVal) sheetChanged = true;
+          if (cmpA !== bVal) appChanged = true;
+          if (cmpS !== bVal) sheetChanged = true;
         }
         changedFields.push({
           key: f.key,
           label: f.header,
           appVal: aVal,
           sheetVal: sVal,
-          baseVal: bVal,
+          baseVal: isSensitive ? '' : bVal,
         });
       }
 
@@ -1103,6 +1282,9 @@ export async function executeTableSync(params: {
     }
   >();
 
+  const sheetColIdxMap = buildColumnIndexMap(comparison._rawHeader, config);
+  const hasSheetCol = (key: string) => comparison.headerMissing || sheetColIdxMap[key] !== undefined;
+
   let processedApp = 0;
   for (const item of toAppItems) {
     processedApp++;
@@ -1115,25 +1297,60 @@ export async function executeTableSync(params: {
         const existing = item.appDocId
           ? appData.accountingClients.find((c) => c.docId === item.appDocId)
           : undefined;
-        const fee = parseMoneyInput(sVals.phi_dich_vu || '').value;
+        const fee = hasSheetCol('phi_dich_vu')
+          ? parseMoneyInput(sVals.phi_dich_vu || '').value
+          : existing?.phi_dich_vu || 0;
         const merged: AccountingClient = existing
           ? {
               ...existing,
-              mst: sVals.mst || existing.mst,
-              ten_cty: sVals.ten_cty || existing.ten_cty,
-              ten_khach: sVals.ten_khach ?? existing.ten_khach,
-              sdt: sVals.sdt ?? existing.sdt,
-              email: sVals.email ?? existing.email,
-              dia_chi: sVals.dia_chi ?? existing.dia_chi,
-              nhan_vien: sVals.nhan_vien ?? existing.nhan_vien,
-              trang_thai: (sVals.trang_thai as AccountingClientStatus) || existing.trang_thai,
-              ngay_bat_dau: sVals.ngay_bat_dau ?? existing.ngay_bat_dau,
-              ky_ke_khai: (sVals.ky_ke_khai as AccountingFilingCycle) || existing.ky_ke_khai,
-              chu_ky_phi: (sVals.chu_ky_phi as AccountingFilingCycle) || existing.chu_ky_phi,
+              mst: hasSheetCol('mst') ? sVals.mst || existing.mst : existing.mst,
+              ten_cty: hasSheetCol('ten_cty') ? sVals.ten_cty || existing.ten_cty : existing.ten_cty,
+              ten_khach: hasSheetCol('ten_khach') ? sVals.ten_khach ?? existing.ten_khach : existing.ten_khach,
+              sdt: hasSheetCol('sdt') ? sVals.sdt ?? existing.sdt : existing.sdt,
+              email: hasSheetCol('email') ? sVals.email ?? existing.email : existing.email,
+              dia_chi: hasSheetCol('dia_chi') ? sVals.dia_chi ?? existing.dia_chi : existing.dia_chi,
+              nhan_vien: hasSheetCol('nhan_vien') ? sVals.nhan_vien ?? existing.nhan_vien : existing.nhan_vien,
+              trang_thai: hasSheetCol('trang_thai')
+                ? ((sVals.trang_thai as AccountingClientStatus) || existing.trang_thai)
+                : existing.trang_thai,
+              ngay_bat_dau: hasSheetCol('ngay_bat_dau')
+                ? sVals.ngay_bat_dau ?? existing.ngay_bat_dau
+                : existing.ngay_bat_dau,
+              ky_ke_khai: hasSheetCol('ky_ke_khai')
+                ? ((sVals.ky_ke_khai as AccountingFilingCycle) || existing.ky_ke_khai)
+                : existing.ky_ke_khai,
+              chu_ky_phi: hasSheetCol('chu_ky_phi')
+                ? ((sVals.chu_ky_phi as AccountingFilingCycle) || existing.chu_ky_phi)
+                : existing.chu_ky_phi,
               phi_dich_vu: fee,
-              token_ngay_het_han: sVals.token_ngay_het_han ?? existing.token_ngay_het_han,
-              token_noi_giu: sVals.token_noi_giu ?? existing.token_noi_giu,
-              ghi_chu: sVals.ghi_chu ?? existing.ghi_chu,
+              token_code: hasSheetCol('token_code')
+                ? sVals.token_code ?? existing.token_code
+                : existing.token_code,
+              token_nha_cung_cap: hasSheetCol('token_nha_cung_cap')
+                ? sVals.token_nha_cung_cap ?? existing.token_nha_cung_cap
+                : existing.token_nha_cung_cap,
+              token_serial: hasSheetCol('token_serial')
+                ? sVals.token_serial ?? existing.token_serial
+                : existing.token_serial,
+              token_pin: hasSheetCol('token_pin')
+                ? sVals.token_pin ?? existing.token_pin
+                : existing.token_pin,
+              token_ngay_cap: hasSheetCol('token_ngay_cap')
+                ? sVals.token_ngay_cap ?? existing.token_ngay_cap
+                : existing.token_ngay_cap,
+              token_ngay_het_han: hasSheetCol('token_ngay_het_han')
+                ? sVals.token_ngay_het_han ?? existing.token_ngay_het_han
+                : existing.token_ngay_het_han,
+              token_noi_giu: hasSheetCol('token_noi_giu')
+                ? sVals.token_noi_giu ?? existing.token_noi_giu
+                : existing.token_noi_giu,
+              token_ghi_chu: hasSheetCol('token_ghi_chu')
+                ? sVals.token_ghi_chu ?? existing.token_ghi_chu
+                : existing.token_ghi_chu,
+              web_accounts: hasSheetCol('web_accounts_text')
+                ? parseWebAccountsFromSheetText(sVals.web_accounts_text || '', existing.web_accounts || [])
+                : existing.web_accounts || [],
+              ghi_chu: hasSheetCol('ghi_chu') ? sVals.ghi_chu ?? existing.ghi_chu : existing.ghi_chu,
             }
           : {
               mst: sVals.mst,
@@ -1150,15 +1367,15 @@ export async function executeTableSync(params: {
               phi_dich_vu: fee,
               custom_tax_types: [],
               ghi_chu: sVals.ghi_chu || '',
-              token_code: '',
-              token_nha_cung_cap: '',
-              token_serial: '',
-              token_pin: '',
-              token_ngay_cap: '',
+              token_code: sVals.token_code || '',
+              token_nha_cung_cap: sVals.token_nha_cung_cap || '',
+              token_serial: sVals.token_serial || '',
+              token_pin: sVals.token_pin || '',
+              token_ngay_cap: sVals.token_ngay_cap || '',
               token_ngay_het_han: sVals.token_ngay_het_han || '',
               token_noi_giu: sVals.token_noi_giu || 'Văn phòng giữ',
-              token_ghi_chu: '',
-              web_accounts: [],
+              token_ghi_chu: sVals.token_ghi_chu || '',
+              web_accounts: parseWebAccountsFromSheetText(sVals.web_accounts_text || '', []),
             };
 
         let docId = existing?.docId || '';

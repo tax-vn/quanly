@@ -638,7 +638,7 @@ export const GoogleSheetsSyncPanel: React.FC<GoogleSheetsSyncPanelProps> = ({
               <span>Tạo sổ đồng bộ mới (5 trang tính)</span>
             </h3>
             <p className="text-xs text-[#64748B] leading-relaxed">
-              Tự động tạo 1 tệp Google Sheets gồm 5 trang tính cho Khách hàng kế toán, Công nợ, Tờ khai thuế, Công việc và Hồ sơ tạm ngưng — không xuất mật khẩu hay mã PIN.
+              Tự động tạo 1 tệp Google Sheets gồm 5 trang tính cho Khách hàng kế toán (bao gồm thông tin Token, mã PIN &amp; tài khoản/mật khẩu web), Công nợ, Tờ khai thuế, Công việc và Hồ sơ tạm ngưng.
             </p>
             <button
               type="button"
@@ -1079,7 +1079,7 @@ export const GoogleSheetsSyncPanel: React.FC<GoogleSheetsSyncPanelProps> = ({
                   Tạo sổ đồng bộ Google Sheets mới
                 </h3>
                 <p className="text-xs text-[#64748B] mt-1">
-                  Hệ thống sẽ tạo 5 trang tính và điền sẵn dữ liệu hiện có (không bao gồm mật khẩu web hay mã PIN token).
+                  Hệ thống sẽ tạo 5 trang tính và điền sẵn dữ liệu hiện có (gồm cả tài khoản, mật khẩu web và mã PIN Token của khách hàng kế toán — hãy giữ tệp Google Sheets ở chế độ riêng tư).
                 </p>
               </div>
               <button
