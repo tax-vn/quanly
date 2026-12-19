@@ -15,6 +15,10 @@ const MAX_TOTAL_BASE64_LEN = 15 * 1024 * 1024; // ~11 MB binary
 const WEBHOOK_TOLERANCE_SECONDS = 300; // 5-minute replay protection window
 const MAX_INBOX_EVENTS = 500;
 const EPHEMERAL_SIM_SECRET = `whsec_${crypto.randomBytes(24).toString('base64')}`;
+const BOOTSTRAP_ADMIN_EMAIL = 'thongbao.khaithue@gmail.com';
+const OUTBOUND_TIMEOUT_MS = 15_000;
+const MEMBER_CACHE_TTL_MS = 30_000;
+const BASE64_RE = /^[A-Za-z0-9+/=\r\n]+$/;
 
 const DATA_DIR = path.resolve(__dirname, '.data');
 const WEBHOOK_INBOX_FILE = path.resolve(DATA_DIR, 'bank_webhook_inbox.json');
@@ -339,19 +343,53 @@ function normalizeBankOpenApiPayload(
   };
 }
 
-function loadFirebaseWebApiKey(): string {
+interface FirebaseAppletRuntimeConfig {
+  apiKey: string;
+  projectId: string;
+  firestoreDatabaseId: string;
+}
+
+let cachedFirebaseConfig: FirebaseAppletRuntimeConfig | null = null;
+
+function loadFirebaseRuntimeConfig(): FirebaseAppletRuntimeConfig {
+  if (cachedFirebaseConfig) return cachedFirebaseConfig;
+  let apiKey = (process.env.FIREBASE_WEB_API_KEY || '').trim();
+  let projectId = (process.env.FIREBASE_PROJECT_ID || '').trim();
+  let firestoreDatabaseId = (process.env.FIREBASE_DATABASE_ID || '').trim();
   try {
     const configPath = path.resolve(__dirname, 'firebase-applet-config.json');
     if (fs.existsSync(configPath)) {
       const parsed = JSON.parse(fs.readFileSync(configPath, 'utf8')) as {
         apiKey?: string;
+        projectId?: string;
+        firestoreDatabaseId?: string;
       };
-      if (parsed.apiKey) return String(parsed.apiKey).trim();
+      if (parsed.apiKey) apiKey = String(parsed.apiKey).trim();
+      if (parsed.projectId) projectId = String(parsed.projectId).trim();
+      if (parsed.firestoreDatabaseId) {
+        firestoreDatabaseId = String(parsed.firestoreDatabaseId).trim();
+      }
     }
   } catch {
     // Ignore config read errors
   }
-  return (process.env.FIREBASE_WEB_API_KEY || '').trim();
+  cachedFirebaseConfig = { apiKey, projectId, firestoreDatabaseId };
+  return cachedFirebaseConfig;
+}
+
+function loadFirebaseWebApiKey(): string {
+  return loadFirebaseRuntimeConfig().apiKey;
+}
+
+function emailToMemberDocId(email: string): string {
+  return email.trim().toLowerCase().replace(/[^a-z0-9]/g, '_');
+}
+
+function sanitizeAttachmentFilename(raw: unknown): string {
+  return String(raw || '')
+    .replace(/[\r\n\0-\x1f\x7f/\\]+/g, '_')
+    .trim()
+    .slice(0, 200);
 }
 
 function escapeHtml(text: string): string {
@@ -368,10 +406,10 @@ function extractBrevoError(bodyText: string): string {
   try {
     const parsed = JSON.parse(bodyText) as Record<string, unknown>;
     if (typeof parsed.message === 'string' && parsed.message.trim()) {
-      return parsed.message.trim();
+      return parsed.message.trim().slice(0, 180);
     }
     if (typeof parsed.code === 'string' && parsed.code.trim()) {
-      return parsed.code.trim();
+      return parsed.code.trim().slice(0, 80);
     }
   } catch {
     // Plain text fallback
@@ -384,6 +422,13 @@ interface VerifiedCaller {
   email: string;
 }
 
+interface CachedMembership {
+  allowed: boolean;
+  expiresAt: number;
+}
+
+const membershipCache = new Map<string, CachedMembership>();
+
 async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedCaller | null> {
   const firebaseApiKey = loadFirebaseWebApiKey();
   if (!firebaseApiKey || !idToken) return null;
@@ -395,6 +440,7 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedCaller | 
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ idToken }),
+        signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
       }
     );
     if (!res.ok) return null;
@@ -413,6 +459,58 @@ async function verifyFirebaseIdToken(idToken: string): Promise<VerifiedCaller | 
   }
 }
 
+async function isAuthorizedOfficeMember(
+  caller: VerifiedCaller,
+  idToken: string
+): Promise<boolean> {
+  if (caller.email === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) {
+    return true;
+  }
+
+  const cacheKey = `${caller.uid}:${caller.email}`;
+  const cached = membershipCache.get(cacheKey);
+  if (cached && cached.expiresAt > Date.now()) {
+    return cached.allowed;
+  }
+
+  const { projectId, firestoreDatabaseId } = loadFirebaseRuntimeConfig();
+  if (!projectId || !firestoreDatabaseId) {
+    return false;
+  }
+
+  const memberDocId = emailToMemberDocId(caller.email);
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    projectId
+  )}/databases/${encodeURIComponent(
+    firestoreDatabaseId
+  )}/documents/allowedMembers/${encodeURIComponent(memberDocId)}`;
+
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        Accept: 'application/json',
+      },
+      signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
+    });
+    const allowed = res.ok;
+    membershipCache.set(cacheKey, {
+      allowed,
+      expiresAt: Date.now() + MEMBER_CACHE_TTL_MS,
+    });
+    if (membershipCache.size > 500) {
+      const now = Date.now();
+      for (const [k, v] of membershipCache.entries()) {
+        if (v.expiresAt <= now) membershipCache.delete(k);
+      }
+    }
+    return allowed;
+  } catch {
+    return false;
+  }
+}
+
 async function requireVerifiedFirebaseAuth(
   req: Request,
   res: Response,
@@ -426,14 +524,60 @@ async function requireVerifiedFirebaseAuth(
     });
     return;
   }
-  const caller = await verifyFirebaseIdToken(match[1].trim());
+  const idToken = match[1].trim();
+  const caller = await verifyFirebaseIdToken(idToken);
   if (!caller) {
     res.status(401).json({
       error: 'Không thể xác thực tài khoản Google. Vui lòng tải lại trang và thử lại.',
     });
     return;
   }
+  const allowed = await isAuthorizedOfficeMember(caller, idToken);
+  if (!allowed) {
+    res.status(403).json({
+      error: 'Tài khoản này chưa được cấp quyền truy cập hệ thống văn phòng.',
+    });
+    return;
+  }
   next();
+}
+
+interface RateBucket {
+  count: number;
+  resetAt: number;
+}
+
+function createRateLimiter(options: { maxRequests: number; windowMs: number; label: string }) {
+  const buckets = new Map<string, RateBucket>();
+
+  return (req: Request, res: Response, next: NextFunction): void => {
+    const now = Date.now();
+    const forwarded = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+    const clientIp = (forwarded || req.socket.remoteAddress || 'unknown').slice(0, 80);
+    const key = `${options.label}:${clientIp}`;
+
+    let bucket = buckets.get(key);
+    if (!bucket || bucket.resetAt <= now) {
+      bucket = { count: 1, resetAt: now + options.windowMs };
+      buckets.set(key, bucket);
+    } else {
+      bucket.count += 1;
+    }
+
+    if (buckets.size > 2000) {
+      for (const [k, v] of buckets.entries()) {
+        if (v.resetAt <= now) buckets.delete(k);
+      }
+    }
+
+    if (bucket.count > options.maxRequests) {
+      res.status(429).json({
+        error: 'Quá nhiều yêu cầu trong thời gian ngắn. Vui lòng thử lại sau ít phút.',
+      });
+      return;
+    }
+    next();
+  };
 }
 
 interface RecipientItem {
@@ -463,13 +607,44 @@ async function startServer(): Promise<void> {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.disable('x-powered-by');
+
+  // Baseline security headers (intentionally omits X-Frame-Options to preserve iframe embedding)
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+    next();
+  });
+
+  // Route-scoped JSON body size limits: 20 MB only for email sends with attachments, 2 MB elsewhere
+  const captureRawBody = (req: http.IncomingMessage, _res: http.ServerResponse, buf: Buffer) => {
+    (req as RawBodyRequest).rawBody = buf.toString('utf8');
+  };
+  const largeJsonParser = express.json({ limit: '20mb', verify: captureRawBody });
+  const standardJsonParser = express.json({ limit: '2mb', verify: captureRawBody });
+
+  app.use('/api/brevo/send', largeJsonParser);
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path === '/api/brevo/send') {
+      next();
+      return;
+    }
+    standardJsonParser(req, res, next);
+  });
+
+  // Rate limiting on API routes
   app.use(
-    express.json({
-      limit: '20mb',
-      verify: (req, _res, buf) => {
-        (req as RawBodyRequest).rawBody = buf.toString('utf8');
-      },
-    })
+    '/api/webhooks/bankopenapi',
+    createRateLimiter({ maxRequests: 120, windowMs: 60_000, label: 'webhook' })
+  );
+  app.use(
+    '/api/brevo/send',
+    createRateLimiter({ maxRequests: 25, windowMs: 60_000, label: 'brevo-send' })
+  );
+  app.use(
+    '/api',
+    createRateLimiter({ maxRequests: 90, windowMs: 60_000, label: 'api' })
   );
 
   // Allow cross-origin calls from GitHub Pages, custom domain, and Cloud Run
@@ -717,6 +892,7 @@ async function startServer(): Promise<void> {
               Authorization: `Bearer ${apiKey}`,
               Accept: 'application/json',
             },
+            signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
           });
           if (!apiRes.ok) {
             apiSyncError = `BankOpenAPI API trả về HTTP ${apiRes.status}`;
@@ -946,6 +1122,7 @@ async function startServer(): Promise<void> {
         const accountRes = await fetch(`${BREVO_BASE_URL}/account`, {
           method: 'GET',
           headers,
+          signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
         });
 
         if (accountRes.ok) {
@@ -960,7 +1137,7 @@ async function startServer(): Promise<void> {
         if (accountRes.status === 403) {
           const txRes = await fetch(
             `${BREVO_BASE_URL}/smtp/statistics/aggregatedReport`,
-            { method: 'GET', headers }
+            { method: 'GET', headers, signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS) }
           );
           if (txRes.ok) {
             res.json({
@@ -1050,9 +1227,13 @@ async function startServer(): Promise<void> {
             return;
           }
           const att = item as Record<string, unknown>;
-          const filename = String(att.filename || '').trim().slice(0, 200);
+          const filename = sanitizeAttachmentFilename(att.filename);
           const contentBase64 = String(att.contentBase64 || '').trim();
           if (!filename || !contentBase64) continue;
+          if (!BASE64_RE.test(contentBase64)) {
+            res.status(400).json({ error: 'Nội dung tệp đính kèm không đúng định dạng base64.' });
+            return;
+          }
           totalBase64Len += contentBase64.length;
           if (totalBase64Len > MAX_TOTAL_BASE64_LEN) {
             res.status(400).json({
@@ -1101,6 +1282,7 @@ async function startServer(): Promise<void> {
             'api-key': apiKey,
           },
           body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(OUTBOUND_TIMEOUT_MS),
         });
 
         if (brevoRes.ok) {

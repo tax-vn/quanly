@@ -9,6 +9,8 @@ import firebaseConfig from '../../firebase-applet-config.json';
  */
 export function buildCloudflareBankWebhookWorkerCode(): string {
   const firebaseWebApiKey = String(firebaseConfig.apiKey || '').trim();
+  const firebaseProjectId = String(firebaseConfig.projectId || '').trim();
+  const firebaseDatabaseId = String(firebaseConfig.firestoreDatabaseId || '').trim();
 
   return `// Cầu nối miễn phí Cloudflare Worker cho BankOpenAPI (Webhook + Kéo giao dịch qua API)
 // 1. Cloudflare -> Workers & Pages -> Create Worker (VD: bank-webhook) -> Edit code -> dán mã này -> Deploy
@@ -18,6 +20,9 @@ export function buildCloudflareBankWebhookWorkerCode(): string {
 //    - BANKOPENAPI_API_KEY = boa_live_... (khuyến nghị thêm để nút "Đồng bộ hộp thư" kéo được cả các giao dịch đã về trước đó!)
 
 const FIREBASE_WEB_API_KEY = '${firebaseWebApiKey}';
+const FIREBASE_PROJECT_ID = '${firebaseProjectId}';
+const FIREBASE_DATABASE_ID = '${firebaseDatabaseId}';
+const BOOTSTRAP_ADMIN_EMAIL = 'thongbao.khaithue@gmail.com';
 const BANKOPENAPI_API_BASE = 'https://app.bankopenapi.com/api/v1';
 const WEBHOOK_TOLERANCE_SECONDS = 300;
 const MAX_INBOX_EVENTS = 500;
@@ -29,15 +34,41 @@ const KV_LOGS_KEY = 'bankopenapi_logs_v1';
 const memoryInbox = new Map();
 const memoryLogs = [];
 
+function isAllowedOrigin(origin) {
+  if (!origin) return false;
+  try {
+    const u = new URL(origin);
+    if (u.protocol === 'https:') {
+      return (
+        u.hostname.endsWith('.github.io') ||
+        u.hostname === 'dulieu.io.vn' ||
+        u.hostname.endsWith('.dulieu.io.vn') ||
+        u.hostname === 'dulieu.top' ||
+        u.hostname.endsWith('.dulieu.top') ||
+        u.hostname.endsWith('.run.app') ||
+        u.hostname.endsWith('.usercontent.goog') ||
+        u.hostname.endsWith('.googleusercontent.com')
+      );
+    }
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
 function corsHeaders(origin) {
-  const allowOrigin = origin || '*';
-  return {
-    'Access-Control-Allow-Origin': allowOrigin,
-    'Vary': 'Origin',
+  const headers = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept',
     'Access-Control-Max-Age': '86400',
   };
+  if (isAllowedOrigin(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Vary'] = 'Origin';
+  }
+  return headers;
 }
 
 function jsonResponse(data, status, origin) {
@@ -391,6 +422,30 @@ async function verifyFirebaseIdToken(idToken, apiKey) {
   }
 }
 
+async function verifyOfficeMember(caller, idToken, env) {
+  if (caller.email === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) return true;
+  const projectId = (env && env.FIREBASE_PROJECT_ID) || FIREBASE_PROJECT_ID;
+  const dbId = (env && env.FIREBASE_DATABASE_ID) || FIREBASE_DATABASE_ID;
+  if (!projectId || !dbId) return false;
+  const memberId = String(caller.email).toLowerCase().replace(/[^a-z0-9]/g, '_');
+  const url =
+    'https://firestore.googleapis.com/v1/projects/' +
+    encodeURIComponent(projectId) +
+    '/databases/' +
+    encodeURIComponent(dbId) +
+    '/documents/allowedMembers/' +
+    encodeURIComponent(memberId);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + idToken, Accept: 'application/json' },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 async function requireOfficeUser(request, env, origin) {
   const authHeader = request.headers.get('Authorization') || '';
   const match = authHeader.match(/^Bearer\\s+(.+)$/i);
@@ -404,14 +459,26 @@ async function requireOfficeUser(request, env, origin) {
       ),
     };
   }
+  const idToken = match[1].trim();
   const fbKey = (env && env.FIREBASE_WEB_API_KEY) || FIREBASE_WEB_API_KEY;
-  const caller = await verifyFirebaseIdToken(match[1].trim(), fbKey);
+  const caller = await verifyFirebaseIdToken(idToken, fbKey);
   if (!caller) {
     return {
       ok: false,
       response: jsonResponse(
         { error: 'Không thể xác thực tài khoản Google. Vui lòng tải lại trang và thử lại.' },
         401,
+        origin
+      ),
+    };
+  }
+  const allowed = await verifyOfficeMember(caller, idToken, env);
+  if (!allowed) {
+    return {
+      ok: false,
+      response: jsonResponse(
+        { error: 'Tài khoản này chưa được cấp quyền truy cập hệ thống văn phòng.' },
+        403,
         origin
       ),
     };

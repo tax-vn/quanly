@@ -347,42 +347,28 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
     <div className="h-[calc(100vh-4rem-12px)] min-h-[480px] flex flex-col">
       <div className="flex-1 min-h-0 bg-white border-x border-t border-[#E2E8F0] rounded-t-xl overflow-hidden flex flex-col">
         {/* Toolbar */}
-        <div className="p-4 border-b border-[#E2E8F0] space-y-3">
-          {/* Row 1: Search & quick reset */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="relative flex-1 min-w-[240px] max-w-md">
-              <Search className="w-4 h-4 text-[#94A3B8] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+        <div className="p-3.5 border-b border-[#E2E8F0]">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Search */}
+            <div className="relative flex-1 min-w-[200px] max-w-[300px]">
+              <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Tìm theo người thao tác, MST, tên công ty, nội dung..."
-                className="w-full pl-9 pr-3 py-2 text-[13px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
+                placeholder="Tìm người thao tác, MST, công ty..."
+                className="w-full h-[34px] pl-8 pr-3 text-xs bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg text-[#0F172A] placeholder:text-[#94A3B8] focus:outline-none focus:bg-white focus:border-[#1D4ED8] focus:ring-2 focus:ring-[#1D4ED8]/15"
               />
             </div>
 
-            {hasFilters && (
-              <button
-                type="button"
-                onClick={handleClearFilters}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-[#1D4ED8] hover:bg-[#EFF6FF] border border-transparent hover:border-[#BFDBFE] rounded-lg transition-colors"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Xóa lọc
-              </button>
-            )}
-          </div>
-
-          {/* Row 2: Date, Actor, Module, Action filters */}
-          <div className="flex flex-wrap items-center gap-2">
             {/* Time preset */}
-            <div className="inline-flex items-center gap-1.5 bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg pl-2.5 pr-1 py-0.5 focus-within:border-[#1D4ED8] focus-within:bg-white">
+            <div className="inline-flex items-center gap-1.5 h-[34px] bg-[#F8FAFC] border border-[#E2E8F0] rounded-lg pl-2.5 pr-1 focus-within:border-[#1D4ED8] focus-within:bg-white shrink-0">
               <Calendar className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
               <select
                 value={datePreset}
                 onChange={(e) => handleDatePresetChange(e.target.value as DatePreset)}
                 aria-label="Lọc nhanh theo thời gian"
-                className="py-1.5 pr-1 text-xs font-medium bg-transparent text-[#0F172A] focus:outline-none cursor-pointer"
+                className="h-full pr-1 text-xs font-medium bg-transparent text-[#0F172A] focus:outline-none cursor-pointer"
               >
                 <option value="all">Tất cả thời gian</option>
                 <option value="today">Hôm nay</option>
@@ -396,7 +382,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
             </div>
 
             {/* Explicit date range */}
-            <div className="inline-flex flex-wrap items-center gap-1.5 text-xs text-[#64748B]">
+            <div className="inline-flex items-center gap-1.5 text-xs text-[#64748B] shrink-0">
               <input
                 type="date"
                 value={dateFrom}
@@ -404,7 +390,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
                 onChange={(e) => handleDateFromChange(e.target.value)}
                 aria-label="Từ ngày"
                 title="Từ ngày"
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] font-mono tabular-nums focus:outline-none focus:border-[#1D4ED8]"
+                className="h-[34px] px-2 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] font-mono tabular-nums focus:outline-none focus:border-[#1D4ED8]"
               />
               <span aria-hidden="true">→</span>
               <input
@@ -414,18 +400,18 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
                 onChange={(e) => handleDateToChange(e.target.value)}
                 aria-label="Đến ngày"
                 title="Đến ngày"
-                className="px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] font-mono tabular-nums focus:outline-none focus:border-[#1D4ED8]"
+                className="h-[34px] px-2 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] font-mono tabular-nums focus:outline-none focus:border-[#1D4ED8]"
               />
             </div>
 
             {/* Actor filter */}
-            <div className="inline-flex items-center gap-1.5 bg-white border border-[#E2E8F0] rounded-lg pl-2.5 pr-1 py-0.5 focus-within:border-[#1D4ED8] max-w-full">
+            <div className="inline-flex items-center gap-1.5 h-[34px] bg-white border border-[#E2E8F0] rounded-lg pl-2.5 pr-1 focus-within:border-[#1D4ED8] max-w-full shrink-0">
               <User className="w-3.5 h-3.5 text-[#64748B] shrink-0" />
               <select
                 value={actorFilter}
                 onChange={(e) => setActorFilter(e.target.value)}
                 aria-label="Lọc theo người thực hiện"
-                className="py-1.5 pr-1 text-xs bg-transparent text-[#0F172A] focus:outline-none cursor-pointer max-w-[240px]"
+                className="h-full pr-1 text-xs bg-transparent text-[#0F172A] focus:outline-none cursor-pointer max-w-[210px]"
               >
                 <option value="all">
                   Tất cả người thực hiện ({formatNum(baseFilteredCount)})
@@ -450,7 +436,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
               value={moduleFilter}
               onChange={(e) => setModuleFilter(e.target.value)}
               aria-label="Lọc theo phân hệ"
-              className="px-3 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8]"
+              className="h-[34px] px-2.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] shrink-0"
             >
               <option value="all">Tất cả phân hệ</option>
               {MODULE_OPTIONS.map((key) => (
@@ -465,7 +451,7 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
               value={actionFilter}
               onChange={(e) => setActionFilter(e.target.value)}
               aria-label="Lọc theo hành động"
-              className="px-3 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8]"
+              className="h-[34px] px-2.5 text-xs bg-white border border-[#E2E8F0] rounded-lg text-[#0F172A] focus:outline-none focus:border-[#1D4ED8] shrink-0"
             >
               <option value="all">Tất cả hành động</option>
               {ACTION_OPTIONS.map((key) => (
@@ -474,6 +460,17 @@ export const AuditLogsView: React.FC<AuditLogsViewProps> = ({
                 </option>
               ))}
             </select>
+
+            {hasFilters && (
+              <button
+                type="button"
+                onClick={handleClearFilters}
+                className="inline-flex items-center gap-1 h-[34px] px-2.5 text-xs font-medium text-[#1D4ED8] hover:bg-[#EFF6FF] border border-transparent hover:border-[#BFDBFE] rounded-lg transition-colors whitespace-nowrap shrink-0"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Xóa lọc
+              </button>
+            )}
           </div>
         </div>
 

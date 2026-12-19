@@ -154,11 +154,48 @@ function formatFullDateTime(iso: string | number): string {
   });
 }
 
+function sanitizeEmailHtml(rawHtml: string): string {
+  if (!rawHtml) return '';
+  try {
+    const parser = new DOMParser();
+    const doc = parser.parseFromString(rawHtml, 'text/html');
+    const blockedTags = 'script, iframe, object, embed, applet, base, meta, form, link, noscript';
+    doc.querySelectorAll(blockedTags).forEach((el) => el.remove());
+    doc.querySelectorAll('*').forEach((el) => {
+      for (const attr of Array.from(el.attributes)) {
+        const name = attr.name.toLowerCase();
+        const val = attr.value.trim();
+        if (name.startsWith('on')) {
+          el.removeAttribute(attr.name);
+        } else if (
+          (name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'formaction') &&
+          /^(javascript|vbscript|data\s*:\s*text\/html)/i.test(val.replace(/[\s\0-\x1f]+/g, ''))
+        ) {
+          el.removeAttribute(attr.name);
+        } else if (name === 'srcdoc') {
+          el.removeAttribute(attr.name);
+        }
+      }
+      if (el.tagName.toLowerCase() === 'a') {
+        el.setAttribute('rel', 'noopener noreferrer');
+        el.setAttribute('target', '_blank');
+      }
+    });
+    return doc.body ? doc.body.innerHTML : '';
+  } catch {
+    return rawHtml
+      .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+  }
+}
+
 function buildSafeIframeSrcDoc(rawHtml: string): string {
+  const safeBody = sanitizeEmailHtml(rawHtml);
   return `<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data: cid:; style-src 'unsafe-inline'; font-src https: data:;" />
 <base target="_blank" />
 <style>
   html, body {
@@ -177,7 +214,7 @@ function buildSafeIframeSrcDoc(rawHtml: string): string {
   a { color: #1d4ed8; }
 </style>
 </head>
-<body>${rawHtml}</body>
+<body>${safeBody}</body>
 </html>`;
 }
 

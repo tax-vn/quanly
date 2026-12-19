@@ -8,30 +8,71 @@ import firebaseConfig from '../../firebase-applet-config.json';
  */
 export function buildCloudflareBrevoWorkerCode(): string {
   const firebaseWebApiKey = String(firebaseConfig.apiKey || '').trim();
+  const firebaseProjectId = String(firebaseConfig.projectId || '').trim();
+  const firebaseDatabaseId = String(firebaseConfig.firestoreDatabaseId || '').trim();
 
   return `// Cầu nối miễn phí Cloudflare Worker cho Brevo (dùng với GitHub Pages)
 // Dán toàn bộ đoạn mã này vào Cloudflare -> Workers & Pages -> Create Worker -> Deploy
 
 const BREVO_BASE_URL = 'https://api.brevo.com/v3';
 const FIREBASE_WEB_API_KEY = '${firebaseWebApiKey}';
+const FIREBASE_PROJECT_ID = '${firebaseProjectId}';
+const FIREBASE_DATABASE_ID = '${firebaseDatabaseId}';
+const BOOTSTRAP_ADMIN_EMAIL = 'thongbao.khaithue@gmail.com';
 const EMAIL_RE = /^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/;
+const BASE64_RE = /^[A-Za-z0-9+/=\\r\\n]+$/;
 const MAX_TOTAL_BASE64_LEN = 15 * 1024 * 1024;
 
-function corsHeaders() {
-  return {
-    'Access-Control-Allow-Origin': '*',
+function sanitizeAttachmentFilename(raw) {
+  return String(raw || '')
+    .replace(/[\\x00-\\x1f\\x7f\\\\/]+/g, '_')
+    .trim()
+    .slice(0, 180);
+}
+
+function isAllowedOrigin(origin) {
+  if (!origin) return false;
+  try {
+    const u = new URL(origin);
+    if (u.protocol === 'https:') {
+      return (
+        u.hostname.endsWith('.github.io') ||
+        u.hostname === 'dulieu.io.vn' ||
+        u.hostname.endsWith('.dulieu.io.vn') ||
+        u.hostname === 'dulieu.top' ||
+        u.hostname.endsWith('.dulieu.top') ||
+        u.hostname.endsWith('.run.app') ||
+        u.hostname.endsWith('.usercontent.goog') ||
+        u.hostname.endsWith('.googleusercontent.com')
+      );
+    }
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
+function corsHeaders(origin) {
+  const headers = {
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'strict-origin-when-cross-origin',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Authorization, Content-Type, Accept',
     'Access-Control-Max-Age': '86400',
   };
+  if (isAllowedOrigin(origin)) {
+    headers['Access-Control-Allow-Origin'] = origin;
+    headers['Vary'] = 'Origin';
+  }
+  return headers;
 }
 
-function jsonResponse(data, status) {
+function jsonResponse(data, status, origin) {
   return new Response(JSON.stringify(data), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      ...corsHeaders(),
+      ...corsHeaders(origin),
     },
   });
 }
@@ -90,6 +131,30 @@ function normalizeRecipients(raw) {
   return out;
 }
 
+async function verifyOfficeMember(caller, idToken, env) {
+  if (caller.email === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) return true;
+  const projectId = (env && env.FIREBASE_PROJECT_ID) || FIREBASE_PROJECT_ID;
+  const dbId = (env && env.FIREBASE_DATABASE_ID) || FIREBASE_DATABASE_ID;
+  if (!projectId || !dbId) return false;
+  const memberId = String(caller.email).toLowerCase().replace(/[^a-z0-9]/g, '_');
+  const url =
+    'https://firestore.googleapis.com/v1/projects/' +
+    encodeURIComponent(projectId) +
+    '/databases/' +
+    encodeURIComponent(dbId) +
+    '/documents/allowedMembers/' +
+    encodeURIComponent(memberId);
+  try {
+    const res = await fetch(url, {
+      method: 'GET',
+      headers: { Authorization: 'Bearer ' + idToken, Accept: 'application/json' },
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get('Origin') || '';
@@ -118,12 +183,21 @@ export default {
       );
     }
 
+    const idToken = match[1].trim();
     const fbKey = (env && env.FIREBASE_WEB_API_KEY) || FIREBASE_WEB_API_KEY;
-    const caller = await verifyFirebaseIdToken(match[1].trim(), fbKey);
+    const caller = await verifyFirebaseIdToken(idToken, fbKey);
     if (!caller) {
       return jsonResponse(
         { error: 'Không thể xác thực tài khoản Google. Vui lòng tải lại trang và thử lại.' },
         401,
+        origin
+      );
+    }
+    const allowed = await verifyOfficeMember(caller, idToken, env);
+    if (!allowed) {
+      return jsonResponse(
+        { error: 'Tài khoản này chưa được cấp quyền truy cập hệ thống văn phòng.' },
+        403,
         origin
       );
     }
@@ -228,9 +302,12 @@ export default {
       let totalBase64Len = 0;
       for (const att of rawAttachments) {
         if (!att || typeof att !== 'object') continue;
-        const filename = String(att.filename || '').trim().slice(0, 200);
-        const contentBase64 = String(att.contentBase64 || '').trim();
+        const filename = sanitizeAttachmentFilename(att.filename);
+        const contentBase64 = String(att.contentBase64 || '').replace(/\\s+/g, '');
         if (!filename || !contentBase64) continue;
+        if (!BASE64_RE.test(contentBase64)) {
+          return jsonResponse({ error: 'Dữ liệu tệp đính kèm không hợp lệ.' }, 400, origin);
+        }
         totalBase64Len += contentBase64.length;
         if (totalBase64Len > MAX_TOTAL_BASE64_LEN) {
           return jsonResponse({ error: 'Tổng dung lượng tệp đính kèm vượt quá 10 MB.' }, 400, origin);
