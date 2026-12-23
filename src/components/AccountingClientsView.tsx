@@ -38,6 +38,7 @@ import {
   AccountingClient,
   AccountingWebAccount,
   AccountingWebAccountGroup,
+  JobRecord,
   ToastItem,
   TOKEN_HOLDER_OPTIONS,
   TOKEN_WARNING_OPTIONS,
@@ -52,6 +53,7 @@ import {
   downloadAccountingExcelTemplate,
   ExcelImportParseResult,
   exportAccountingClientsExcel,
+  normalizeMst,
   parseAccountingExcelFile,
   TOKEN_PROVIDER_SUGGESTIONS,
   TokenExpiryLevel,
@@ -63,6 +65,13 @@ import {
   isSafeHttpUrl,
   removeVietnameseTones,
 } from '../utils/formatters';
+import {
+  addDaysLocal,
+  buildLinkedSuspensionMap,
+  dateToIso,
+  formatClientSuspensionSummaryLine,
+  resolveClientSuspensionProfile,
+} from '../utils/taxSuspensionTracker';
 import { AccountingExcelImportModal } from './AccountingExcelImportModal';
 import { DrivePickerModal } from './DrivePickerModal';
 
@@ -72,6 +81,7 @@ type SortDirection = 'asc' | 'desc';
 
 interface AccountingClientsViewProps {
   clients: AccountingClient[];
+  jobs?: JobRecord[];
   isLoading: boolean;
   tokenWarningDays: TokenWarningDays;
   onChangeTokenWarningDays: (days: TokenWarningDays) => void;
@@ -106,6 +116,7 @@ interface AccountingClientsViewProps {
     }
   ) => Promise<void>;
   onQuickUpdateDriveLink: (client: AccountingClient, driveLink: string) => Promise<void>;
+  onQuickResumeClient?: (client: AccountingClient, resumeDateIso: string) => Promise<void>;
   onImportExcel: (
     result: ExcelImportParseResult,
     mergeMode: 'merge' | 'replace'
@@ -129,6 +140,7 @@ interface FlattenedAccountRow {
 
 export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   clients,
+  jobs = [],
   isLoading,
   tokenWarningDays,
   onChangeTokenWarningDays,
@@ -142,6 +154,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   onQuickRenewToken,
   onQuickUpdateTokenDevice,
   onQuickUpdateDriveLink,
+  onQuickResumeClient,
   onImportExcel,
   driveAccessToken,
   driveAccountEmail,
@@ -152,6 +165,11 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   onNotify,
 }) => {
   const [activeTab, setActiveTab] = useState<AccountingClientsTab>('clients');
+  const [resumingClientId, setResumingClientId] = useState<string | null>(null);
+  const linkedSuspensionMap = useMemo(
+    () => (jobs.length > 0 ? buildLinkedSuspensionMap(jobs) : new Map()),
+    [jobs]
+  );
   const [searchTerm, setSearchTerm] = useState('');
   const deferredSearchTerm = useDeferredValue(searchTerm);
   const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -2126,6 +2144,51 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                 Kê khai: <strong className="text-[#334155]">{client.ky_ke_khai}</strong>
                                 {client.ghi_chu ? ` · ${client.ghi_chu}` : ''}
                               </div>
+                              {(() => {
+                                const linked = linkedSuspensionMap.get(normalizeMst(client.mst)) || null;
+                                const suspLine = formatClientSuspensionSummaryLine(client, linked);
+                                if (!suspLine.hasSuspensionInfo) return null;
+                                const toneClass =
+                                  suspLine.tone === 'rose'
+                                    ? 'text-[#DC2626]'
+                                    : suspLine.tone === 'amber'
+                                    ? 'text-[#D97706]'
+                                    : suspLine.tone === 'emerald'
+                                    ? 'text-[#16A34A]'
+                                    : 'text-[#64748B]';
+                                return (
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
+                                    <span className={`font-medium tabular-nums ${toneClass}`}>
+                                      {suspLine.label}
+                                    </span>
+                                    {suspLine.needsSyncToActive && onQuickResumeClient && client.docId && (
+                                      <button
+                                        type="button"
+                                        disabled={resumingClientId === client.docId}
+                                        onClick={async () => {
+                                          const prof = resolveClientSuspensionProfile(client, linked);
+                                          const resumeIso = prof.resumedDate
+                                            ? dateToIso(prof.resumedDate)
+                                            : prof.latestEffectiveEnd
+                                            ? dateToIso(addDaysLocal(prof.latestEffectiveEnd, 1))
+                                            : getTodayIsoDate();
+                                          setResumingClientId(client.docId!);
+                                          try {
+                                            await onQuickResumeClient(client, resumeIso);
+                                          } finally {
+                                            setResumingClientId(null);
+                                          }
+                                        }}
+                                        className="font-semibold text-[#1D4ED8] hover:underline whitespace-nowrap disabled:opacity-50"
+                                      >
+                                        {resumingClientId === client.docId
+                                          ? 'Đang cập nhật...'
+                                          : '→ Hoạt động trở lại'}
+                                      </button>
+                                    )}
+                                  </div>
+                                );
+                              })()}
                             </td>
 
                             <td className="py-3 px-3 align-top whitespace-nowrap">

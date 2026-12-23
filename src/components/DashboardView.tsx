@@ -9,10 +9,12 @@ import {
   CheckCircle2,
   Clock,
   Cloud,
+  FileCheck2,
   HardDrive,
   KeyRound,
   MessageSquareText,
   Plus,
+  UserPlus,
 } from 'lucide-react';
 import {
   Bar,
@@ -47,6 +49,7 @@ import { FirebaseStorageSummary } from '../utils/storageStats';
 import {
   buildTokenRenewalMessage,
   computeTokenExpiryAlert,
+  normalizeMst,
   TokenExpiryAlert,
 } from '../utils/accountingHelpers';
 import {
@@ -58,6 +61,11 @@ import {
   SuspensionCompanySummary,
   SuspensionWarningDays,
 } from '../utils/suspensionStats';
+import {
+  buildLinkedSuspensionMap,
+  findUnlistedSuspensionTaxAlerts,
+  resolveClientSuspensionProfile,
+} from '../utils/taxSuspensionTracker';
 import { SuspensionStatsStatusFilter } from './SuspensionStatsView';
 
 interface DashboardViewProps {
@@ -75,6 +83,8 @@ interface DashboardViewProps {
   onNavigateDebtJobs: () => void;
   onNavigateSuspensionAlerts: (filter?: SuspensionStatsStatusFilter) => void;
   onNavigateTokenAlerts: () => void;
+  onNavigateTaxTracking?: (mst?: string) => void;
+  onQuickAddClientFromSuspension?: (summary: SuspensionCompanySummary) => void;
   onEditJob: (index: number) => void;
   onMarkJobDone: (index: number) => void;
   onOpenDebtPayment: (index: number) => void;
@@ -99,6 +109,8 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateDebtJobs,
   onNavigateSuspensionAlerts,
   onNavigateTokenAlerts,
+  onNavigateTaxTracking,
+  onQuickAddClientFromSuspension,
   onEditJob,
   onMarkJobDone,
   onOpenDebtPayment,
@@ -141,6 +153,34 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       items: [...expiringSoon, ...expired],
     };
   }, [jobs, warningDays]);
+
+  const taxSuspensionWatch = useMemo(() => {
+    const clientMstSet = new Set(
+      accountingClients.map((c) => normalizeMst(c.mst)).filter(Boolean)
+    );
+    const unlistedAlerts = findUnlistedSuspensionTaxAlerts(
+      jobs,
+      accountingClients,
+      warningDays
+    );
+    const linkedMap = buildLinkedSuspensionMap(jobs, warningDays);
+    let stalePausedCount = 0;
+    for (const client of accountingClients) {
+      if (client.trang_thai === 'Ngừng dịch vụ') continue;
+      const profile = resolveClientSuspensionProfile(
+        client,
+        linkedMap.get(normalizeMst(client.mst)) ?? null,
+        warningDays
+      );
+      if (profile.needsStatusSyncToActive) stalePausedCount += 1;
+    }
+    return {
+      clientMstSet,
+      unlistedAlerts,
+      stalePausedCount,
+      totalNeedAttention: unlistedAlerts.length + stalePausedCount,
+    };
+  }, [jobs, accountingClients, warningDays]);
 
   const handleCopySuspensionReminder = (group: SuspensionCompanySummary, key: string) => {
     const msg = buildCustomerReminderMessage(group);
@@ -846,6 +886,43 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           </div>
         </div>
 
+        {taxSuspensionWatch.totalNeedAttention > 0 && (
+          <div className="px-5 py-2.5 bg-[#F0FDFA] border-b border-[#99F6E4] flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[#115E59]">
+              <FileCheck2 className="w-3.5 h-3.5 shrink-0 text-[#0F766E]" />
+              <span className="font-semibold">Theo dõi tiến độ kê khai thuế:</span>
+              {taxSuspensionWatch.unlistedAlerts.length > 0 && (
+                <span className="tabular-nums">
+                  <strong>{taxSuspensionWatch.unlistedAlerts.length}</strong> DN hết/sắp hết tạm ngưng chưa thêm vào Khách hàng Kế toán
+                </span>
+              )}
+              {taxSuspensionWatch.unlistedAlerts.length > 0 &&
+                taxSuspensionWatch.stalePausedCount > 0 && (
+                  <span className="text-[#5EEAD4]" aria-hidden="true">
+                    ·
+                  </span>
+                )}
+              {taxSuspensionWatch.stalePausedCount > 0 && (
+                <span className="tabular-nums">
+                  <strong>{taxSuspensionWatch.stalePausedCount}</strong> KH đang để &ldquo;Tạm dừng&rdquo; nhưng đã đến/qua ngày hoạt động lại
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onNavigateTaxTracking
+                  ? onNavigateTaxTracking()
+                  : onNavigate('accounting_tax')
+              }
+              className="inline-flex items-center gap-1 text-xs font-semibold text-[#0F766E] hover:text-[#115E59] whitespace-nowrap shrink-0"
+            >
+              <span>Mở Tiến độ Kê khai Thuế</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
         {suspensionExpiryStats.items.length === 0 ? (
           <div className="px-5 py-6 flex items-center gap-3 text-xs text-[#15803D] bg-[#F0FDF4]/50">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
@@ -937,7 +1014,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                           </div>
                         </td>
                         <td className="py-3 px-4 align-top text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                          <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                            {group.mst &&
+                            !taxSuspensionWatch.clientMstSet.has(normalizeMst(group.mst)) &&
+                            onQuickAddClientFromSuspension ? (
+                              <button
+                                type="button"
+                                onClick={() => onQuickAddClientFromSuspension(group)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                title="Thêm nhanh vào Khách hàng Kế toán để theo dõi tiến độ kê khai thuế"
+                              >
+                                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                                <span>Theo dõi thuế</span>
+                              </button>
+                            ) : group.mst &&
+                              taxSuspensionWatch.clientMstSet.has(normalizeMst(group.mst)) &&
+                              onNavigateTaxTracking ? (
+                              <button
+                                type="button"
+                                onClick={() => onNavigateTaxTracking(group.mst)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                title="Mở Tiến độ Kê khai Thuế của doanh nghiệp này"
+                              >
+                                <FileCheck2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Kê khai thuế</span>
+                              </button>
+                            ) : null}
                             <button
                               type="button"
                               onClick={() => handleCopySuspensionReminder(group, copyKey)}

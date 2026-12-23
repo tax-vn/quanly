@@ -1,12 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Building2,
+  CalendarClock,
   Cloud,
   ExternalLink,
   Eye,
   EyeOff,
   Globe,
   KeyRound,
+  Link2,
   Plus,
   Trash2,
   X,
@@ -20,6 +22,7 @@ import {
   AccountingWebAccount,
   AccountingWebAccountGroup,
   CompanyDirectoryEntry,
+  JobRecord,
   TOKEN_HOLDER_OPTIONS,
   TokenHolderType,
 } from '../types';
@@ -27,21 +30,30 @@ import {
   addYearsToIsoDate,
   createWebAccountId,
   DEFAULT_WEB_PORTAL_PRESETS,
+  normalizeMst,
   TOKEN_PROVIDER_SUGGESTIONS,
 } from '../utils/accountingHelpers';
 import {
   formatFee,
+  getTodayIsoDate,
   isSafeHttpUrl,
   parseFee,
   removeVietnameseTones,
 } from '../utils/formatters';
+import {
+  addDaysLocal,
+  buildLinkedSuspensionMap,
+  dateToIso,
+} from '../utils/taxSuspensionTracker';
 import { DrivePickerModal } from './DrivePickerModal';
 
 interface AccountingClientModalProps {
   isOpen: boolean;
   editingClient: AccountingClient | null;
+  prefillDraft?: Partial<AccountingClient> | null;
   initialTab?: 'general' | 'token' | 'accounts';
   companyDirectory: CompanyDirectoryEntry[];
+  jobs?: JobRecord[];
   staffSuggestions: string[];
   tokenLocationSuggestions?: string[];
   driveAccessToken?: string | null;
@@ -65,6 +77,9 @@ function emptyClient(): AccountingClient {
     nhan_vien: '',
     trang_thai: 'Đang phục vụ',
     ngay_bat_dau: '',
+    tam_ngung_tu: '',
+    tam_ngung_den: '',
+    ngay_hoat_dong_lai: '',
     ky_ke_khai: 'Quý',
     chu_ky_phi: 'Quý',
     phi_dich_vu: 0,
@@ -86,8 +101,10 @@ function emptyClient(): AccountingClient {
 export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
   isOpen,
   editingClient,
+  prefillDraft = null,
   initialTab = 'general',
   companyDirectory,
+  jobs = [],
   staffSuggestions,
   tokenLocationSuggestions = TOKEN_HOLDER_OPTIONS,
   driveAccessToken = null,
@@ -121,16 +138,43 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
       setForm({
         ...emptyClient(),
         ...editingClient,
+        tam_ngung_tu: editingClient.tam_ngung_tu || '',
+        tam_ngung_den: editingClient.tam_ngung_den || '',
+        ngay_hoat_dong_lai: editingClient.ngay_hoat_dong_lai || '',
         drive_link: editingClient.drive_link || '',
         web_accounts: (editingClient.web_accounts || []).map((a) => ({ ...a })),
         custom_tax_types: [...(editingClient.custom_tax_types || [])],
       });
       setFeeInput(editingClient.phi_dich_vu ? formatFee(editingClient.phi_dich_vu) : '');
+    } else if (prefillDraft) {
+      const merged: AccountingClient = {
+        ...emptyClient(),
+        ...prefillDraft,
+        tam_ngung_tu: prefillDraft.tam_ngung_tu || '',
+        tam_ngung_den: prefillDraft.tam_ngung_den || '',
+        ngay_hoat_dong_lai: prefillDraft.ngay_hoat_dong_lai || '',
+        drive_link: prefillDraft.drive_link || '',
+        web_accounts: (prefillDraft.web_accounts || []).map((a) => ({ ...a })),
+        custom_tax_types: [...(prefillDraft.custom_tax_types || [])],
+      };
+      setForm(merged);
+      setFeeInput(merged.phi_dich_vu ? formatFee(merged.phi_dich_vu) : '');
     } else {
       setForm(emptyClient());
       setFeeInput('');
     }
-  }, [isOpen, editingClient, initialTab]);
+  }, [isOpen, editingClient, prefillDraft, initialTab]);
+
+  const linkedSuspensionMap = useMemo(
+    () => (jobs.length > 0 ? buildLinkedSuspensionMap(jobs) : new Map()),
+    [jobs]
+  );
+
+  const linkedSuspension = useMemo(() => {
+    const nm = normalizeMst(form.mst);
+    if (!nm) return null;
+    return linkedSuspensionMap.get(nm) || null;
+  }, [linkedSuspensionMap, form.mst]);
 
   const mstSuggestions = useMemo(() => {
     const q = removeVietnameseTones(form.mst.trim().toLowerCase());
@@ -461,6 +505,131 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
                       className="w-full px-3 py-2 text-[13px] font-mono bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
                     />
                   </div>
+                </div>
+
+                {/* Suspension & Resumption Date Tracking */}
+                <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
+                      <CalendarClock className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                      <span>Mốc Tạm ngưng & Hoạt động trở lại (Kê khai thuế)</span>
+                    </div>
+                    {form.trang_thai === 'Tạm dừng' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setForm((prev) => ({
+                            ...prev,
+                            trang_thai: 'Đang phục vụ',
+                            ngay_hoat_dong_lai: prev.ngay_hoat_dong_lai || getTodayIsoDate(),
+                          }))
+                        }
+                        className="text-[11px] font-semibold text-[#16A34A] hover:underline"
+                      >
+                        Đánh dấu hoạt động trở lại
+                      </button>
+                    )}
+                  </div>
+
+                  {linkedSuspension && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-white border border-[#CBD5E1] text-xs">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <Link2 className="w-3.5 h-3.5 text-[#1D4ED8] shrink-0" />
+                        <span className="text-[#334155] truncate">
+                          Liên kết từ Thống kê Tạm ngưng:{' '}
+                          <strong className="font-mono tabular-nums text-[#0F172A]">
+                            {linkedSuspension.periodsSummaryLabel}
+                          </strong>
+                          {linkedSuspension.expiryAlert.level !== 'unknown' && (
+                            <span
+                              className={`ml-1.5 font-semibold ${
+                                linkedSuspension.expiryAlert.level === 'expired'
+                                  ? 'text-[#DC2626]'
+                                  : linkedSuspension.expiryAlert.level === 'expiring_soon'
+                                  ? 'text-[#D97706]'
+                                  : 'text-[#64748B]'
+                              }`}
+                            >
+                              · {linkedSuspension.expiryAlert.label}
+                            </span>
+                          )}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const latestChain =
+                            linkedSuspension.chains.length > 0
+                              ? linkedSuspension.chains[linkedSuspension.chains.length - 1]
+                              : null;
+                          const startDate = latestChain?.start || linkedSuspension.earliestStart;
+                          const endDate = latestChain?.end || linkedSuspension.latestEnd;
+                          const isExpired = linkedSuspension.expiryAlert.level === 'expired';
+                          setForm((prev) => ({
+                            ...prev,
+                            tam_ngung_tu: dateToIso(startDate) || prev.tam_ngung_tu,
+                            tam_ngung_den: dateToIso(endDate) || prev.tam_ngung_den,
+                            ngay_hoat_dong_lai:
+                              isExpired && endDate
+                                ? prev.ngay_hoat_dong_lai || dateToIso(addDaysLocal(endDate, 1))
+                                : prev.ngay_hoat_dong_lai,
+                            trang_thai: isExpired ? 'Đang phục vụ' : 'Tạm dừng',
+                          }));
+                        }}
+                        className="px-2.5 py-1 text-[11px] font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] rounded border border-[#BFDBFE] transition-colors whitespace-nowrap shrink-0"
+                      >
+                        Áp dụng mốc liên kết
+                      </button>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                        Tạm ngưng từ ngày
+                      </label>
+                      <input
+                        type="date"
+                        value={form.tam_ngung_tu || ''}
+                        onChange={(e) =>
+                          setForm((prev) => ({ ...prev, tam_ngung_tu: e.target.value }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                        Tạm ngưng đến ngày
+                      </label>
+                      <input
+                        type="date"
+                        value={form.tam_ngung_den || ''}
+                        onChange={(e) =>
+                          setForm((prev) => ({ ...prev, tam_ngung_den: e.target.value }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                        Ngày hoạt động trở lại
+                      </label>
+                      <input
+                        type="date"
+                        value={form.ngay_hoat_dong_lai || ''}
+                        onChange={(e) =>
+                          setForm((prev) => ({
+                            ...prev,
+                            ngay_hoat_dong_lai: e.target.value,
+                          }))
+                        }
+                        className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                      />
+                    </div>
+                  </div>
+                  <p className="text-[11px] text-[#64748B] leading-relaxed">
+                    Hệ thống tự gộp mốc từ <strong>Thống kê Tạm ngưng</strong> và ngày nhập tay. Nếu nhập <strong>Ngày hoạt động trở lại</strong> sớm hơn hạn tạm ngưng, bảng Kê khai Thuế tự động mở lại nghĩa vụ nộp tờ khai từ kỳ tương ứng.
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#F1F5F9]">

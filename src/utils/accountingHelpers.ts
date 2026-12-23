@@ -1683,6 +1683,7 @@ export async function exportAccountingTaxExcel(
     client: AccountingClient;
     filing: AccountingTaxFiling | null;
     tokenAlert: TokenExpiryAlert;
+    suspensionStatusLabel?: string;
   }>
 ): Promise<void> {
   const XLSX = await loadXlsx();
@@ -1692,6 +1693,7 @@ export async function exportAccountingTaxExcel(
       STT: idx + 1,
       MST: r.client.mst,
       'Tên công ty': r.client.ten_cty,
+      'Tình trạng hoạt động / Tạm ngưng': r.suspensionStatusLabel || r.client.trang_thai,
       'Kỳ kê khai': r.client.ky_ke_khai,
       'Nhân viên phụ trách': r.client.nhan_vien,
       'Hạn Token': r.tokenAlert.expiryDateLabel || 'Chưa có',
@@ -1719,6 +1721,7 @@ export async function exportAccountingTaxExcel(
     { wch: 5 },
     { wch: 15 },
     { wch: 36 },
+    { wch: 32 },
     { wch: 12 },
     { wch: 18 },
     { wch: 14 },

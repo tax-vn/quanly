@@ -142,6 +142,10 @@ export interface AccountingClient {
   nhan_vien: string;
   trang_thai: AccountingClientStatus;
   ngay_bat_dau: string;
+  // Manual/linked suspension & resumption date tracking for tax filing compliance
+  tam_ngung_tu?: string;
+  tam_ngung_den?: string;
+  ngay_hoat_dong_lai?: string;
   ky_ke_khai: AccountingFilingCycle;
   chu_ky_phi: AccountingFilingCycle;
   phi_dich_vu: number;

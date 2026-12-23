@@ -94,6 +94,7 @@ import {
   quickRenewClientTokenDoc,
   quickUpdateAccountingDebtInvoiceLinkDoc,
   quickUpdateClientDriveLinkDoc,
+  quickUpdateClientSuspensionStatusDoc,
   quickUpdateClientTokenDeviceDoc,
   reconcileBankTransactionDoc,
   recordAccountingDebtPaymentDoc,
@@ -143,8 +144,10 @@ import {
 import {
   buildSuspensionCompanySummaries,
   extractSuspensionJobs,
+  SuspensionCompanySummary,
   SuspensionWarningDays,
 } from './utils/suspensionStats';
+import { buildAccountingClientPrefillFromSuspension } from './utils/taxSuspensionTracker';
 import { Sidebar } from './components/Sidebar';
 import type { DeadlineFilterValue } from './components/JobsView';
 import type { SuspensionStatsStatusFilter } from './components/SuspensionStatsView';
@@ -345,9 +348,12 @@ export default function App() {
   const [accountingClientModalOpen, setAccountingClientModalOpen] = useState(false);
   const [editingAccountingClient, setEditingAccountingClient] =
     useState<AccountingClient | null>(null);
+  const [accountingClientPrefillDraft, setAccountingClientPrefillDraft] =
+    useState<Partial<AccountingClient> | null>(null);
   const [accountingClientModalTab, setAccountingClientModalTab] = useState<
     'general' | 'token' | 'accounts'
   >('general');
+  const [pendingTaxSearchTerm, setPendingTaxSearchTerm] = useState<string>('');
 
   const [appearanceDrawerOpen, setAppearanceDrawerOpen] = useState(false);
   const [localBackupModalOpen, setLocalBackupModalOpen] = useState(false);
@@ -585,6 +591,8 @@ export default function App() {
     const canReadJobs =
       allowMod('jobs') ||
       allowMod('suspension_stats') ||
+      allowMod('accounting_clients') ||
+      allowMod('accounting_tax') ||
       allowMod('accounting_debt') ||
       allowMod('bank_transactions') ||
       allowMod('dashboard');
@@ -595,6 +603,7 @@ export default function App() {
       allowMod('accounting_clients') ||
       allowMod('accounting_tax') ||
       allowMod('accounting_debt') ||
+      allowMod('suspension_stats') ||
       allowMod('bank_transactions') ||
       allowMod('dashboard');
     const canReadAccTax = allowMod('accounting_tax');
@@ -924,6 +933,9 @@ export default function App() {
             nhan_vien: data.nhan_vien || '',
             trang_thai: (data.trang_thai || 'Đang phục vụ') as AccountingClientStatus,
             ngay_bat_dau: data.ngay_bat_dau || '',
+            tam_ngung_tu: data.tam_ngung_tu || '',
+            tam_ngung_den: data.tam_ngung_den || '',
+            ngay_hoat_dong_lai: data.ngay_hoat_dong_lai || '',
             ky_ke_khai: (data.ky_ke_khai === 'Tháng'
               ? 'Tháng'
               : 'Quý') as AccountingFilingCycle,
@@ -2268,6 +2280,7 @@ export default function App() {
     setAccountingClientModalOpen(false);
     const target = editingAccountingClient;
     setEditingAccountingClient(null);
+    setAccountingClientPrefillDraft(null);
     try {
       if (target?.docId) {
         await updateAccountingClientDoc(user, target.docId, entry);
@@ -2287,6 +2300,50 @@ export default function App() {
     } catch {
       pushToast('Không thể lưu khách hàng kế toán', 'error');
     }
+  };
+
+  const handleQuickAddClientFromSuspension = (summary: SuspensionCompanySummary) => {
+    setEditingAccountingClient(null);
+    setAccountingClientPrefillDraft(buildAccountingClientPrefillFromSuspension(summary));
+    setAccountingClientModalTab('general');
+    setAccountingClientModalOpen(true);
+  };
+
+  const handleQuickResumeAccountingClient = async (
+    client: AccountingClient,
+    resumeDateIso: string
+  ) => {
+    if (!user) return;
+    try {
+      await quickUpdateClientSuspensionStatusDoc(
+        user,
+        client,
+        {
+          trang_thai: 'Đang phục vụ',
+          ngay_hoat_dong_lai: resumeDateIso,
+        },
+        `Chuyển trạng thái sang Đang phục vụ · Hoạt động trở lại từ ${resumeDateIso}`
+      );
+      pushToast(
+        'Đã chuyển doanh nghiệp sang Đang phục vụ',
+        'success',
+        `MST ${client.mst} · Hoạt động lại từ ${resumeDateIso}`
+      );
+    } catch (err) {
+      pushToast(
+        'Không thể cập nhật trạng thái hoạt động lại',
+        'error',
+        err instanceof Error ? err.message : undefined
+      );
+      throw err;
+    }
+  };
+
+  const handleNavigateTaxTracking = (mst?: string) => {
+    if (mst) {
+      setPendingTaxSearchTerm(mst);
+    }
+    setActiveView('accounting_tax');
   };
 
   const handleQuickRenewToken = async (
@@ -3005,6 +3062,7 @@ export default function App() {
       primaryLabel: 'Thêm khách hàng',
       onPrimary: () => {
         setEditingAccountingClient(null);
+        setAccountingClientPrefillDraft(null);
         setAccountingClientModalTab('general');
         setAccountingClientModalOpen(true);
       },
@@ -3199,6 +3257,8 @@ export default function App() {
                 setPendingAccountingClientsTab('tokens');
                 setActiveView('accounting_clients');
               }}
+              onNavigateTaxTracking={handleNavigateTaxTracking}
+              onQuickAddClientFromSuspension={handleQuickAddClientFromSuspension}
               onEditJob={(idx) => {
                 setDuplicatingJobIndex(null);
                 setRenewalJobDraft(null);
@@ -3281,6 +3341,7 @@ export default function App() {
           {activeView === 'suspension_stats' && canAccessView('suspension_stats') && (
             <SuspensionStatsView
               jobs={jobs}
+              accountingClients={accountingClients}
               isLoading={isLoadingData}
               warningDays={suspensionWarningDays}
               onChangeWarningDays={handleChangeSuspensionWarningDays}
@@ -3293,6 +3354,10 @@ export default function App() {
                 setJobModalOpen(true);
               }}
               onCreateRenewalJob={handleOpenRenewalJob}
+              onQuickAddToTaxTracking={handleQuickAddClientFromSuspension}
+              onViewTaxTracking={
+                canAccessView('accounting_tax') ? handleNavigateTaxTracking : undefined
+              }
               onNavigateJobs={() => setActiveView('jobs')}
               onNotify={pushToast}
             />
@@ -3347,6 +3412,7 @@ export default function App() {
           {activeView === 'accounting_clients' && canAccessView('accounting_clients') && (
             <AccountingClientsView
               clients={accountingClients}
+              jobs={jobs}
               isLoading={isLoadingData}
               tokenWarningDays={tokenWarningDays}
               onChangeTokenWarningDays={handleChangeTokenWarningDays}
@@ -3354,11 +3420,13 @@ export default function App() {
               onConsumeInitialTab={() => setPendingAccountingClientsTab(null)}
               onAdd={() => {
                 setEditingAccountingClient(null);
+                setAccountingClientPrefillDraft(null);
                 setAccountingClientModalTab('general');
                 setAccountingClientModalOpen(true);
               }}
               onEdit={(client, tab = 'general') => {
                 setEditingAccountingClient(client);
+                setAccountingClientPrefillDraft(null);
                 setAccountingClientModalTab(tab);
                 setAccountingClientModalOpen(true);
               }}
@@ -3368,6 +3436,7 @@ export default function App() {
               onQuickRenewToken={handleQuickRenewToken}
               onQuickUpdateTokenDevice={handleQuickUpdateTokenDevice}
               onQuickUpdateDriveLink={handleQuickUpdateClientDriveLink}
+              onQuickResumeClient={handleQuickResumeAccountingClient}
               driveAccessToken={driveAccessToken}
               driveAccountEmail={driveAccountEmail}
               isConnectingDrive={isConnectingDrive}
@@ -3383,9 +3452,25 @@ export default function App() {
             <AccountingTaxView
               clients={accountingClients}
               filings={accountingTaxFilings}
+              jobs={jobs}
               isLoading={isLoadingData}
               tokenWarningDays={tokenWarningDays}
+              suspensionWarningDays={suspensionWarningDays}
+              initialSearchTerm={pendingTaxSearchTerm}
+              onConsumeInitialSearch={() => setPendingTaxSearchTerm('')}
               onUpsertFiling={handleUpsertTaxFiling}
+              onQuickAddClientFromSuspension={handleQuickAddClientFromSuspension}
+              onQuickResumeClient={handleQuickResumeAccountingClient}
+              onEditClientDates={
+                canAccessView('accounting_clients')
+                  ? (client) => {
+                      setEditingAccountingClient(client);
+                      setAccountingClientPrefillDraft(null);
+                      setAccountingClientModalTab('general');
+                      setAccountingClientModalOpen(true);
+                    }
+                  : undefined
+              }
               onNavigateTokens={() => {
                 setPendingAccountingClientsTab('tokens');
                 setActiveView('accounting_clients');
@@ -3529,6 +3614,8 @@ export default function App() {
           <AccountingClientModal
             isOpen={accountingClientModalOpen}
             editingClient={editingAccountingClient}
+            prefillDraft={accountingClientPrefillDraft}
+            jobs={jobs}
             initialTab={accountingClientModalTab}
             companyDirectory={companyDirectory}
             staffSuggestions={staffSuggestions}
@@ -3542,6 +3629,7 @@ export default function App() {
             onClose={() => {
               setAccountingClientModalOpen(false);
               setEditingAccountingClient(null);
+              setAccountingClientPrefillDraft(null);
             }}
             onSave={handleSaveAccountingClient}
           />

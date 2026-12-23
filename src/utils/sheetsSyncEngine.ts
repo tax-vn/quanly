@@ -201,6 +201,9 @@ export const SYNC_TABLE_CONFIGS: Record<SyncTableKey, SyncTableConfig> = {
       { key: 'nhan_vien', header: 'Nhân viên', aliases: ['nhan vien', 'phụ trách'] },
       { key: 'trang_thai', header: 'Trạng thái', aliases: ['trang thai'] },
       { key: 'ngay_bat_dau', header: 'Ngày bắt đầu', aliases: ['ngay bat dau'], type: 'date' },
+      { key: 'tam_ngung_tu', header: 'Tạm ngưng từ ngày', aliases: ['tam ngung tu ngay', 'tam ngung tu', 'tạm ngưng từ'], type: 'date' },
+      { key: 'tam_ngung_den', header: 'Tạm ngưng đến ngày', aliases: ['tam ngung den ngay', 'tam ngung den', 'tạm ngưng đến'], type: 'date' },
+      { key: 'ngay_hoat_dong_lai', header: 'Ngày hoạt động trở lại', aliases: ['ngay hoat dong tro lai', 'hoat dong lai', 'hoạt động trở lại'], type: 'date' },
       { key: 'ky_ke_khai', header: 'Kỳ kê khai', aliases: ['ky ke khai'] },
       { key: 'chu_ky_phi', header: 'Chu kỳ phí', aliases: ['chu ky phi'] },
       { key: 'phi_dich_vu', header: 'Phí dịch vụ', aliases: ['phi dich vu', 'phí'], type: 'number' },
@@ -640,6 +643,9 @@ export function serializeAppTableRows(
         nhan_vien: c.nhan_vien || '',
         trang_thai: c.trang_thai || 'Đang phục vụ',
         ngay_bat_dau: c.ngay_bat_dau || '',
+        tam_ngung_tu: c.tam_ngung_tu || '',
+        tam_ngung_den: c.tam_ngung_den || '',
+        ngay_hoat_dong_lai: c.ngay_hoat_dong_lai || '',
         ky_ke_khai: c.ky_ke_khai || 'Quý',
         chu_ky_phi: c.chu_ky_phi || 'Tháng',
         phi_dich_vu: String(Number(c.phi_dich_vu) || 0),
@@ -1316,6 +1322,15 @@ export async function executeTableSync(params: {
               ngay_bat_dau: hasSheetCol('ngay_bat_dau')
                 ? sVals.ngay_bat_dau ?? existing.ngay_bat_dau
                 : existing.ngay_bat_dau,
+              tam_ngung_tu: hasSheetCol('tam_ngung_tu')
+                ? sVals.tam_ngung_tu ?? existing.tam_ngung_tu ?? ''
+                : existing.tam_ngung_tu || '',
+              tam_ngung_den: hasSheetCol('tam_ngung_den')
+                ? sVals.tam_ngung_den ?? existing.tam_ngung_den ?? ''
+                : existing.tam_ngung_den || '',
+              ngay_hoat_dong_lai: hasSheetCol('ngay_hoat_dong_lai')
+                ? sVals.ngay_hoat_dong_lai ?? existing.ngay_hoat_dong_lai ?? ''
+                : existing.ngay_hoat_dong_lai || '',
               ky_ke_khai: hasSheetCol('ky_ke_khai')
                 ? ((sVals.ky_ke_khai as AccountingFilingCycle) || existing.ky_ke_khai)
                 : existing.ky_ke_khai,
@@ -1362,6 +1377,9 @@ export async function executeTableSync(params: {
               nhan_vien: sVals.nhan_vien || '',
               trang_thai: (sVals.trang_thai as AccountingClientStatus) || 'Đang phục vụ',
               ngay_bat_dau: sVals.ngay_bat_dau || '',
+              tam_ngung_tu: sVals.tam_ngung_tu || '',
+              tam_ngung_den: sVals.tam_ngung_den || '',
+              ngay_hoat_dong_lai: sVals.ngay_hoat_dong_lai || '',
               ky_ke_khai: (sVals.ky_ke_khai as AccountingFilingCycle) || 'Quý',
               chu_ky_phi: (sVals.chu_ky_phi as AccountingFilingCycle) || 'Tháng',
               phi_dich_vu: fee,

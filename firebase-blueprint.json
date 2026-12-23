@@ -583,6 +583,21 @@
           "enum": ["Đang phục vụ", "Tạm dừng", "Ngừng dịch vụ"]
         },
         "ngay_bat_dau": { "type": "string", "maxLength": 32 },
+        "tam_ngung_tu": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional start date of business suspension (manual input or applied from suspension jobs)."
+        },
+        "tam_ngung_den": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional expected end date of business suspension."
+        },
+        "ngay_hoat_dong_lai": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional date when the business officially resumed operations (overrides/truncates earlier suspension intervals)."
+        },
         "ky_ke_khai": { "type": "string", "enum": ["Tháng", "Quý"] },
         "chu_ky_phi": { "type": "string", "enum": ["Tháng", "Quý"] },
         "phi_dich_vu": { "type": "number" },

@@ -1180,6 +1180,9 @@ function sanitizeAccountingClientCore(entry: AccountingClient) {
     nhan_vien: clampStr(entry.nhan_vien, 120),
     trang_thai: trangThai,
     ngay_bat_dau: clampStr(entry.ngay_bat_dau, 32),
+    tam_ngung_tu: clampStr(entry.tam_ngung_tu, 32),
+    tam_ngung_den: clampStr(entry.tam_ngung_den, 32),
+    ngay_hoat_dong_lai: clampStr(entry.ngay_hoat_dong_lai, 32),
     ky_ke_khai: kyKeKhai,
     chu_ky_phi: chuKyPhi,
     phi_dich_vu: clampFee(entry.phi_dich_vu),
@@ -1394,6 +1397,57 @@ export async function quickUpdateClientDriveLinkDoc(
   });
 }
 
+export async function quickUpdateClientSuspensionStatusDoc(
+  user: User,
+  client: AccountingClient,
+  patch: {
+    trang_thai?: AccountingClientStatus;
+    tam_ngung_tu?: string;
+    tam_ngung_den?: string;
+    ngay_hoat_dong_lai?: string;
+  },
+  auditSummary?: string
+): Promise<void> {
+  if (!client.docId) return;
+  const actor = getActorInfo(user);
+  const path = `accountingClients/${client.docId}`;
+  const updatePayload: Record<string, unknown> = {
+    updatedByUid: actor.uid,
+    updatedByEmail: actor.email,
+    updatedByName: actor.name,
+    updatedAt: serverTimestamp(),
+  };
+
+  if (patch.trang_thai !== undefined && VALID_CLIENT_STATUSES.includes(patch.trang_thai)) {
+    updatePayload.trang_thai = patch.trang_thai;
+  }
+  if (patch.tam_ngung_tu !== undefined) {
+    updatePayload.tam_ngung_tu = clampStr(patch.tam_ngung_tu, 32);
+  }
+  if (patch.tam_ngung_den !== undefined) {
+    updatePayload.tam_ngung_den = clampStr(patch.tam_ngung_den, 32);
+  }
+  if (patch.ngay_hoat_dong_lai !== undefined) {
+    updatePayload.ngay_hoat_dong_lai = clampStr(patch.ngay_hoat_dong_lai, 32);
+  }
+
+  try {
+    await updateDoc(doc(db, 'accountingClients', client.docId), updatePayload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'update',
+    module: 'accounting',
+    mst: client.mst,
+    ten_cty: client.ten_cty,
+    summary:
+      auditSummary ||
+      `Cập nhật trạng thái tạm ngưng / hoạt động lại (${patch.trang_thai || client.trang_thai}${patch.ngay_hoat_dong_lai ? `, hoạt động lại từ ${patch.ngay_hoat_dong_lai}` : ''})`,
+  });
+}
+
 export async function deleteAccountingClientDoc(
   user: User,
   client: AccountingClient
@@ -1458,6 +1512,9 @@ export async function importAccountingClientsFromExcel(
           nhan_vien: draft.nhan_vien || existing?.nhan_vien || '',
           trang_thai: draft.trang_thai || existing?.trang_thai || 'Đang phục vụ',
           ngay_bat_dau: draft.ngay_bat_dau || existing?.ngay_bat_dau || '',
+          tam_ngung_tu: existing?.tam_ngung_tu || '',
+          tam_ngung_den: existing?.tam_ngung_den || '',
+          ngay_hoat_dong_lai: existing?.ngay_hoat_dong_lai || '',
           ky_ke_khai: draft.ky_ke_khai || existing?.ky_ke_khai || 'Quý',
           chu_ky_phi: draft.chu_ky_phi || existing?.chu_ky_phi || 'Quý',
           phi_dich_vu:

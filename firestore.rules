@@ -408,7 +408,8 @@ service cloud.firestore {
         ]) &&
         data.keys().hasOnly([
           'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
-          'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
+          'trang_thai', 'ngay_bat_dau', 'tam_ngung_tu', 'tam_ngung_den', 'ngay_hoat_dong_lai',
+          'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
           'custom_tax_types', 'ghi_chu', 'drive_link',
           'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
           'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
@@ -424,6 +425,9 @@ service cloud.firestore {
         data.nhan_vien is string && data.nhan_vien.size() <= 120 &&
         data.trang_thai in ['Đang phục vụ', 'Tạm dừng', 'Ngừng dịch vụ'] &&
         data.ngay_bat_dau is string && data.ngay_bat_dau.size() <= 32 &&
+        (!('tam_ngung_tu' in data) || (data.tam_ngung_tu is string && data.tam_ngung_tu.size() <= 32)) &&
+        (!('tam_ngung_den' in data) || (data.tam_ngung_den is string && data.tam_ngung_den.size() <= 32)) &&
+        (!('ngay_hoat_dong_lai' in data) || (data.ngay_hoat_dong_lai is string && data.ngay_hoat_dong_lai.size() <= 32)) &&
         data.ky_ke_khai in ['Tháng', 'Quý'] &&
         data.chu_ky_phi in ['Tháng', 'Quý'] &&
         data.phi_dich_vu is number && data.phi_dich_vu >= 0 && data.phi_dich_vu <= 1000000000000 &&
@@ -647,10 +651,10 @@ service cloud.firestore {
     match /jobs/{jobId} {
       allow get: if isVerifiedUser() &&
         isValidId(jobId) &&
-        (hasModule('jobs') || hasModule('suspension_stats') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
+        (hasModule('jobs') || hasModule('suspension_stats') || hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
 
       allow list: if isVerifiedUser() &&
-        (hasModule('jobs') || hasModule('suspension_stats') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
+        (hasModule('jobs') || hasModule('suspension_stats') || hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
 
       allow create: if isVerifiedUser() &&
         isValidId(jobId) &&
@@ -909,10 +913,10 @@ service cloud.firestore {
     match /accountingClients/{clientId} {
       allow get: if isVerifiedUser() &&
         isValidId(clientId) &&
-        (hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
+        (hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('suspension_stats') || hasModule('dashboard'));
 
       allow list: if isVerifiedUser() &&
-        (hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('dashboard'));
+        (hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('bank_transactions') || hasModule('suspension_stats') || hasModule('dashboard'));
 
       allow create: if isVerifiedUser() &&
         isValidId(clientId) &&
@@ -922,7 +926,7 @@ service cloud.firestore {
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
         incoming().createdAt == request.time &&
         incoming().updatedAt == request.time &&
-        hasModule('accounting_clients');
+        (hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('suspension_stats'));
 
       allow update: if isVerifiedUser() &&
         isValidId(clientId) &&
@@ -931,34 +935,45 @@ service cloud.firestore {
         incoming().createdAt == existing().createdAt &&
         incoming().updatedByUid == request.auth.uid &&
         incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
-        incoming().updatedAt == request.time &&
-        hasModule('accounting_clients') && (
-          isAdmin() ||
-          // Action 1: Quick inline edit of Token label code / storage location / Drive link on table
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'token_code', 'token_noi_giu', 'drive_link',
-            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
-          ]) ||
-          // Action 2: Quick Token renewal / expiry update
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
-            'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu',
-            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
-          ]) ||
-          // Action 3: Update web accounts list or custom tax types
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'web_accounts', 'custom_tax_types',
-            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
-          ]) ||
-          // Action 4: Full client profile edit or Excel merge update
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
-            'trang_thai', 'ngay_bat_dau', 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
-            'custom_tax_types', 'ghi_chu', 'drive_link',
-            'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
-            'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
-            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
-          ])
+        incoming().updatedAt == request.time && (
+          (
+            hasModule('accounting_clients') && (
+              isAdmin() ||
+              // Action 1: Quick inline edit of Token label code / storage location / Drive link on table
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'token_code', 'token_noi_giu', 'drive_link',
+                'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+              ]) ||
+              // Action 2: Quick Token renewal / expiry update
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+                'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu',
+                'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+              ]) ||
+              // Action 3: Update web accounts list or custom tax types
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'web_accounts', 'custom_tax_types',
+                'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+              ]) ||
+              // Action 4: Full client profile edit or Excel merge update
+              incoming().diff(existing()).affectedKeys().hasOnly([
+                'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
+                'trang_thai', 'ngay_bat_dau', 'tam_ngung_tu', 'tam_ngung_den', 'ngay_hoat_dong_lai',
+                'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
+                'custom_tax_types', 'ghi_chu', 'drive_link',
+                'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
+                'token_ngay_het_han', 'token_noi_giu', 'token_ghi_chu', 'web_accounts',
+                'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+              ])
+            )
+          ) || (
+            // Action 5: Quick suspension / resumption status update from Tax Filing Tracker
+            hasModule('accounting_tax') &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'trang_thai', 'tam_ngung_tu', 'tam_ngung_den', 'ngay_hoat_dong_lai',
+              'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+            ])
+          )
         );
 
       allow delete: if isVerifiedUser() &&

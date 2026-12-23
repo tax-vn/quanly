@@ -14,6 +14,7 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  FileCheck2,
   FileSpreadsheet,
   FolderOpen,
   Link2,
@@ -23,8 +24,10 @@ import {
   RotateCcw,
   Search,
   Split,
+  UserPlus,
 } from 'lucide-react';
-import { JobRecord, ToastItem } from '../types';
+import { AccountingClient, JobRecord, ToastItem } from '../types';
+import { normalizeMst } from '../utils/accountingHelpers';
 import {
   formatDateDisplay,
   formatFee,
@@ -56,6 +59,7 @@ type SortDir = 'asc' | 'desc';
 
 interface SuspensionStatsViewProps {
   jobs: JobRecord[];
+  accountingClients?: AccountingClient[];
   isLoading: boolean;
   warningDays: SuspensionWarningDays;
   onChangeWarningDays: (days: SuspensionWarningDays) => void;
@@ -63,6 +67,8 @@ interface SuspensionStatsViewProps {
   onConsumeInitialFilter?: () => void;
   onEditJob: (originalIndex: number) => void;
   onCreateRenewalJob: (draft: JobRecord) => void;
+  onQuickAddToTaxTracking?: (summary: SuspensionCompanySummary) => void;
+  onViewTaxTracking?: (mst: string) => void;
   onNavigateJobs: () => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
@@ -82,6 +88,7 @@ function getSourceShortLabel(source: 'noi_dung' | 'ghi_chu' | 'both' | 'none'): 
 
 export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   jobs,
+  accountingClients = [],
   isLoading,
   warningDays,
   onChangeWarningDays,
@@ -89,6 +96,8 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   onConsumeInitialFilter,
   onEditJob,
   onCreateRenewalJob,
+  onQuickAddToTaxTracking,
+  onViewTaxTracking,
   onNavigateJobs,
   onNotify,
 }) => {
@@ -117,6 +126,15 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   }, [initialStatusFilter, onConsumeInitialFilter]);
 
   const allSuspensionJobs = useMemo(() => extractSuspensionJobs(jobs), [jobs]);
+
+  const accountingClientByMst = useMemo(() => {
+    const map = new Map<string, AccountingClient>();
+    for (const c of accountingClients) {
+      const key = normalizeMst(c.mst);
+      if (key && !map.has(key)) map.set(key, c);
+    }
+    return map;
+  }, [accountingClients]);
 
   const profileTypeOptions = useMemo(() => {
     const map = new Map<string, number>();
@@ -808,6 +826,9 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                 filteredSummaries.map((group, idx) => {
                   const key = getGroupKey(group, idx);
                   const isExpanded = expandedKeys.has(key);
+                  const linkedAccClient = group.mst
+                    ? accountingClientByMst.get(normalizeMst(group.mst))
+                    : undefined;
                   const rowToneClass = isExpanded
                     ? 'bg-[#EFF6FF]/45'
                     : group.expiryAlert.level === 'expired'
@@ -871,6 +892,15 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                               )}
                             </div>
                           )}
+                          {linkedAccClient ? (
+                            <div className="text-[11px] font-medium text-[#15803D] mt-0.5">
+                              Đã theo dõi kê khai thuế ({linkedAccClient.trang_thai})
+                            </div>
+                          ) : group.expiryAlert.needsContact ? (
+                            <div className="text-[11px] font-medium text-[#B45309] mt-0.5">
+                              Chưa có trong theo dõi kê khai thuế
+                            </div>
+                          ) : null}
                         </td>
 
                         <td className="py-3 px-3 align-top text-right whitespace-nowrap">
@@ -1041,6 +1071,32 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                 <span className="tabular-nums">{group.allLinks.length} link</span>
                               </button>
                             )}
+
+                            {linkedAccClient && onViewTaxTracking ? (
+                              <button
+                                type="button"
+                                onClick={() => onViewTaxTracking(group.mst)}
+                                title="Mở Tiến độ Kê khai Thuế của doanh nghiệp này"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#15803D] bg-[#F0FDF4] hover:bg-[#DCFCE7] border border-[#BBF7D0] rounded-md transition-colors whitespace-nowrap shrink-0"
+                              >
+                                <FileCheck2 className="w-3 h-3 shrink-0" />
+                                <span>Kê khai thuế</span>
+                              </button>
+                            ) : !linkedAccClient && onQuickAddToTaxTracking && group.mst ? (
+                              <button
+                                type="button"
+                                onClick={() => onQuickAddToTaxTracking(group)}
+                                title="Thêm nhanh vào Khách hàng Kế toán để theo dõi tiến độ kê khai thuế"
+                                className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                                  group.expiryAlert.needsContact
+                                    ? 'text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4]'
+                                    : 'text-[#334155] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0]'
+                                }`}
+                              >
+                                <UserPlus className="w-3 h-3 shrink-0" />
+                                <span>Theo dõi thuế</span>
+                              </button>
+                            ) : null}
 
                             <button
                               type="button"

@@ -1,21 +1,27 @@
-import React, { useDeferredValue, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  AlertTriangle,
   BellRing,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   FileSpreadsheet,
   Filter,
   Pencil,
+  PlayCircle,
   Plus,
   RotateCcw,
   Search,
+  UserPlus,
   X,
 } from 'lucide-react';
 import {
   AccountingClient,
   AccountingTaxFiling,
   AccountingTaxItem,
+  JobRecord,
   TaxFilingPeriodType,
   TaxFilingStatus,
   ToastItem,
@@ -33,6 +39,7 @@ import {
   getStatutoryTaxDeadline,
   isTaxItemComplete,
   makeCustomTaxCode,
+  normalizeMst,
   TAX_STATUS_META,
   TAX_STATUS_ORDER,
   TaxColumnDef,
@@ -44,12 +51,32 @@ import {
   parseFee,
   removeVietnameseTones,
 } from '../utils/formatters';
+import {
+  SuspensionCompanySummary,
+  SuspensionWarningDays,
+} from '../utils/suspensionStats';
+import {
+  buildLinkedSuspensionMap,
+  evaluateClientTaxPeriodStatus,
+  findUnlistedSuspensionTaxAlerts,
+} from '../utils/taxSuspensionTracker';
+
+export type TaxActivityScopeFilter =
+  | 'must_file'
+  | 'resumed'
+  | 'partial'
+  | 'exempt'
+  | 'all';
 
 interface AccountingTaxViewProps {
   clients: AccountingClient[];
+  jobs: JobRecord[];
   filings: AccountingTaxFiling[];
   isLoading: boolean;
   tokenWarningDays: TokenWarningDays;
+  suspensionWarningDays?: SuspensionWarningDays;
+  initialSearchTerm?: string;
+  onConsumeInitialSearch?: () => void;
   onUpsertFiling: (
     payload: {
       client: AccountingClient;
@@ -62,6 +89,9 @@ interface AccountingTaxViewProps {
     },
     existingFiling?: AccountingTaxFiling | null
   ) => Promise<void>;
+  onQuickAddClientFromSuspension?: (summary: SuspensionCompanySummary) => void;
+  onQuickResumeClient?: (client: AccountingClient, resumeDateIso: string) => Promise<void>;
+  onEditClientDates?: (client: AccountingClient) => void;
   onNavigateTokens: () => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
@@ -91,10 +121,17 @@ function loadLocalCustomColumns(): TaxColumnDef[] {
 
 export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
   clients,
+  jobs,
   filings,
   isLoading,
   tokenWarningDays,
+  suspensionWarningDays = 30,
+  initialSearchTerm = '',
+  onConsumeInitialSearch,
   onUpsertFiling,
+  onQuickAddClientFromSuspension,
+  onQuickResumeClient,
+  onEditClientDates,
   onNavigateTokens,
   onNotify,
 }) => {
@@ -103,6 +140,7 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
   const [year, setYear] = useState<number>(initialQuarter.year);
   const [periodNumber, setPeriodNumber] = useState<number>(initialQuarter.periodNumber);
 
+  const [activityScope, setActivityScope] = useState<TaxActivityScopeFilter>('must_file');
   const [onlyMatchingCycle, setOnlyMatchingCycle] = useState<boolean>(false);
   const [searchTerm, setSearchTerm] = useState('');
   const deferredSearchTerm = useDeferredValue(searchTerm);
@@ -112,10 +150,21 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
   >('all');
   const [statusColumnScope, setStatusColumnScope] = useState<string>('required');
 
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
+  const [resumingClientId, setResumingClientId] = useState<string | null>(null);
+
   const [localCustomCols, setLocalCustomCols] = useState<TaxColumnDef[]>(loadLocalCustomColumns);
   const [addColModalOpen, setAddColModalOpen] = useState(false);
   const [newColLabel, setNewColLabel] = useState('');
   const [savingCellKey, setSavingCellKey] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialSearchTerm) {
+      setSearchTerm(initialSearchTerm);
+      setActivityScope('all');
+      onConsumeInitialSearch?.();
+    }
+  }, [initialSearchTerm, onConsumeInitialSearch]);
 
   // Cell detail editor modal state
   const [editingCell, setEditingCell] = useState<{
@@ -196,27 +245,38 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
     return Array.from(map.values());
   }, [clients, filings, localCustomCols, periodKey, periodType]);
 
-  const activeClients = useMemo(
-    () => clients.filter((c) => c.trang_thai === 'Đang phục vụ'),
+  // Include both 'Đang phục vụ' and 'Tạm dừng' clients; exclude 'Ngừng dịch vụ'
+  const trackableClients = useMemo(
+    () => clients.filter((c) => c.trang_thai !== 'Ngừng dịch vụ'),
     [clients]
+  );
+
+  const linkedSuspensionMap = useMemo(
+    () => buildLinkedSuspensionMap(jobs, suspensionWarningDays),
+    [jobs, suspensionWarningDays]
+  );
+
+  const unlistedSuspensionAlerts = useMemo(
+    () => findUnlistedSuspensionTaxAlerts(jobs, clients, suspensionWarningDays),
+    [jobs, clients, suspensionWarningDays]
   );
 
   const staffOptions = useMemo(() => {
     const set = new Set<string>();
-    activeClients.forEach((c) => {
+    trackableClients.forEach((c) => {
       if (c.nhan_vien?.trim()) set.add(c.nhan_vien.trim());
     });
     return Array.from(set).sort((a, b) => a.localeCompare(b, 'vi'));
-  }, [activeClients]);
+  }, [trackableClients]);
 
   const activeRequiredCodes = useMemo(() => {
     if (periodType === 'year') return ['BCTC'];
     return ['GTGT', 'TNCN', 'TNDN'];
   }, [periodType]);
 
-  // Build rows with status summary
+  // Build rows with period-aware suspension evaluation & tax status summary
   const allRows = useMemo(() => {
-    return activeClients.map((client) => {
+    return trackableClients.map((client) => {
       const filing = client.docId ? periodFilingMap.get(client.docId) || null : null;
       const itemMap = new Map<string, AccountingTaxItem>();
       (filing?.items || []).forEach((it) => itemMap.set(it.code, it));
@@ -233,6 +293,15 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
       }
       const isRowComplete = requiredCols.length > 0 && completedCount === requiredCols.length;
       const tokenAlert = computeTokenExpiryAlert(client.token_ngay_het_han, tokenWarningDays);
+      const linkedSummary = linkedSuspensionMap.get(normalizeMst(client.mst)) || null;
+      const taxEval = evaluateClientTaxPeriodStatus(
+        client,
+        linkedSummary,
+        periodType,
+        year,
+        periodNumber,
+        suspensionWarningDays
+      );
 
       return {
         client,
@@ -244,12 +313,29 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
         inProgressCount,
         isRowComplete,
         tokenAlert,
+        taxEval,
       };
     });
-  }, [activeClients, periodFilingMap, columns, activeRequiredCodes, tokenWarningDays]);
+  }, [
+    trackableClients,
+    periodFilingMap,
+    columns,
+    activeRequiredCodes,
+    tokenWarningDays,
+    linkedSuspensionMap,
+    periodType,
+    year,
+    periodNumber,
+    suspensionWarningDays,
+  ]);
 
-  // Base rows filtered by cycle, staff, and search (used to compute live status counts)
-  const baseFilteredRows = useMemo(() => {
+  const staleSuspendedRows = useMemo(
+    () => allRows.filter((r) => r.taxEval.profile.needsStatusSyncToActive),
+    [allRows]
+  );
+
+  // Filter by cycle, staff, and search (before activity scope & status filters)
+  const searchFilteredRows = useMemo(() => {
     const q = removeVietnameseTones(deferredSearchTerm.trim().toLowerCase());
     return allRows.filter((r) => {
       if (onlyMatchingCycle && periodType !== 'year') {
@@ -259,13 +345,44 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
       if (staffFilter !== 'all' && (r.client.nhan_vien || '').trim() !== staffFilter) return false;
       if (q) {
         const hay = removeVietnameseTones(
-          `${r.client.mst} ${r.client.ten_cty} ${r.client.nhan_vien}`.toLowerCase()
+          `${r.client.mst} ${r.client.ten_cty} ${r.client.nhan_vien} ${r.taxEval.statusLabel}`.toLowerCase()
         );
         if (!hay.includes(q)) return false;
       }
       return true;
     });
   }, [allRows, onlyMatchingCycle, periodType, staffFilter, deferredSearchTerm]);
+
+  const activityCounts = useMemo(() => {
+    let must_file = 0;
+    let resumed = 0;
+    let partial = 0;
+    let exempt = 0;
+    for (const r of searchFilteredRows) {
+      if (r.taxEval.mustFile) must_file += 1;
+      if (r.taxEval.category === 'resumed_must_file') resumed += 1;
+      if (r.taxEval.category === 'partial_suspension_must_file') partial += 1;
+      if (r.taxEval.category === 'full_suspension_exempt') exempt += 1;
+    }
+    return {
+      must_file,
+      resumed,
+      partial,
+      exempt,
+      all: searchFilteredRows.length,
+    };
+  }, [searchFilteredRows]);
+
+  // Apply activity scope filter
+  const baseFilteredRows = useMemo(() => {
+    return searchFilteredRows.filter((r) => {
+      if (activityScope === 'must_file') return r.taxEval.mustFile;
+      if (activityScope === 'resumed') return r.taxEval.category === 'resumed_must_file';
+      if (activityScope === 'partial') return r.taxEval.category === 'partial_suspension_must_file';
+      if (activityScope === 'exempt') return r.taxEval.category === 'full_suspension_exempt';
+      return true;
+    });
+  }, [searchFilteredRows, activityScope]);
 
   const matchesRowStatusFilter = React.useCallback(
     (
@@ -337,16 +454,28 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
     return counts;
   }, [baseFilteredRows, statusColumnScope, matchesRowStatusFilter]);
 
+  // KPI strip strictly counts must-file enterprises (excludes full-period exempt suspensions)
   const summary = useMemo(() => {
-    const total = baseFilteredRows.length;
-    const done = baseFilteredRows.filter((r) => r.isRowComplete).length;
-    const inProgress = baseFilteredRows.filter((r) => !r.isRowComplete && r.inProgressCount > 0).length;
-    const notStarted = total - done - inProgress;
+    const mustFileRows = searchFilteredRows.filter((r) => r.taxEval.mustFile);
+    const total = mustFileRows.length;
+    const done = mustFileRows.filter((r) => r.isRowComplete).length;
+    const inProgress = mustFileRows.filter(
+      (r) => !r.isRowComplete && r.inProgressCount > 0
+    ).length;
+    const exempt = searchFilteredRows.filter(
+      (r) => r.taxEval.category === 'full_suspension_exempt'
+    ).length;
+    const resumedOrPartial = mustFileRows.filter(
+      (r) =>
+        r.taxEval.category === 'resumed_must_file' ||
+        r.taxEval.category === 'partial_suspension_must_file'
+    ).length;
     const pct = total > 0 ? Math.round((done / total) * 100) : 0;
-    return { total, done, inProgress, notStarted, pct };
-  }, [baseFilteredRows]);
+    return { total, done, inProgress, exempt, resumedOrPartial, pct };
+  }, [searchFilteredRows]);
 
   const hasActiveFilters =
+    activityScope !== 'must_file' ||
     statusFilter !== 'all' ||
     statusColumnScope !== 'required' ||
     staffFilter !== 'all' ||
@@ -354,11 +483,22 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
     searchTerm.trim() !== '';
 
   const resetFilters = () => {
+    setActivityScope('must_file');
     setStatusFilter('all');
     setStatusColumnScope('required');
     setStaffFilter('all');
     setOnlyMatchingCycle(false);
     setSearchTerm('');
+  };
+
+  const handleQuickResumeAction = async (client: AccountingClient, resumeDateIso: string) => {
+    if (!client.docId || !onQuickResumeClient) return;
+    setResumingClientId(client.docId);
+    try {
+      await onQuickResumeClient(client, resumeDateIso);
+    } finally {
+      setResumingClientId(null);
+    }
   };
 
   const handleCycleCellStatus = async (
@@ -594,19 +734,160 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
         </div>
       </div>
 
+      {/* Alert Banner: Expired/Expiring Suspensions Missing from Tax Tracking or Stale Status */}
+      {(unlistedSuspensionAlerts.length > 0 || staleSuspendedRows.length > 0) && (
+        <div className="shrink-0 bg-white border border-[#FDE68A] rounded-xl overflow-hidden">
+          <div className="px-4 py-2.5 bg-[#FFFBEB] flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-[#D97706] shrink-0" />
+              <div className="text-xs text-[#92400E] leading-snug">
+                {unlistedSuspensionAlerts.length > 0 && (
+                  <span>
+                    Có{' '}
+                    <strong className="font-mono tabular-nums text-[#DC2626]">
+                      {unlistedSuspensionAlerts.length}
+                    </strong>{' '}
+                    DN hết hạn / sắp hết tạm ngưng từ <strong>Thống kê Tạm ngưng</strong> chưa có trong danh sách kê khai thuế
+                  </span>
+                )}
+                {unlistedSuspensionAlerts.length > 0 && staleSuspendedRows.length > 0 && (
+                  <span className="mx-1.5 text-[#D97706]">·</span>
+                )}
+                {staleSuspendedRows.length > 0 && (
+                  <span>
+                    <strong className="font-mono tabular-nums text-[#DC2626]">
+                      {staleSuspendedRows.length}
+                    </strong>{' '}
+                    KH đang đánh dấu <em>Tạm dừng</em> nhưng đã quá hạn tạm ngưng cần chuyển sang <em>Đang phục vụ</em>
+                  </span>
+                )}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setAlertsExpanded((v) => !v)}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#92400E] bg-white hover:bg-[#FEF3C7] border border-[#FCD34D] rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <span>{alertsExpanded ? 'Thu gọn danh sách' : 'Xem & xử lý nhanh'}</span>
+              {alertsExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+
+          {alertsExpanded && (
+            <div className="max-h-56 overflow-y-auto divide-y divide-[#F1F5F9] text-xs">
+              {staleSuspendedRows.map((row) => (
+                <div
+                  key={`stale_${row.client.docId || row.client.mst}`}
+                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-[#F8FAFC]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                        {row.client.mst}
+                      </span>
+                      <span className="font-semibold text-[#0F172A] truncate">
+                        {row.client.ten_cty}
+                      </span>
+                      <span className="text-[11px] font-semibold text-[#DC2626]">
+                        · Đang đánh dấu Tạm dừng ({row.taxEval.detailLabel || 'đã hết hạn'})
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onQuickResumeClient && row.client.docId && (
+                      <button
+                        type="button"
+                        disabled={resumingClientId === row.client.docId}
+                        onClick={() =>
+                          handleQuickResumeAction(row.client, row.taxEval.suggestedResumeIso)
+                        }
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#16A34A] hover:bg-[#15803D] rounded-md transition-colors whitespace-nowrap disabled:opacity-60"
+                      >
+                        <PlayCircle className="w-3.5 h-3.5" />
+                        <span>
+                          {resumingClientId === row.client.docId
+                            ? 'Đang lưu...'
+                            : 'Chuyển Đang phục vụ'}
+                        </span>
+                      </button>
+                    )}
+                    {onEditClientDates && (
+                      <button
+                        type="button"
+                        onClick={() => onEditClientDates(row.client)}
+                        className="px-2 py-1 text-[11px] font-medium text-[#334155] bg-white hover:bg-[#F1F5F9] border border-[#E2E8F0] rounded-md whitespace-nowrap"
+                      >
+                        Sửa mốc ngày
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+
+              {unlistedSuspensionAlerts.map((alert) => (
+                <div
+                  key={`unlisted_${alert.normalizedMst}`}
+                  className="px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 hover:bg-[#F8FAFC]"
+                >
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
+                        {alert.summary.mst}
+                      </span>
+                      <span className="font-semibold text-[#0F172A] truncate">
+                        {alert.summary.ten_cty}
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold tabular-nums ${
+                          alert.level === 'expired' ? 'text-[#DC2626]' : 'text-[#D97706]'
+                        }`}
+                      >
+                        · {alert.level === 'expired' ? 'Đã hết hạn' : 'Sắp hết hạn'}{' '}
+                        {alert.endDateLabel} ({alert.summary.expiryAlert.shortLabel})
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#64748B] mt-0.5 tabular-nums">
+                      Mốc tạm ngưng: {alert.summary.periodsSummaryLabel}
+                      {alert.summary.ten_khach ? ` · LH: ${alert.summary.ten_khach}` : ''}
+                    </div>
+                  </div>
+                  {onQuickAddClientFromSuspension && (
+                    <button
+                      type="button"
+                      onClick={() => onQuickAddClientFromSuspension(alert.summary)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <UserPlus className="w-3.5 h-3.5" />
+                      <span>Thêm vào theo dõi thuế</span>
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="shrink-0 grid grid-cols-2 lg:grid-cols-4 gap-3.5">
         <button
           type="button"
-          onClick={() => setStatusFilter('all')}
-          className={`text-left border rounded-xl p-4 transition-colors ${
-            statusFilter === 'all'
+          onClick={() => {
+            setActivityScope('must_file');
+            setStatusFilter('all');
+          }}
+          className={`text-left border rounded-xl p-3.5 transition-colors ${
+            activityScope === 'must_file' && statusFilter === 'all'
               ? 'bg-white border-[#1D4ED8]'
               : 'bg-white border-[#E2E8F0] hover:border-[#CBD5E1]'
           }`}
         >
-          <div className="text-xs font-medium text-[#64748B]">DN đang phục vụ ({periodLabel})</div>
-          <div className="mt-1.5 flex items-baseline gap-2">
+          <div className="text-xs font-medium text-[#64748B]">DN cần kê khai ({periodLabel})</div>
+          <div className="mt-1 flex items-baseline gap-2 flex-wrap">
             <span className="text-2xl font-bold font-mono tabular-nums text-[#0F172A]">
               {summary.total}
             </span>
@@ -614,22 +895,28 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
               · {summary.pct}% hoàn tất
             </span>
           </div>
+          {summary.exempt > 0 && (
+            <div className="mt-0.5 text-[11px] text-[#64748B] tabular-nums">
+              Đã loại trừ {summary.exempt} DN miễn nộp (tạm ngưng trọn kỳ)
+            </div>
+          )}
         </button>
 
         <button
           type="button"
           onClick={() => {
+            setActivityScope('must_file');
             setStatusColumnScope('required');
             setStatusFilter((p) => (p === 'done' ? 'all' : 'done'));
           }}
-          className={`text-left border rounded-xl p-4 transition-colors ${
+          className={`text-left border rounded-xl p-3.5 transition-colors ${
             statusFilter === 'done'
               ? 'bg-[#F0FDF4] border-[#86EFAC]'
               : 'bg-white border-[#E2E8F0] hover:border-[#BBF7D0]'
           }`}
         >
           <div className="text-xs font-medium text-[#15803D]">Đã hoàn tất đủ tờ khai</div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-[#16A34A]">
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#16A34A]">
             {summary.done}
           </div>
         </button>
@@ -637,17 +924,18 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
         <button
           type="button"
           onClick={() => {
+            setActivityScope('must_file');
             setStatusColumnScope('required');
             setStatusFilter((p) => (p === 'in_progress_group' ? 'all' : 'in_progress_group'));
           }}
-          className={`text-left border rounded-xl p-4 transition-colors ${
+          className={`text-left border rounded-xl p-3.5 transition-colors ${
             statusFilter === 'in_progress_group'
               ? 'bg-[#EFF6FF] border-[#93C5FD]'
               : 'bg-white border-[#E2E8F0] hover:border-[#BFDBFE]'
           }`}
         >
           <div className="text-xs font-medium text-[#1D4ED8]">Đang làm / Chờ khách ký</div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-[#1D4ED8]">
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-[#1D4ED8]">
             {summary.inProgress}
           </div>
         </button>
@@ -655,18 +943,26 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
         <button
           type="button"
           onClick={() => {
+            setActivityScope('must_file');
             setStatusColumnScope('required');
             setStatusFilter((p) => (p === 'pending' ? 'all' : 'pending'));
           }}
-          className={`text-left border rounded-xl p-4 transition-colors ${
+          className={`text-left border rounded-xl p-3.5 transition-colors ${
             statusFilter === 'pending'
               ? 'bg-[#FFF1F2] border-[#FDA4AF]'
               : 'bg-white border-[#E2E8F0] hover:border-[#FECDD3]'
           }`}
         >
           <div className="text-xs font-medium text-[#BE123C]">Còn tờ khai chưa nộp</div>
-          <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-[#DC2626]">
-            {summary.total - summary.done}
+          <div className="mt-1 flex items-baseline gap-2 flex-wrap">
+            <span className="text-2xl font-bold font-mono tabular-nums text-[#DC2626]">
+              {summary.total - summary.done}
+            </span>
+            {summary.resumedOrPartial > 0 && (
+              <span className="text-[11px] font-medium text-[#D97706] tabular-nums">
+                · {summary.resumedOrPartial} hoạt động lại / không trọn kỳ
+              </span>
+            )}
           </div>
         </button>
       </div>
@@ -748,6 +1044,9 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
                     client: r.client,
                     filing: r.filing,
                     tokenAlert: r.tokenAlert,
+                    suspensionStatusLabel: r.taxEval.detailLabel
+                      ? `${r.taxEval.statusLabel} (${r.taxEval.detailLabel})`
+                      : r.taxEval.statusLabel,
                   }))
                 );
                 onNotify(`Đã xuất Excel tiến độ kê khai ${periodLabel}`, 'success');
@@ -758,6 +1057,43 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
               <span>Xuất Excel</span>
             </button>
           </div>
+        </div>
+
+        {/* Segmented Activity / Suspension Scope Strip */}
+        <div className="px-4 sm:px-5 py-2 bg-white border-b border-[#E2E8F0] flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex flex-wrap items-center p-0.5 bg-[#F1F5F9] border border-[#E2E8F0] rounded-lg gap-0.5">
+            {(
+              [
+                { key: 'must_file', label: 'Cần kê khai', count: activityCounts.must_file },
+                { key: 'resumed', label: 'Hoạt động lại / Hết tạm ngưng', count: activityCounts.resumed },
+                { key: 'partial', label: 'Tạm ngưng không trọn kỳ', count: activityCounts.partial },
+                { key: 'exempt', label: 'Miễn nộp (Trọn kỳ)', count: activityCounts.exempt },
+                { key: 'all', label: 'Tất cả DN', count: activityCounts.all },
+              ] as Array<{ key: TaxActivityScopeFilter; label: string; count: number }>
+            ).map((opt) => {
+              const active = activityScope === opt.key;
+              return (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setActivityScope(opt.key)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[11.5px] font-semibold rounded-md transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-white text-[#1D4ED8] shadow-xs'
+                      : 'text-[#64748B] hover:text-[#0F172A]'
+                  }`}
+                >
+                  <span>{opt.label}</span>
+                  <span className="font-mono tabular-nums text-[11px] opacity-80">
+                    ({opt.count})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+          <span className="text-[11px] text-[#64748B]">
+            Tự động đối chiếu mốc tạm ngưng theo MST (Nghị định 126/2020/NĐ-CP)
+          </span>
         </div>
 
         {/* Dedicated Status Filter Mode Strip */}
@@ -882,9 +1218,9 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
           <div className="py-14 px-6 text-center">
             <CheckCircle2 className="w-8 h-8 text-[#94A3B8] mx-auto mb-2.5" />
             <p className="text-sm font-medium text-[#0F172A]">
-              {activeClients.length === 0
-                ? 'Chưa có doanh nghiệp "Đang phục vụ" trong danh sách Khách hàng Kế toán'
-                : 'Không có doanh nghiệp nào khớp bộ lọc trạng thái hiện tại'}
+              {trackableClients.length === 0
+                ? 'Chưa có doanh nghiệp nào trong danh sách Khách hàng Kế toán'
+                : 'Không có doanh nghiệp nào khớp bộ lọc hiện tại'}
             </p>
             <p className="text-xs text-[#64748B] mt-1">
               Thêm doanh nghiệp ở mục Khách hàng Kế toán hoặc bấm đặt lại bộ lọc để xem toàn bộ danh sách.
@@ -905,7 +1241,7 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
             <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 z-10 bg-[#F8FAFC]">
                 <tr className="bg-[#F8FAFC] border-b border-[#E2E8F0] text-[11px] font-semibold text-[#64748B] uppercase tracking-wider">
-                  <th className="py-3 px-4 min-w-[260px]">Doanh nghiệp & Token</th>
+                  <th className="py-3 px-4 min-w-[280px]">Doanh nghiệp & Tạm ngưng</th>
                   <th className="py-3 px-2.5 whitespace-nowrap text-center">Kỳ / NV</th>
                   {columns.map((col) => {
                     const isScopedCol = statusColumnScope === col.code;
@@ -941,25 +1277,99 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
               <tbody className="divide-y divide-[#F1F5F9] text-xs">
                 {filteredRows.map((row) => {
                   const rowId = row.client.docId || row.client.mst;
+                  const isExemptRow = row.taxEval.isExempt;
+                  const evalToneClass =
+                    row.taxEval.tone === 'rose'
+                      ? 'text-[#DC2626]'
+                      : row.taxEval.tone === 'amber'
+                      ? 'text-[#D97706]'
+                      : row.taxEval.tone === 'emerald'
+                      ? 'text-[#16A34A]'
+                      : 'text-[#64748B]';
+
                   return (
-                    <tr key={rowId} className="hover:bg-[#F8FAFC]/70">
-                      <td className="py-3 px-4 align-top max-w-[300px]">
+                    <tr
+                      key={rowId}
+                      className={
+                        isExemptRow
+                          ? 'bg-[#F8FAFC]/65 hover:bg-[#F1F5F9]/60'
+                          : 'hover:bg-[#F8FAFC]/70'
+                      }
+                    >
+                      <td className="py-3 px-4 align-top max-w-[320px]">
                         <div className="flex items-center gap-1.5">
                           <span className="font-mono font-semibold text-[#1D4ED8] tabular-nums">
                             {row.client.mst}
                           </span>
-                          {row.isRowComplete && (
+                          {row.isRowComplete && !isExemptRow && (
                             <CheckCircle2 className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                          )}
+                          {row.client.trang_thai === 'Tạm dừng' && (
+                            <span className="text-[10.5px] font-semibold text-[#D97706]">
+                              · Tạm dừng
+                            </span>
                           )}
                         </div>
                         <div
-                          className="font-semibold text-[#0F172A] leading-snug mt-0.5 truncate"
+                          className={`font-semibold leading-snug mt-0.5 truncate ${
+                            isExemptRow ? 'text-[#475569]' : 'text-[#0F172A]'
+                          }`}
                           title={row.client.ten_cty}
                         >
                           {row.client.ten_cty}
                         </div>
+
+                        {/* Suspension / Resumption Period Status Line */}
+                        {row.taxEval.category !== 'active_normal' && (
+                          <div className="mt-1 space-y-0.5">
+                            <div className={`text-[11px] font-semibold leading-snug ${evalToneClass}`}>
+                              {row.taxEval.statusLabel}
+                            </div>
+                            {row.taxEval.detailLabel && (
+                              <div className="text-[10.5px] text-[#64748B] font-mono tabular-nums leading-snug">
+                                {row.taxEval.detailLabel}
+                              </div>
+                            )}
+                            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                              {row.taxEval.profile.needsStatusSyncToActive &&
+                                onQuickResumeClient &&
+                                row.client.docId && (
+                                  <button
+                                    type="button"
+                                    disabled={resumingClientId === row.client.docId}
+                                    onClick={() =>
+                                      handleQuickResumeAction(
+                                        row.client,
+                                        row.taxEval.suggestedResumeIso
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#16A34A] hover:underline disabled:opacity-50"
+                                  >
+                                    <PlayCircle className="w-3 h-3 shrink-0" />
+                                    <span>
+                                      {resumingClientId === row.client.docId
+                                        ? 'Đang cập nhật...'
+                                        : 'Chuyển Đang phục vụ'}
+                                    </span>
+                                  </button>
+                                )}
+                              {onEditClientDates && (
+                                <button
+                                  type="button"
+                                  onClick={() => onEditClientDates(row.client)}
+                                  className="text-[11px] font-medium text-[#1D4ED8] hover:underline"
+                                >
+                                  {row.taxEval.profile.missingDatesWhileSuspended
+                                    ? 'Nhập mốc ngày tạm ngưng'
+                                    : 'Sửa mốc ngày'}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        )}
+
                         {/* Inline Token expiry warning right inside tax progress matrix */}
-                        {row.tokenAlert.needsAttention && (
+                        {row.tokenAlert.needsAttention && !isExemptRow && (
                           <button
                             type="button"
                             onClick={onNavigateTokens}
@@ -994,7 +1404,12 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
                         const isSaving = savingCellKey === cellKey;
 
                         return (
-                          <td key={col.code} className="py-2.5 px-2 align-top text-center">
+                          <td
+                            key={col.code}
+                            className={`py-2.5 px-2 align-top text-center ${
+                              isExemptRow ? 'opacity-65 hover:opacity-100 transition-opacity' : ''
+                            }`}
+                          >
                             <div className="inline-flex items-stretch rounded-md border overflow-hidden w-full max-w-[144px] mx-auto shadow-2xs border-transparent">
                               <button
                                 type="button"
@@ -1002,10 +1417,18 @@ export const AccountingTaxView: React.FC<AccountingTaxViewProps> = ({
                                 onClick={() =>
                                   handleCycleCellStatus(row.client, row.filing, col)
                                 }
-                                title="Bấm để chuyển nhanh trạng thái tờ khai"
+                                title={
+                                  isExemptRow
+                                    ? 'Miễn nộp do tạm ngưng trọn kỳ (vẫn có thể bấm cập nhật nếu cần)'
+                                    : 'Bấm để chuyển nhanh trạng thái tờ khai'
+                                }
                                 className={`flex-1 px-2 py-1.5 text-[11px] font-semibold border border-r-0 rounded-l-md transition-colors truncate ${meta.bgClass} ${meta.textClass} ${meta.borderClass} disabled:opacity-60`}
                               >
-                                {isSaving ? '...' : meta.shortLabel}
+                                {isSaving
+                                  ? '...'
+                                  : isExemptRow && status === 'chua_lam'
+                                  ? 'Miễn nộp'
+                                  : meta.shortLabel}
                               </button>
                               <button
                                 type="button"
