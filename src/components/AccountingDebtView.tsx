@@ -26,6 +26,7 @@ import {
 import {
   AccountingClient,
   AccountingDebt,
+  CompanyClosureRecord,
   JobRecord,
   ToastItem,
 } from '../types';
@@ -42,6 +43,7 @@ import {
   getBillingDueDateIso,
   getDefaultTaxPeriod,
   groupUnifiedDebtsByMst,
+  normalizeMst,
   parseAccountingDebtExcelFile,
   ParsedDebtCompanySummary,
   UnifiedDebtItem,
@@ -54,6 +56,7 @@ import {
   parseFee,
   removeVietnameseTones,
 } from '../utils/formatters';
+import { buildCompanyDispositionMap } from '../utils/taxSuspensionTracker';
 import { AccountingDebtImportModal } from './AccountingDebtImportModal';
 import { DrivePickerModal } from './DrivePickerModal';
 
@@ -61,6 +64,7 @@ interface AccountingDebtViewProps {
   clients: AccountingClient[];
   debts: AccountingDebt[];
   jobs: JobRecord[];
+  companyClosures?: CompanyClosureRecord[];
   isLoading: boolean;
   onGenerateBatch: (
     entries: Array<{
@@ -132,6 +136,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   clients,
   debts,
   jobs,
+  companyClosures = [],
   isLoading,
   onGenerateBatch,
   onSaveDebt,
@@ -149,6 +154,39 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
   onDriveTokenExpired,
   onNotify,
 }) => {
+  const dispositionMap = useMemo(
+    () => buildCompanyDispositionMap(jobs, clients, companyClosures),
+    [jobs, clients, companyClosures]
+  );
+
+  const clientByMst = useMemo(() => {
+    const map = new Map<string, AccountingClient>();
+    for (const c of clients) {
+      const key = normalizeMst(c.mst);
+      if (key && !map.has(key)) map.set(key, c);
+    }
+    return map;
+  }, [clients]);
+
+  const getCompanyClosureTag = (mst: string): { label: string; colorClass: string } | null => {
+    const key = normalizeMst(mst);
+    if (!key) return null;
+    const disp = dispositionMap.get(key);
+    if (disp) {
+      if (disp.outcome === 'dang_giai_the') {
+        return { label: 'Đang giải thể · Ngừng tạo phí mới', colorClass: 'text-[#4338CA]' };
+      }
+      if (disp.outcome === 'bo_luon') {
+        return { label: 'Bỏ luôn · Giữ nợ cũ', colorClass: 'text-[#9F1239]' };
+      }
+      return { label: 'Đã giải thể · Giữ nợ cũ', colorClass: 'text-[#475569]' };
+    }
+    const client = clientByMst.get(key);
+    if (client?.trang_thai === 'Ngừng dịch vụ') {
+      return { label: 'Ngừng dịch vụ · Giữ nợ cũ', colorClass: 'text-[#64748B]' };
+    }
+    return null;
+  };
   const [viewMode, setViewMode] = useState<'detail' | 'grouped'>('detail');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'accounting' | 'jobs'>('all');
   const [statusFilter, setStatusFilter] = useState<'open' | 'unpaid' | 'advance' | 'all' | 'paid'>(
@@ -1303,6 +1341,15 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                             <div className="font-semibold text-[#0F172A] truncate" title={item.ten_cty}>
                               {item.ten_cty}
                             </div>
+                            {(() => {
+                              const tag = getCompanyClosureTag(item.mst);
+                              if (!tag) return null;
+                              return (
+                                <div className={`text-[11px] font-semibold mt-0.5 ${tag.colorClass}`}>
+                                  {tag.label}
+                                </div>
+                              );
+                            })()}
                             <div className="text-[11px] text-[#475569] truncate mt-0.5" title={item.description}>
                               {item.description}
                             </div>
@@ -1612,6 +1659,15 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                               <div className="font-semibold text-[#0F172A] truncate" title={group.ten_cty}>
                                 {group.ten_cty}
                               </div>
+                              {(() => {
+                                const tag = getCompanyClosureTag(group.mst);
+                                if (!tag) return null;
+                                return (
+                                  <div className={`text-[11px] font-semibold mt-0.5 ${tag.colorClass}`}>
+                                    {tag.label}
+                                  </div>
+                                );
+                              })()}
                               {(group.ten_khach || group.sdt) && (
                                 <div className="text-[11px] text-[#64748B]">
                                   {[group.ten_khach, group.sdt].filter(Boolean).join(' · ')}
@@ -2025,7 +2081,7 @@ export const AccountingDebtView: React.FC<AccountingDebtViewProps> = ({
                   Khởi tạo sổ công nợ phí dịch vụ định kỳ
                 </h3>
                 <p className="text-xs text-[#64748B] mt-0.5">
-                  Tự động tạo các khoản phí cho doanh nghiệp đang phục vụ chưa có công nợ của kỳ đã chọn.
+                  Chỉ tự động tạo phí cho doanh nghiệp <strong>Đang phục vụ</strong> chưa có công nợ kỳ này. Doanh nghiệp <em>Tạm dừng, Đang giải thể, Đã giải thể, Bỏ luôn, Ngừng dịch vụ</em> tự động bỏ qua (giữ nguyên nợ cũ).
                 </p>
               </div>
               <button

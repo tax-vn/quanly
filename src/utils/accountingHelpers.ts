@@ -934,6 +934,11 @@ function normalizeCycle(raw: unknown): AccountingFilingCycle {
 
 function normalizeClientStatus(raw: unknown): AccountingClientStatus {
   const norm = normalizeHeaderKey(String(raw || ''));
+  if (norm.includes('dang giai the')) return 'Đang giải thể';
+  if (norm.includes('da giai the') || norm.includes('giai the')) return 'Đã giải thể';
+  if (norm.includes('bo luon') || norm.includes('bo ngang') || norm.includes('bo tron')) {
+    return 'Bỏ luôn';
+  }
   if (norm.includes('tam dung') || norm.includes('tam ngung')) return 'Tạm dừng';
   if (norm.includes('ngung') || norm.includes('nghi') || norm.includes('thanh ly')) {
     return 'Ngừng dịch vụ';

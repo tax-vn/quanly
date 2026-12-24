@@ -6,6 +6,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  FileX2,
   Globe,
   KeyRound,
   Link2,
@@ -42,7 +43,9 @@ import {
 } from '../utils/formatters';
 import {
   addDaysLocal,
+  buildLinkedDissolutionMap,
   buildLinkedSuspensionMap,
+  closureOutcomeToClientStatus,
   dateToIso,
 } from '../utils/taxSuspensionTracker';
 import { DrivePickerModal } from './DrivePickerModal';
@@ -80,6 +83,8 @@ function emptyClient(): AccountingClient {
     tam_ngung_tu: '',
     tam_ngung_den: '',
     ngay_hoat_dong_lai: '',
+    ngay_giai_the: '',
+    ly_do_ngung: '',
     ky_ke_khai: 'Quý',
     chu_ky_phi: 'Quý',
     phi_dich_vu: 0,
@@ -141,6 +146,8 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
         tam_ngung_tu: editingClient.tam_ngung_tu || '',
         tam_ngung_den: editingClient.tam_ngung_den || '',
         ngay_hoat_dong_lai: editingClient.ngay_hoat_dong_lai || '',
+        ngay_giai_the: editingClient.ngay_giai_the || '',
+        ly_do_ngung: editingClient.ly_do_ngung || '',
         drive_link: editingClient.drive_link || '',
         web_accounts: (editingClient.web_accounts || []).map((a) => ({ ...a })),
         custom_tax_types: [...(editingClient.custom_tax_types || [])],
@@ -153,6 +160,8 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
         tam_ngung_tu: prefillDraft.tam_ngung_tu || '',
         tam_ngung_den: prefillDraft.tam_ngung_den || '',
         ngay_hoat_dong_lai: prefillDraft.ngay_hoat_dong_lai || '',
+        ngay_giai_the: prefillDraft.ngay_giai_the || '',
+        ly_do_ngung: prefillDraft.ly_do_ngung || '',
         drive_link: prefillDraft.drive_link || '',
         web_accounts: (prefillDraft.web_accounts || []).map((a) => ({ ...a })),
         custom_tax_types: [...(prefillDraft.custom_tax_types || [])],
@@ -175,6 +184,17 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
     if (!nm) return null;
     return linkedSuspensionMap.get(nm) || null;
   }, [linkedSuspensionMap, form.mst]);
+
+  const linkedDissolutionMap = useMemo(
+    () => (jobs.length > 0 ? buildLinkedDissolutionMap(jobs) : new Map()),
+    [jobs]
+  );
+
+  const linkedDissolution = useMemo(() => {
+    const nm = normalizeMst(form.mst);
+    if (!nm) return null;
+    return linkedDissolutionMap.get(nm) || null;
+  }, [linkedDissolutionMap, form.mst]);
 
   const mstSuggestions = useMemo(() => {
     const q = removeVietnameseTones(form.mst.trim().toLowerCase());
@@ -631,6 +651,83 @@ export const AccountingClientModal: React.FC<AccountingClientModalProps> = ({
                     Hệ thống tự gộp mốc từ <strong>Thống kê Tạm ngưng</strong> và ngày nhập tay. Nếu nhập <strong>Ngày hoạt động trở lại</strong> sớm hơn hạn tạm ngưng, bảng Kê khai Thuế tự động mở lại nghĩa vụ nộp tờ khai từ kỳ tương ứng.
                   </p>
                 </div>
+
+                {/* Dissolution / Abandonment info */}
+                {(linkedDissolution ||
+                  form.trang_thai === 'Đang giải thể' ||
+                  form.trang_thai === 'Đã giải thể' ||
+                  form.trang_thai === 'Bỏ luôn' ||
+                  form.trang_thai === 'Ngừng dịch vụ' ||
+                  Boolean(form.ngay_giai_the) ||
+                  Boolean(form.ly_do_ngung)) && (
+                  <div className="p-3.5 rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F172A]">
+                        <FileX2 className="w-3.5 h-3.5 text-[#4338CA] shrink-0" />
+                        <span>Thông tin Giải thể / Bỏ luôn / Ngừng dịch vụ</span>
+                      </div>
+                    </div>
+
+                    {linkedDissolution && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-md bg-white border border-[#C7D2FE] text-xs">
+                        <div className="text-[#334155] min-w-0">
+                          Phát hiện hồ sơ <strong>{linkedDissolution.latestJob.loai_hs}</strong>{' '}
+                          <span className="font-mono text-[#4338CA] tabular-nums">
+                            (#{linkedDissolution.latestJob.stt} · {linkedDissolution.latestJob.tien_do})
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextStatus = closureOutcomeToClientStatus(linkedDissolution.outcome);
+                            setForm((prev) => ({
+                              ...prev,
+                              trang_thai: nextStatus,
+                              ngay_giai_the:
+                                prev.ngay_giai_the ||
+                                linkedDissolution.effectiveDate ||
+                                getTodayIsoDate(),
+                            }));
+                          }}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-[#4338CA] bg-[#EEF2FF] hover:bg-[#E0E7FF] rounded border border-[#C7D2FE] transition-colors whitespace-nowrap shrink-0"
+                        >
+                          Áp dụng ({closureOutcomeToClientStatus(linkedDissolution.outcome)})
+                        </button>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                      <div className="sm:col-span-4">
+                        <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                          Ngày giải thể / ngừng
+                        </label>
+                        <input
+                          type="date"
+                          value={form.ngay_giai_the || ''}
+                          onChange={(e) =>
+                            setForm((prev) => ({ ...prev, ngay_giai_the: e.target.value }))
+                          }
+                          className="w-full px-2.5 py-1.5 text-xs font-mono tabular-nums bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                        />
+                      </div>
+                      <div className="sm:col-span-8">
+                        <label className="block text-[11px] font-medium text-[#475569] mb-1">
+                          Lý do giải thể / bỏ luôn
+                        </label>
+                        <input
+                          type="text"
+                          maxLength={500}
+                          value={form.ly_do_ngung || ''}
+                          onChange={(e) =>
+                            setForm((prev) => ({ ...prev, ly_do_ngung: e.target.value }))
+                          }
+                          placeholder="VD: Đã nộp hồ sơ giải thể, đang chờ quyết toán thuế..."
+                          className="w-full px-2.5 py-1.5 text-xs bg-white border border-[#E2E8F0] rounded-lg focus:outline-none focus:border-[#1D4ED8]"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 pt-2 border-t border-[#F1F5F9]">
                   <div>

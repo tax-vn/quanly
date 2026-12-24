@@ -409,6 +409,7 @@ service cloud.firestore {
         data.keys().hasOnly([
           'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
           'trang_thai', 'ngay_bat_dau', 'tam_ngung_tu', 'tam_ngung_den', 'ngay_hoat_dong_lai',
+          'ngay_giai_the', 'ly_do_ngung',
           'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
           'custom_tax_types', 'ghi_chu', 'drive_link',
           'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
@@ -423,11 +424,13 @@ service cloud.firestore {
         data.email is string && data.email.size() <= 200 &&
         data.dia_chi is string && data.dia_chi.size() <= 300 &&
         data.nhan_vien is string && data.nhan_vien.size() <= 120 &&
-        data.trang_thai in ['Đang phục vụ', 'Tạm dừng', 'Ngừng dịch vụ'] &&
+        data.trang_thai in ['Đang phục vụ', 'Tạm dừng', 'Đang giải thể', 'Đã giải thể', 'Bỏ luôn', 'Ngừng dịch vụ'] &&
         data.ngay_bat_dau is string && data.ngay_bat_dau.size() <= 32 &&
         (!('tam_ngung_tu' in data) || (data.tam_ngung_tu is string && data.tam_ngung_tu.size() <= 32)) &&
         (!('tam_ngung_den' in data) || (data.tam_ngung_den is string && data.tam_ngung_den.size() <= 32)) &&
         (!('ngay_hoat_dong_lai' in data) || (data.ngay_hoat_dong_lai is string && data.ngay_hoat_dong_lai.size() <= 32)) &&
+        (!('ngay_giai_the' in data) || (data.ngay_giai_the is string && data.ngay_giai_the.size() <= 32)) &&
+        (!('ly_do_ngung' in data) || (data.ly_do_ngung is string && data.ly_do_ngung.size() <= 500)) &&
         data.ky_ke_khai in ['Tháng', 'Quý'] &&
         data.chu_ky_phi in ['Tháng', 'Quý'] &&
         data.phi_dich_vu is number && data.phi_dich_vu >= 0 && data.phi_dich_vu <= 1000000000000 &&
@@ -603,6 +606,30 @@ service cloud.firestore {
         data.reconciledByEmail is string && data.reconciledByEmail.size() <= 200 &&
         data.reconciledByName is string && data.reconciledByName.size() <= 120 &&
         data.reconciledAtIso is string && data.reconciledAtIso.size() <= 64 &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
+        data.updatedByName is string && data.updatedByName.size() <= 120 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidCompanyClosureData(data) {
+      return data.keys().hasAll([
+          'mst', 'ten_cty', 'outcome', 'effectiveDate', 'note',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'mst', 'ten_cty', 'outcome', 'effectiveDate', 'note',
+          'createdByUid', 'updatedByUid', 'updatedByEmail', 'updatedByName',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.mst is string && data.mst.size() >= 1 && data.mst.size() <= 40 &&
+        data.ten_cty is string && data.ten_cty.size() <= 300 &&
+        data.outcome in ['dang_giai_the', 'da_giai_the', 'bo_luon'] &&
+        data.effectiveDate is string && data.effectiveDate.size() <= 32 &&
+        data.note is string && data.note.size() <= 500 &&
         data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.updatedByEmail is string && data.updatedByEmail.size() >= 3 && data.updatedByEmail.size() <= 200 &&
@@ -959,6 +986,7 @@ service cloud.firestore {
               incoming().diff(existing()).affectedKeys().hasOnly([
                 'mst', 'ten_cty', 'ten_khach', 'sdt', 'email', 'dia_chi', 'nhan_vien',
                 'trang_thai', 'ngay_bat_dau', 'tam_ngung_tu', 'tam_ngung_den', 'ngay_hoat_dong_lai',
+                'ngay_giai_the', 'ly_do_ngung',
                 'ky_ke_khai', 'chu_ky_phi', 'phi_dich_vu',
                 'custom_tax_types', 'ghi_chu', 'drive_link',
                 'token_code', 'token_nha_cung_cap', 'token_serial', 'token_pin', 'token_ngay_cap',
@@ -967,10 +995,11 @@ service cloud.firestore {
               ])
             )
           ) || (
-            // Action 5: Quick suspension / resumption status update from Tax Filing Tracker
-            hasModule('accounting_tax') &&
+            // Action 5: Quick suspension / resumption / dissolution / abandonment status update
+            (hasModule('accounting_tax') || hasModule('suspension_stats')) &&
             incoming().diff(existing()).affectedKeys().hasOnly([
               'trang_thai', 'tam_ngung_tu', 'tam_ngung_den', 'ngay_hoat_dong_lai',
+              'ngay_giai_the', 'ly_do_ngung',
               'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
             ])
           )
@@ -1159,6 +1188,46 @@ service cloud.firestore {
         isValidId(txId) &&
         hasModule('bank_transactions') &&
         (existing().isTest == true || isAdmin());
+    }
+
+    // --- Collection 12: Company Closures / Lifecycle Dispositions (Dissolving / Dissolved / Abandoned by MST) ---
+    match /companyClosures/{closureId} {
+      allow get: if isVerifiedUser() &&
+        isValidId(closureId) &&
+        (hasModule('suspension_stats') || hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('dashboard'));
+
+      allow list: if isVerifiedUser() &&
+        (hasModule('suspension_stats') || hasModule('accounting_clients') || hasModule('accounting_tax') || hasModule('accounting_debt') || hasModule('dashboard'));
+
+      allow create: if isVerifiedUser() &&
+        isValidId(closureId) &&
+        isValidCompanyClosureData(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (hasModule('suspension_stats') || hasModule('accounting_clients') || hasModule('accounting_tax'));
+
+      allow update: if isVerifiedUser() &&
+        isValidId(closureId) &&
+        isValidCompanyClosureData(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedByEmail.lower() == request.auth.token.email.lower() &&
+        incoming().updatedAt == request.time &&
+        (hasModule('suspension_stats') || hasModule('accounting_clients') || hasModule('accounting_tax')) && (
+          isAdmin() ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'mst', 'ten_cty', 'outcome', 'effectiveDate', 'note',
+            'updatedByUid', 'updatedByEmail', 'updatedByName', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() &&
+        isValidId(closureId) &&
+        (hasModule('suspension_stats') || hasModule('accounting_clients') || hasModule('accounting_tax'));
     }
   }
 }

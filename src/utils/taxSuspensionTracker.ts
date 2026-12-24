@@ -1,9 +1,17 @@
 import {
   AccountingClient,
+  AccountingClientStatus,
+  CompanyClosureOutcome,
+  CompanyClosureRecord,
   JobRecord,
   TaxFilingPeriodType,
 } from '../types';
-import { formatDateDisplay, parseDateToLocal } from './formatters';
+import {
+  formatDateDisplay,
+  getEffectiveProgress,
+  parseDateToLocal,
+  removeVietnameseTones,
+} from './formatters';
 import { normalizeMst } from './accountingHelpers';
 import {
   buildSuspensionCompanySummaries,
@@ -77,6 +85,209 @@ export function buildLinkedSuspensionMap(
       map.set(nm, s);
     }
   }
+  return map;
+}
+
+export function isDissolutionJob(job: JobRecord): boolean {
+  const hay = removeVietnameseTones((job.loai_hs || '').toLowerCase());
+  return hay.includes('giai the');
+}
+
+export function closureOutcomeToClientStatus(
+  outcome: CompanyClosureOutcome
+): AccountingClientStatus {
+  if (outcome === 'dang_giai_the') return 'Đang giải thể';
+  if (outcome === 'da_giai_the') return 'Đã giải thể';
+  return 'Bỏ luôn';
+}
+
+export function clientStatusToClosureOutcome(
+  status: AccountingClientStatus | string | undefined
+): CompanyClosureOutcome | null {
+  if (status === 'Đang giải thể') return 'dang_giai_the';
+  if (status === 'Đã giải thể') return 'da_giai_the';
+  if (status === 'Bỏ luôn') return 'bo_luon';
+  return null;
+}
+
+export function getClosureOutcomeLabel(outcome: CompanyClosureOutcome): string {
+  if (outcome === 'dang_giai_the') return 'Đang giải thể';
+  if (outcome === 'da_giai_the') return 'Đã giải thể';
+  return 'Bỏ luôn';
+}
+
+export interface LinkedDissolutionInfo {
+  mst: string;
+  outcome: 'dang_giai_the' | 'da_giai_the';
+  latestJob: JobRecord;
+  effectiveDate: string;
+  progressLabel: string;
+  jobCount: number;
+}
+
+export function buildLinkedDissolutionMap(
+  jobs: JobRecord[]
+): Map<string, LinkedDissolutionInfo> {
+  const grouped = new Map<string, JobRecord[]>();
+  for (const job of jobs) {
+    if (!isDissolutionJob(job)) continue;
+    const nm = normalizeMst(job.mst);
+    if (!nm) continue;
+    const list = grouped.get(nm) || [];
+    list.push(job);
+    grouped.set(nm, list);
+  }
+
+  const result = new Map<string, LinkedDissolutionInfo>();
+  for (const [nm, list] of grouped.entries()) {
+    const sorted = [...list].sort((a, b) => {
+      const da = parseDateToLocal(a.ngay_kt || a.ngay_nhan)?.getTime() ?? a.updatedAtMs ?? 0;
+      const db = parseDateToLocal(b.ngay_kt || b.ngay_nhan)?.getTime() ?? b.updatedAtMs ?? 0;
+      return db - da;
+    });
+    const latest = sorted[0];
+    const progress = getEffectiveProgress(latest);
+    const isCompleted = progress === 'Hoàn thành';
+    const refDate = isCompleted
+      ? latest.ngay_kt || latest.ngay_nhan || ''
+      : latest.ngay_nhan || latest.ngay_kt || '';
+    result.set(nm, {
+      mst: latest.mst,
+      outcome: isCompleted ? 'da_giai_the' : 'dang_giai_the',
+      latestJob: latest,
+      effectiveDate: refDate,
+      progressLabel: progress,
+      jobCount: list.length,
+    });
+  }
+  return result;
+}
+
+export interface ResolvedCompanyDisposition {
+  mst: string;
+  outcome: CompanyClosureOutcome;
+  label: string;
+  shortLabel: string;
+  source: 'client_status' | 'closure_record' | 'dissolution_job';
+  sourceLabel: string;
+  effectiveDate: string;
+  note: string;
+  isManual: boolean;
+  /** Suppresses suspension expiry / renewal contact alerts */
+  stopsSuspensionAlerts: boolean;
+  /** Stops tax filing progress tracking & removes from pending KPIs */
+  stopsTaxTracking: boolean;
+  /** Remains in tax filing tracker for final dissolution settlement */
+  needsTaxSettlementTracking: boolean;
+  tone: 'indigo' | 'slate' | 'rose';
+  closureDocId?: string;
+}
+
+function makeDisposition(
+  mst: string,
+  outcome: CompanyClosureOutcome,
+  source: ResolvedCompanyDisposition['source'],
+  effectiveDate: string,
+  note: string,
+  closureDocId?: string
+): ResolvedCompanyDisposition {
+  const label = getClosureOutcomeLabel(outcome);
+  const sourceLabel =
+    source === 'dissolution_job'
+      ? 'Liên kết hồ sơ Giải thể'
+      : source === 'client_status'
+      ? 'Từ Khách hàng Kế toán'
+      : 'Đã đánh dấu đóng hồ sơ';
+  return {
+    mst,
+    outcome,
+    label,
+    shortLabel:
+      outcome === 'dang_giai_the'
+        ? 'Đang giải thể'
+        : outcome === 'da_giai_the'
+        ? 'Đã giải thể'
+        : 'Bỏ luôn',
+    source,
+    sourceLabel,
+    effectiveDate: effectiveDate || '',
+    note: note || '',
+    isManual: source !== 'dissolution_job',
+    stopsSuspensionAlerts: true,
+    stopsTaxTracking: outcome === 'da_giai_the' || outcome === 'bo_luon',
+    needsTaxSettlementTracking: outcome === 'dang_giai_the',
+    tone:
+      outcome === 'dang_giai_the'
+        ? 'indigo'
+        : outcome === 'da_giai_the'
+        ? 'slate'
+        : 'rose',
+    closureDocId,
+  };
+}
+
+/**
+ * Resolves unified dissolution/abandonment disposition per normalized MST across:
+ * 1) Explicit AccountingClient status ('Đang giải thể' | 'Đã giải thể' | 'Bỏ luôn')
+ * 2) Explicit CompanyClosureRecord ('companyClosures' collection)
+ * 3) Auto-detected 'Giải thể' job from 'jobs' collection
+ */
+export function buildCompanyDispositionMap(
+  jobs: JobRecord[],
+  accountingClients: AccountingClient[],
+  companyClosures: CompanyClosureRecord[] = []
+): Map<string, ResolvedCompanyDisposition> {
+  const map = new Map<string, ResolvedCompanyDisposition>();
+
+  // 3. Lowest precedence: auto-linked dissolution jobs
+  const linkedDissolutions = buildLinkedDissolutionMap(jobs);
+  for (const [nm, info] of linkedDissolutions.entries()) {
+    const note = info.latestJob.loai_hs
+      ? `${info.latestJob.loai_hs} (${info.progressLabel})`
+      : `Hồ sơ Giải thể (${info.progressLabel})`;
+    map.set(
+      nm,
+      makeDisposition(info.mst, info.outcome, 'dissolution_job', info.effectiveDate, note)
+    );
+  }
+
+  // 2. Explicit closure records (works for both non-accounting & accounting MSTs)
+  for (const closure of companyClosures) {
+    const nm = normalizeMst(closure.mst);
+    if (!nm) continue;
+    map.set(
+      nm,
+      makeDisposition(
+        closure.mst,
+        closure.outcome,
+        'closure_record',
+        closure.effectiveDate || '',
+        closure.note || '',
+        closure.docId
+      )
+    );
+  }
+
+  // 1. Highest precedence: explicit AccountingClient dissolution/abandonment status
+  for (const client of accountingClients) {
+    const outcome = clientStatusToClosureOutcome(client.trang_thai);
+    if (!outcome) continue;
+    const nm = normalizeMst(client.mst);
+    if (!nm) continue;
+    const existingClosure = companyClosures.find((c) => normalizeMst(c.mst) === nm);
+    map.set(
+      nm,
+      makeDisposition(
+        client.mst,
+        outcome,
+        'client_status',
+        client.ngay_giai_the || existingClosure?.effectiveDate || '',
+        client.ly_do_ngung || existingClosure?.note || '',
+        existingClosure?.docId
+      )
+    );
+  }
+
   return map;
 }
 
@@ -240,22 +451,26 @@ export type TaxPeriodSuspensionCategory =
   | 'active_normal'
   | 'resumed_must_file'
   | 'partial_suspension_must_file'
+  | 'dissolving_must_file'
   | 'full_suspension_exempt'
+  | 'dissolved_stopped'
+  | 'abandoned_stopped'
   | 'stopped';
 
 export interface ClientTaxPeriodEvaluation {
   category: TaxPeriodSuspensionCategory;
   /** True when the enterprise must file tax declarations for the selected period */
   mustFile: boolean;
-  /** True when the enterprise is exempt due to full-calendar-period suspension (Nghị định 126/2020/NĐ-CP) */
+  /** True when the enterprise is exempt or stopped from tax filing tracking */
   isExempt: boolean;
   /** Concise single-line Vietnamese label for the table */
   statusLabel: string;
   /** Secondary detail text with exact DD/MM/YYYY range */
   detailLabel: string;
   /** Semantic tone for text emphasis */
-  tone: 'neutral' | 'emerald' | 'amber' | 'rose' | 'slate';
+  tone: 'neutral' | 'emerald' | 'amber' | 'rose' | 'slate' | 'indigo';
   profile: ResolvedClientSuspensionProfile;
+  disposition: ResolvedCompanyDisposition | null;
   /** Suggested default resumption ISO date if user clicks quick "Hoạt động trở lại" */
   suggestedResumeIso: string;
 }
@@ -266,7 +481,8 @@ export function evaluateClientTaxPeriodStatus(
   periodType: TaxFilingPeriodType,
   year: number,
   periodNumber: number,
-  warningDays: SuspensionWarningDays = 30
+  warningDays: SuspensionWarningDays = 30,
+  disposition: ResolvedCompanyDisposition | null = null
 ): ClientTaxPeriodEvaluation {
   const profile = resolveClientSuspensionProfile(client, linkedSummary, warningDays);
 
@@ -276,15 +492,81 @@ export function evaluateClientTaxPeriodStatus(
     ? dateToIso(addDaysLocal(profile.latestEffectiveEnd, 1))
     : dateToIso(getTodayLocal());
 
+  // 0A. Completed dissolution or Abandoned or Stopped -> Stop tax tracking
+  const effectiveOutcome =
+    clientStatusToClosureOutcome(client.trang_thai) || disposition?.outcome || null;
+
+  if (effectiveOutcome === 'da_giai_the') {
+    const dLabel = client.ngay_giai_the || disposition?.effectiveDate || '';
+    const noteText = client.ly_do_ngung || disposition?.note || '';
+    const detailParts = [
+      dLabel ? `Hoàn tất ${formatDateDisplay(dLabel) || dLabel}` : '',
+      noteText,
+    ].filter(Boolean);
+    return {
+      category: 'dissolved_stopped',
+      mustFile: false,
+      isExempt: true,
+      statusLabel: 'Đã giải thể · Ngừng theo dõi thuế',
+      detailLabel: detailParts.join(' · '),
+      tone: 'slate',
+      profile,
+      disposition,
+      suggestedResumeIso,
+    };
+  }
+
+  if (effectiveOutcome === 'bo_luon') {
+    const dLabel = client.ngay_giai_the || disposition?.effectiveDate || '';
+    const noteText = client.ly_do_ngung || disposition?.note || '';
+    const detailParts = [
+      dLabel ? `Ghi nhận ${formatDateDisplay(dLabel) || dLabel}` : '',
+      noteText,
+    ].filter(Boolean);
+    return {
+      category: 'abandoned_stopped',
+      mustFile: false,
+      isExempt: true,
+      statusLabel: 'Bỏ luôn · Ngừng theo dõi thuế',
+      detailLabel: detailParts.join(' · '),
+      tone: 'rose',
+      profile,
+      disposition,
+      suggestedResumeIso,
+    };
+  }
+
   if (client.trang_thai === 'Ngừng dịch vụ') {
     return {
       category: 'stopped',
       mustFile: false,
       isExempt: true,
       statusLabel: 'Ngừng dịch vụ',
-      detailLabel: '',
+      detailLabel: client.ly_do_ngung || '',
       tone: 'slate',
       profile,
+      disposition,
+      suggestedResumeIso,
+    };
+  }
+
+  // 0B. Currently dissolving -> MUST FILE (track final tax declarations & tax settlement)
+  if (effectiveOutcome === 'dang_giai_the') {
+    const dLabel = client.ngay_giai_the || disposition?.effectiveDate || '';
+    const noteText = client.ly_do_ngung || disposition?.note || '';
+    const detailParts = [
+      dLabel ? `Nộp giải thể ${formatDateDisplay(dLabel) || dLabel}` : '',
+      noteText || (disposition?.source === 'dissolution_job' ? 'Tự liên kết từ hồ sơ Giải thể' : ''),
+    ].filter(Boolean);
+    return {
+      category: 'dissolving_must_file',
+      mustFile: true,
+      isExempt: false,
+      statusLabel: 'Đang giải thể · Theo dõi quyết toán thuế',
+      detailLabel: detailParts.join(' · '),
+      tone: 'indigo',
+      profile,
+      disposition,
       suggestedResumeIso,
     };
   }
@@ -311,6 +593,7 @@ export function evaluateClientTaxPeriodStatus(
       detailLabel: `Tạm ngưng ${formatShortDate(coveringInterval.start)} – ${formatShortDate(coveringInterval.end)}`,
       tone: 'slate',
       profile,
+      disposition,
       suggestedResumeIso,
     };
   }
@@ -344,6 +627,7 @@ export function evaluateClientTaxPeriodStatus(
         detailLabel: `Hoạt động lại từ ${formatShortDate(resumeDay)} (tạm ngưng đến ${formatShortDate(lastOv.end)})`,
         tone: isLateSync ? 'rose' : 'emerald',
         profile,
+        disposition,
         suggestedResumeIso: dateToIso(resumeDay),
       };
     }
@@ -356,6 +640,7 @@ export function evaluateClientTaxPeriodStatus(
       detailLabel: `Tạm ngưng ${formatShortDate(firstOv.start)} – ${formatShortDate(lastOv.end)}`,
       tone: 'amber',
       profile,
+      disposition,
       suggestedResumeIso,
     };
   }
@@ -370,6 +655,7 @@ export function evaluateClientTaxPeriodStatus(
       detailLabel: 'Cập nhật ngày tạm ngưng để hệ thống phân loại chính xác',
       tone: 'amber',
       profile,
+      disposition,
       suggestedResumeIso,
     };
   }
@@ -389,6 +675,7 @@ export function evaluateClientTaxPeriodStatus(
         detailLabel: `Hoạt động lại từ ${formatShortDate(resumedDate)}`,
         tone: 'rose',
         profile,
+        disposition,
         suggestedResumeIso: dateToIso(resumedDate),
       };
     }
@@ -402,6 +689,7 @@ export function evaluateClientTaxPeriodStatus(
         detailLabel: `Hết hạn ${formatShortDate(latestEnd)} · Hoạt động lại từ ${formatShortDate(resumeDay)}`,
         tone: 'rose',
         profile,
+        disposition,
         suggestedResumeIso: dateToIso(resumeDay),
       };
     }
@@ -415,6 +703,7 @@ export function evaluateClientTaxPeriodStatus(
         detailLabel: `Bắt đầu tạm ngưng từ ${formatShortDate(profile.latestEffectiveStart)}`,
         tone: 'amber',
         profile,
+        disposition,
         suggestedResumeIso,
       };
     }
@@ -433,6 +722,7 @@ export function evaluateClientTaxPeriodStatus(
         detailLabel: `Hoạt động lại từ ${formatShortDate(resumedDate)}`,
         tone: 'emerald',
         profile,
+        disposition,
         suggestedResumeIso: dateToIso(resumedDate),
       };
     }
@@ -452,6 +742,7 @@ export function evaluateClientTaxPeriodStatus(
         detailLabel: `Hết tạm ngưng ${formatShortDate(latestEnd)} · Hoạt động lại từ ${formatShortDate(resumeDay)}`,
         tone: 'emerald',
         profile,
+        disposition,
         suggestedResumeIso: dateToIso(resumeDay),
       };
     }
@@ -466,6 +757,7 @@ export function evaluateClientTaxPeriodStatus(
     detailLabel: '',
     tone: 'neutral',
     profile,
+    disposition,
     suggestedResumeIso,
   };
 }
@@ -473,24 +765,28 @@ export function evaluateClientTaxPeriodStatus(
 export interface UnlistedSuspensionTaxAlert {
   summary: SuspensionCompanySummary;
   normalizedMst: string;
-  level: 'expired' | 'expiring_soon';
+  level: 'expired' | 'expiring_soon' | 'dissolving';
   daysUntilEnd: number;
   endDateLabel: string;
   suggestedResumeIso: string;
   suggestedStartIso: string;
   suggestedEndIso: string;
+  disposition: ResolvedCompanyDisposition | null;
 }
 
 export function findUnlistedSuspensionTaxAlerts(
   jobs: JobRecord[],
   accountingClients: AccountingClient[],
-  warningDays: SuspensionWarningDays = 30
+  warningDays: SuspensionWarningDays = 30,
+  companyClosures: CompanyClosureRecord[] = []
 ): UnlistedSuspensionTaxAlert[] {
   const existingMstSet = new Set<string>();
   for (const c of accountingClients) {
     const nm = normalizeMst(c.mst);
     if (nm) existingMstSet.add(nm);
   }
+
+  const dispositionMap = buildCompanyDispositionMap(jobs, accountingClients, companyClosures);
 
   const summaries = buildSuspensionCompanySummaries(
     extractSuspensionJobs(jobs),
@@ -501,7 +797,17 @@ export function findUnlistedSuspensionTaxAlerts(
   for (const s of summaries) {
     const nm = normalizeMst(s.mst);
     if (!nm || existingMstSet.has(nm)) continue;
-    if (s.expiryAlert.level !== 'expired' && s.expiryAlert.level !== 'expiring_soon') {
+
+    const disposition = dispositionMap.get(nm) || null;
+    // Completed dissolution or abandoned -> completely silenced from tax alerts
+    if (disposition?.stopsTaxTracking) continue;
+
+    const isDissolving = disposition?.outcome === 'dang_giai_the';
+    if (
+      !isDissolving &&
+      s.expiryAlert.level !== 'expired' &&
+      s.expiryAlert.level !== 'expiring_soon'
+    ) {
       continue;
     }
 
@@ -509,27 +815,31 @@ export function findUnlistedSuspensionTaxAlerts(
     const startDate = latestChain?.start || s.earliestStart;
     const endDate = latestChain?.end || s.latestEnd;
     const suggestedResumeIso =
-      s.expiryAlert.level === 'expired' && endDate
+      !isDissolving && s.expiryAlert.level === 'expired' && endDate
         ? dateToIso(addDaysLocal(endDate, 1))
         : '';
 
     alerts.push({
       summary: s,
       normalizedMst: nm,
-      level: s.expiryAlert.level,
+      level: isDissolving
+        ? 'dissolving'
+        : (s.expiryAlert.level as 'expired' | 'expiring_soon'),
       daysUntilEnd: s.expiryAlert.daysUntilEnd ?? 0,
       endDateLabel: s.expiryAlert.endDateLabel || (endDate ? formatShortDate(endDate) : ''),
       suggestedResumeIso,
       suggestedStartIso: dateToIso(startDate),
       suggestedEndIso: dateToIso(endDate),
+      disposition,
     });
   }
 
-  // Sort: expired (most recently expired first so active resumption candidates stand out), then expiring soonest
+  // Sort: dissolving first (needs settlement), then expired (most recent first), then expiring soonest
+  const rank = (lvl: UnlistedSuspensionTaxAlert['level']) =>
+    lvl === 'dissolving' ? 0 : lvl === 'expired' ? 1 : 2;
   alerts.sort((a, b) => {
-    if (a.level !== b.level) return a.level === 'expired' ? -1 : 1;
+    if (a.level !== b.level) return rank(a.level) - rank(b.level);
     if (a.level === 'expired') {
-      // Recently expired (e.g. -5 days) before very old expired (-400 days)
       return b.daysUntilEnd - a.daysUntilEnd;
     }
     return a.daysUntilEnd - b.daysUntilEnd;
@@ -539,22 +849,27 @@ export function findUnlistedSuspensionTaxAlerts(
 }
 
 export function buildAccountingClientPrefillFromSuspension(
-  summary: SuspensionCompanySummary
+  summary: SuspensionCompanySummary,
+  disposition?: ResolvedCompanyDisposition | null
 ): Partial<AccountingClient> {
   const latestJob = summary.jobs[summary.jobs.length - 1]?.job;
   const latestChain =
     summary.chains.length > 0 ? summary.chains[summary.chains.length - 1] : null;
   const startDate = latestChain?.start || summary.earliestStart;
   const endDate = latestChain?.end || summary.latestEnd;
+  const isDissolving = disposition?.outcome === 'dang_giai_the';
   const isExpired = summary.expiryAlert.level === 'expired';
   const suggestedResumeIso =
-    isExpired && endDate ? dateToIso(addDaysLocal(endDate, 1)) : '';
+    !isDissolving && isExpired && endDate ? dateToIso(addDaysLocal(endDate, 1)) : '';
 
   const noteParts = [
     summary.periodsSummaryLabel && summary.periodsSummaryLabel !== 'Chưa rõ thời gian'
       ? `Liên kết từ Thống kê Tạm ngưng (${summary.periodsSummaryLabel})`
       : 'Liên kết từ Thống kê Tạm ngưng',
   ];
+  if (isDissolving) {
+    noteParts.push('Đang làm thủ tục giải thể — cần theo dõi quyết toán thuế');
+  }
 
   return {
     mst: summary.mst,
@@ -562,11 +877,17 @@ export function buildAccountingClientPrefillFromSuspension(
     ten_khach: summary.ten_khach || '',
     sdt: summary.fone || '',
     nhan_vien: latestJob?.nhan_vien || '',
-    trang_thai: isExpired ? 'Đang phục vụ' : 'Tạm dừng',
+    trang_thai: isDissolving
+      ? 'Đang giải thể'
+      : isExpired
+      ? 'Đang phục vụ'
+      : 'Tạm dừng',
     ngay_bat_dau: suggestedResumeIso || dateToIso(getTodayLocal()),
     tam_ngung_tu: dateToIso(startDate),
     tam_ngung_den: dateToIso(endDate),
     ngay_hoat_dong_lai: suggestedResumeIso,
+    ngay_giai_the: isDissolving ? disposition?.effectiveDate || dateToIso(getTodayLocal()) : '',
+    ly_do_ngung: isDissolving ? disposition?.note || '' : '',
     ky_ke_khai: 'Quý',
     chu_ky_phi: 'Quý',
     ghi_chu: noteParts.join(' · '),
@@ -575,13 +896,63 @@ export function buildAccountingClientPrefillFromSuspension(
 
 export function formatClientSuspensionSummaryLine(
   client: AccountingClient,
-  linkedSummary: SuspensionCompanySummary | null
+  linkedSummary: SuspensionCompanySummary | null,
+  disposition: ResolvedCompanyDisposition | null = null
 ): {
   hasSuspensionInfo: boolean;
   label: string;
-  tone: 'neutral' | 'amber' | 'rose' | 'emerald' | 'slate';
+  tone: 'neutral' | 'amber' | 'rose' | 'emerald' | 'slate' | 'indigo';
   needsSyncToActive: boolean;
 } {
+  const effectiveOutcome =
+    clientStatusToClosureOutcome(client.trang_thai) || disposition?.outcome || null;
+
+  if (effectiveOutcome === 'dang_giai_the') {
+    const dStr = client.ngay_giai_the || disposition?.effectiveDate || '';
+    const extra = client.ly_do_ngung || disposition?.note || '';
+    return {
+      hasSuspensionInfo: true,
+      label: [
+        'Đang giải thể · Tiếp tục theo dõi thuế',
+        dStr ? `từ ${formatDateDisplay(dStr) || dStr}` : '',
+        extra ? `(${extra})` : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      tone: 'indigo',
+      needsSyncToActive: false,
+    };
+  }
+
+  if (effectiveOutcome === 'da_giai_the') {
+    const dStr = client.ngay_giai_the || disposition?.effectiveDate || '';
+    return {
+      hasSuspensionInfo: true,
+      label: dStr
+        ? `Đã giải thể (${formatDateDisplay(dStr) || dStr}) · Ngừng thuế & phí mới`
+        : 'Đã giải thể · Ngừng theo dõi thuế & phí kỳ mới',
+      tone: 'slate',
+      needsSyncToActive: false,
+    };
+  }
+
+  if (effectiveOutcome === 'bo_luon') {
+    const dStr = client.ngay_giai_the || disposition?.effectiveDate || '';
+    const reason = client.ly_do_ngung || disposition?.note || '';
+    return {
+      hasSuspensionInfo: true,
+      label: [
+        'Bỏ luôn · Ngừng theo dõi thuế & phí mới',
+        dStr ? `(${formatDateDisplay(dStr) || dStr})` : '',
+        reason ? `· ${reason}` : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+      tone: 'rose',
+      needsSyncToActive: false,
+    };
+  }
+
   const profile = resolveClientSuspensionProfile(client, linkedSummary);
 
   if (profile.needsStatusSyncToActive) {

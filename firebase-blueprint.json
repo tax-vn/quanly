@@ -580,7 +580,7 @@
         "nhan_vien": { "type": "string", "maxLength": 120 },
         "trang_thai": {
           "type": "string",
-          "enum": ["Đang phục vụ", "Tạm dừng", "Ngừng dịch vụ"]
+          "enum": ["Đang phục vụ", "Tạm dừng", "Đang giải thể", "Đã giải thể", "Bỏ luôn", "Ngừng dịch vụ"]
         },
         "ngay_bat_dau": { "type": "string", "maxLength": 32 },
         "tam_ngung_tu": {
@@ -597,6 +597,16 @@
           "type": "string",
           "maxLength": 32,
           "description": "Optional date when the business officially resumed operations (overrides/truncates earlier suspension intervals)."
+        },
+        "ngay_giai_the": {
+          "type": "string",
+          "maxLength": 32,
+          "description": "Optional date when dissolution was filed/completed or abandonment was recorded."
+        },
+        "ly_do_ngung": {
+          "type": "string",
+          "maxLength": 500,
+          "description": "Optional short note/reason explaining dissolution or abandonment."
         },
         "ky_ke_khai": { "type": "string", "enum": ["Tháng", "Quý"] },
         "chu_ky_phi": { "type": "string", "enum": ["Tháng", "Quý"] },
@@ -1031,6 +1041,40 @@
         "updatedByName",
         "updatedAt"
       ]
+    },
+    "CompanyClosure": {
+      "title": "CompanyClosure",
+      "description": "Per-MST lifecycle disposition record (dissolving, dissolved, or abandoned) suppressing suspension renewal alerts without polluting accounting clients.",
+      "type": "object",
+      "properties": {
+        "mst": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "ten_cty": { "type": "string", "maxLength": 300 },
+        "outcome": {
+          "type": "string",
+          "enum": ["dang_giai_the", "da_giai_the", "bo_luon"]
+        },
+        "effectiveDate": { "type": "string", "maxLength": 32 },
+        "note": { "type": "string", "maxLength": 500 },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "updatedByUid": { "type": "string", "maxLength": 128 },
+        "updatedByEmail": { "type": "string", "maxLength": 200 },
+        "updatedByName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "mst",
+        "ten_cty",
+        "outcome",
+        "effectiveDate",
+        "note",
+        "createdByUid",
+        "updatedByUid",
+        "updatedByEmail",
+        "updatedByName",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -1077,6 +1121,10 @@
     "/bankTransactions/{txId}": {
       "schema": { "$ref": "#/entities/BankTransaction" },
       "description": "Incoming bank transactions from BankOpenAPI webhooks with confirmed debt reconciliation allocations accessible strictly to verified office members."
+    },
+    "/companyClosures/{closureId}": {
+      "schema": { "$ref": "#/entities/CompanyClosure" },
+      "description": "Per-MST lifecycle disposition records (dissolving, dissolved, or abandoned) accessible strictly to verified office members with relevant module permissions."
     }
   }
 }

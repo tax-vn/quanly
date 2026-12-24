@@ -23,6 +23,8 @@ import {
   AuditModule,
   BankAllocationItem,
   BankTransaction,
+  CompanyClosureOutcome,
+  CompanyClosureRecord,
   JobProgress,
   JobRecord,
   MemberAccessMode,
@@ -1111,7 +1113,16 @@ const VALID_WEB_GROUPS: AccountingWebAccountGroup[] = [
 const VALID_CLIENT_STATUSES: AccountingClientStatus[] = [
   'Đang phục vụ',
   'Tạm dừng',
+  'Đang giải thể',
+  'Đã giải thể',
+  'Bỏ luôn',
   'Ngừng dịch vụ',
+];
+
+const VALID_CLOSURE_OUTCOMES: CompanyClosureOutcome[] = [
+  'dang_giai_the',
+  'da_giai_the',
+  'bo_luon',
 ];
 
 const VALID_TAX_STATUSES: TaxFilingStatus[] = [
@@ -1183,6 +1194,8 @@ function sanitizeAccountingClientCore(entry: AccountingClient) {
     tam_ngung_tu: clampStr(entry.tam_ngung_tu, 32),
     tam_ngung_den: clampStr(entry.tam_ngung_den, 32),
     ngay_hoat_dong_lai: clampStr(entry.ngay_hoat_dong_lai, 32),
+    ngay_giai_the: clampStr(entry.ngay_giai_the, 32),
+    ly_do_ngung: clampStr(entry.ly_do_ngung, 500),
     ky_ke_khai: kyKeKhai,
     chu_ky_phi: chuKyPhi,
     phi_dich_vu: clampFee(entry.phi_dich_vu),
@@ -1405,6 +1418,8 @@ export async function quickUpdateClientSuspensionStatusDoc(
     tam_ngung_tu?: string;
     tam_ngung_den?: string;
     ngay_hoat_dong_lai?: string;
+    ngay_giai_the?: string;
+    ly_do_ngung?: string;
   },
   auditSummary?: string
 ): Promise<void> {
@@ -1430,6 +1445,12 @@ export async function quickUpdateClientSuspensionStatusDoc(
   if (patch.ngay_hoat_dong_lai !== undefined) {
     updatePayload.ngay_hoat_dong_lai = clampStr(patch.ngay_hoat_dong_lai, 32);
   }
+  if (patch.ngay_giai_the !== undefined) {
+    updatePayload.ngay_giai_the = clampStr(patch.ngay_giai_the, 32);
+  }
+  if (patch.ly_do_ngung !== undefined) {
+    updatePayload.ly_do_ngung = clampStr(patch.ly_do_ngung, 500);
+  }
 
   try {
     await updateDoc(doc(db, 'accountingClients', client.docId), updatePayload);
@@ -1444,7 +1465,110 @@ export async function quickUpdateClientSuspensionStatusDoc(
     ten_cty: client.ten_cty,
     summary:
       auditSummary ||
-      `Cập nhật trạng thái tạm ngưng / hoạt động lại (${patch.trang_thai || client.trang_thai}${patch.ngay_hoat_dong_lai ? `, hoạt động lại từ ${patch.ngay_hoat_dong_lai}` : ''})`,
+      `Cập nhật trạng thái doanh nghiệp (${patch.trang_thai || client.trang_thai}${patch.ngay_hoat_dong_lai ? `, hoạt động lại từ ${patch.ngay_hoat_dong_lai}` : ''}${patch.ngay_giai_the ? `, ngày ${patch.ngay_giai_the}` : ''})`,
+  });
+}
+
+export function companyClosureMstToDocId(mst: string): string {
+  const digits = normalizeMst(mst).replace(/[^a-zA-Z0-9]/g, '');
+  if (!digits) return generateSafeId('cls');
+  return `mst_${digits}`.slice(0, 64);
+}
+
+export async function upsertCompanyClosureDoc(
+  user: User,
+  input: {
+    mst: string;
+    ten_cty: string;
+    outcome: CompanyClosureOutcome;
+    effectiveDate: string;
+    note: string;
+  },
+  existingClosure?: CompanyClosureRecord | null
+): Promise<string> {
+  const actor = getActorInfo(user);
+  const cleanMst = clampStr(input.mst, 40) || 'CHUA_CO_MST';
+  const cleanCompany = clampStr(input.ten_cty, 300);
+  const outcome: CompanyClosureOutcome = VALID_CLOSURE_OUTCOMES.includes(input.outcome)
+    ? input.outcome
+    : 'bo_luon';
+  const cleanDate = clampStr(input.effectiveDate, 32);
+  const cleanNote = clampStr(input.note, 500);
+  const docId = existingClosure?.docId || companyClosureMstToDocId(cleanMst);
+  const path = `companyClosures/${docId}`;
+
+  const outcomeLabel =
+    outcome === 'dang_giai_the'
+      ? 'Đang giải thể'
+      : outcome === 'da_giai_the'
+      ? 'Đã giải thể'
+      : 'Bỏ luôn';
+
+  try {
+    if (existingClosure?.docId) {
+      await updateDoc(doc(db, 'companyClosures', docId), {
+        mst: cleanMst,
+        ten_cty: cleanCompany,
+        outcome,
+        effectiveDate: cleanDate,
+        note: cleanNote,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(doc(db, 'companyClosures', docId), {
+        mst: cleanMst,
+        ten_cty: cleanCompany,
+        outcome,
+        effectiveDate: cleanDate,
+        note: cleanNote,
+        createdByUid: actor.uid,
+        updatedByUid: actor.uid,
+        updatedByEmail: actor.email,
+        updatedByName: actor.name,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(
+      error,
+      existingClosure?.docId ? OperationType.UPDATE : OperationType.CREATE,
+      path
+    );
+  }
+
+  await writeAuditLog(user, {
+    action: existingClosure?.docId ? 'update' : 'create',
+    module: 'accounting',
+    mst: cleanMst,
+    ten_cty: cleanCompany,
+    summary: `Đánh dấu đóng hồ sơ: ${outcomeLabel}${cleanDate ? ` (${cleanDate})` : ''}${cleanNote ? ` · ${cleanNote}` : ''}`,
+  });
+
+  return docId;
+}
+
+export async function deleteCompanyClosureDoc(
+  user: User,
+  closure: CompanyClosureRecord
+): Promise<void> {
+  const docId = closure.docId || companyClosureMstToDocId(closure.mst);
+  const path = `companyClosures/${docId}`;
+  try {
+    await deleteDoc(doc(db, 'companyClosures', docId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+
+  await writeAuditLog(user, {
+    action: 'delete',
+    module: 'accounting',
+    mst: closure.mst,
+    ten_cty: closure.ten_cty,
+    summary: 'Khôi phục theo dõi doanh nghiệp (gỡ trạng thái giải thể / bỏ luôn)',
   });
 }
 
@@ -1515,6 +1639,8 @@ export async function importAccountingClientsFromExcel(
           tam_ngung_tu: existing?.tam_ngung_tu || '',
           tam_ngung_den: existing?.tam_ngung_den || '',
           ngay_hoat_dong_lai: existing?.ngay_hoat_dong_lai || '',
+          ngay_giai_the: existing?.ngay_giai_the || '',
+          ly_do_ngung: existing?.ly_do_ngung || '',
           ky_ke_khai: draft.ky_ke_khai || existing?.ky_ke_khai || 'Quý',
           chu_ky_phi: draft.chu_ky_phi || existing?.chu_ky_phi || 'Quý',
           phi_dich_vu:

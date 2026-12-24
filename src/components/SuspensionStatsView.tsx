@@ -16,6 +16,7 @@ import {
   ExternalLink,
   FileCheck2,
   FileSpreadsheet,
+  FileX2,
   FolderOpen,
   Link2,
   MessageSquareText,
@@ -26,7 +27,12 @@ import {
   Split,
   UserPlus,
 } from 'lucide-react';
-import { AccountingClient, JobRecord, ToastItem } from '../types';
+import {
+  AccountingClient,
+  CompanyClosureRecord,
+  JobRecord,
+  ToastItem,
+} from '../types';
 import { normalizeMst } from '../utils/accountingHelpers';
 import {
   formatDateDisplay,
@@ -43,6 +49,10 @@ import {
   SuspensionWarningDays,
 } from '../utils/suspensionStats';
 import { exportSuspensionReportToExcel } from '../utils/exportUtils';
+import {
+  buildCompanyDispositionMap,
+  ResolvedCompanyDisposition,
+} from '../utils/taxSuspensionTracker';
 
 export type SuspensionStatsStatusFilter =
   | 'all'
@@ -52,7 +62,8 @@ export type SuspensionStatsStatusFilter =
   | 'non_continuous'
   | 'two_years'
   | 'unknown_period'
-  | 'missing_link';
+  | 'missing_link'
+  | 'closed';
 
 type SortField = 'totalDays' | 'jobCount' | 'mst' | 'ten_cty' | 'latestEnd';
 type SortDir = 'asc' | 'desc';
@@ -60,6 +71,7 @@ type SortDir = 'asc' | 'desc';
 interface SuspensionStatsViewProps {
   jobs: JobRecord[];
   accountingClients?: AccountingClient[];
+  companyClosures?: CompanyClosureRecord[];
   isLoading: boolean;
   warningDays: SuspensionWarningDays;
   onChangeWarningDays: (days: SuspensionWarningDays) => void;
@@ -69,6 +81,11 @@ interface SuspensionStatsViewProps {
   onCreateRenewalJob: (draft: JobRecord) => void;
   onQuickAddToTaxTracking?: (summary: SuspensionCompanySummary) => void;
   onViewTaxTracking?: (mst: string) => void;
+  onOpenClosureModal?: (
+    summary: SuspensionCompanySummary,
+    disposition: ResolvedCompanyDisposition | null
+  ) => void;
+  onRestoreCompany?: (mst: string, ten_cty: string) => Promise<void>;
   onNavigateJobs: () => void;
   onNotify: (title: string, tone?: ToastItem['tone'], description?: string) => void;
 }
@@ -89,6 +106,7 @@ function getSourceShortLabel(source: 'noi_dung' | 'ghi_chu' | 'both' | 'none'): 
 export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   jobs,
   accountingClients = [],
+  companyClosures = [],
   isLoading,
   warningDays,
   onChangeWarningDays,
@@ -98,6 +116,8 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   onCreateRenewalJob,
   onQuickAddToTaxTracking,
   onViewTaxTracking,
+  onOpenClosureModal,
+  onRestoreCompany,
   onNavigateJobs,
   onNotify,
 }) => {
@@ -109,6 +129,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
   const [expandedKeys, setExpandedKeys] = useState<Set<string>>(new Set());
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
   const [copiedReminderKey, setCopiedReminderKey] = useState<string | null>(null);
+  const [restoringMst, setRestoringMst] = useState<string | null>(null);
 
   useEffect(() => {
     if (initialStatusFilter && initialStatusFilter !== 'all') {
@@ -157,39 +178,62 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
     [jobsByProfileType, warningDays]
   );
 
+  const dispositionMap = useMemo(
+    () => buildCompanyDispositionMap(jobs, accountingClients, companyClosures),
+    [jobs, accountingClients, companyClosures]
+  );
+
   const globalCounts = useMemo(() => {
+    let activeTotal = 0;
     let expiringSoon = 0;
     let expired = 0;
     let nonContinuous = 0;
     let twoYears = 0;
+    let closed = 0;
     for (const g of allCompanySummaries) {
+      const disp = g.mst ? dispositionMap.get(normalizeMst(g.mst)) || null : null;
+      if (disp?.stopsSuspensionAlerts) {
+        closed++;
+        continue;
+      }
+      activeTotal++;
       if (g.expiryAlert.level === 'expiring_soon') expiringSoon++;
       if (g.expiryAlert.level === 'expired') expired++;
       if (g.isNonContinuous) nonContinuous++;
       if (g.isTwoYearsOrMore) twoYears++;
     }
     return {
+      activeTotal,
       expiringSoon,
       expired,
       needsContact: expiringSoon + expired,
       nonContinuous,
       twoYears,
+      closed,
     };
-  }, [allCompanySummaries]);
+  }, [allCompanySummaries, dispositionMap]);
 
   const filteredSummaries = useMemo(() => {
     const query = removeVietnameseTones(search.trim().toLowerCase());
 
     const filtered = allCompanySummaries.filter((group) => {
-      if (statusFilter === 'needs_contact' && !group.expiryAlert.needsContact) return false;
-      if (statusFilter === 'expiring_soon' && group.expiryAlert.level !== 'expiring_soon') {
-        return false;
+      const disp = group.mst ? dispositionMap.get(normalizeMst(group.mst)) || null : null;
+      const isClosed = Boolean(disp?.stopsSuspensionAlerts);
+
+      if (statusFilter === 'closed') {
+        if (!isClosed) return false;
+      } else {
+        if (isClosed) return false;
+        if (statusFilter === 'needs_contact' && !group.expiryAlert.needsContact) return false;
+        if (statusFilter === 'expiring_soon' && group.expiryAlert.level !== 'expiring_soon') {
+          return false;
+        }
+        if (statusFilter === 'expired' && group.expiryAlert.level !== 'expired') return false;
+        if (statusFilter === 'non_continuous' && !group.isNonContinuous) return false;
+        if (statusFilter === 'two_years' && !group.isTwoYearsOrMore) return false;
+        if (statusFilter === 'unknown_period' && !group.hasUnknownPeriod) return false;
+        if (statusFilter === 'missing_link' && !group.hasMissingLinks) return false;
       }
-      if (statusFilter === 'expired' && group.expiryAlert.level !== 'expired') return false;
-      if (statusFilter === 'non_continuous' && !group.isNonContinuous) return false;
-      if (statusFilter === 'two_years' && !group.isTwoYearsOrMore) return false;
-      if (statusFilter === 'unknown_period' && !group.hasUnknownPeriod) return false;
-      if (statusFilter === 'missing_link' && !group.hasMissingLinks) return false;
 
       if (query) {
         const haystack = [
@@ -203,6 +247,8 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
           group.totalDurationLabel,
           group.longestContinuousDurationLabel,
           group.expiryAlert.label,
+          disp?.label || '',
+          disp?.note || '',
           ...group.jobs.flatMap((j) => [
             j.job.loai_hs,
             j.job.noi_dung,
@@ -237,7 +283,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
     });
 
     return sorted;
-  }, [allCompanySummaries, search, statusFilter, sortField, sortDir]);
+  }, [allCompanySummaries, dispositionMap, search, statusFilter, sortField, sortDir]);
 
   const kpis = useMemo(() => {
     const totalCompanies = filteredSummaries.length;
@@ -377,9 +423,9 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
     value: SuspensionStatsStatusFilter;
     label: string;
     count?: number;
-    tone?: 'danger' | 'warning';
+    tone?: 'danger' | 'warning' | 'indigo';
   }> = [
-    { value: 'all', label: 'Tất cả' },
+    { value: 'all', label: 'Đang theo dõi', count: globalCounts.activeTotal },
     {
       value: 'needs_contact',
       label: 'Cần liên hệ',
@@ -402,9 +448,39 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
     { value: 'two_years', label: 'Liên tục ≥ 2 năm', count: globalCounts.twoYears },
     { value: 'unknown_period', label: 'Chưa rõ ngày' },
     { value: 'missing_link', label: 'Thiếu link' },
+    {
+      value: 'closed',
+      label: 'Giải thể / Bỏ luôn',
+      count: globalCounts.closed,
+      tone: 'indigo',
+    },
   ];
 
-  const renderExpiryAndTimelineStatus = (group: SuspensionCompanySummary) => {
+  const renderExpiryAndTimelineStatus = (
+    group: SuspensionCompanySummary,
+    disposition: ResolvedCompanyDisposition | null
+  ) => {
+    if (disposition?.stopsSuspensionAlerts) {
+      const toneClass =
+        disposition.outcome === 'dang_giai_the'
+          ? 'text-[#4338CA]'
+          : disposition.outcome === 'bo_luon'
+          ? 'text-[#9F1239]'
+          : 'text-[#475569]';
+      return (
+        <span className={`inline-flex items-center gap-1 text-[11.5px] font-semibold ${toneClass}`}>
+          <FileX2 className="w-3.5 h-3.5 shrink-0" />
+          <span className="tabular-nums">
+            {disposition.label}
+            {disposition.effectiveDate
+              ? ` (${formatDateDisplay(disposition.effectiveDate)})`
+              : ''}
+            {` · ${disposition.sourceLabel}`}
+          </span>
+        </span>
+      );
+    }
+
     const alert = group.expiryAlert;
 
     if (alert.level === 'expired') {
@@ -673,6 +749,8 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                             ? 'text-[#DC2626]'
                             : opt.tone === 'warning'
                             ? 'text-[#D97706]'
+                            : opt.tone === 'indigo'
+                            ? 'text-[#4338CA]'
                             : 'text-[#64748B]'
                         }`}
                       >
@@ -826,11 +904,14 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                 filteredSummaries.map((group, idx) => {
                   const key = getGroupKey(group, idx);
                   const isExpanded = expandedKeys.has(key);
-                  const linkedAccClient = group.mst
-                    ? accountingClientByMst.get(normalizeMst(group.mst))
-                    : undefined;
+                  const nm = group.mst ? normalizeMst(group.mst) : '';
+                  const linkedAccClient = nm ? accountingClientByMst.get(nm) : undefined;
+                  const disposition = nm ? dispositionMap.get(nm) || null : null;
+                  const isClosed = Boolean(disposition?.stopsSuspensionAlerts);
                   const rowToneClass = isExpanded
                     ? 'bg-[#EFF6FF]/45'
+                    : isClosed
+                    ? 'bg-[#F8FAFC]/80 hover:bg-[#F1F5F9]/80'
                     : group.expiryAlert.level === 'expired'
                     ? 'bg-[#FFF1F2]/40 hover:bg-[#FFF1F2]/70'
                     : group.expiryAlert.level === 'expiring_soon'
@@ -892,7 +973,25 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                               )}
                             </div>
                           )}
-                          {linkedAccClient ? (
+                          {isClosed && disposition ? (
+                            <div className="text-[11px] text-[#475569] mt-0.5 leading-snug">
+                              <span
+                                className={`font-semibold ${
+                                  disposition.outcome === 'dang_giai_the'
+                                    ? 'text-[#4338CA]'
+                                    : disposition.outcome === 'bo_luon'
+                                    ? 'text-[#9F1239]'
+                                    : 'text-[#475569]'
+                                }`}
+                              >
+                                {disposition.label}
+                              </span>
+                              {disposition.note ? ` · ${disposition.note}` : ''}
+                              {disposition.outcome === 'dang_giai_the'
+                                ? ' · Vẫn theo dõi quyết toán thuế'
+                                : ' · Đã tắt cảnh báo liên hệ'}
+                            </div>
+                          ) : linkedAccClient ? (
                             <div className="text-[11px] font-medium text-[#15803D] mt-0.5">
                               Đã theo dõi kê khai thuế ({linkedAccClient.trang_thai})
                             </div>
@@ -941,7 +1040,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                           )}
 
                           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            {renderExpiryAndTimelineStatus(group)}
+                            {renderExpiryAndTimelineStatus(group, disposition)}
                             {group.isNonContinuous ? (
                               <>
                                 <span className="text-[#CBD5E1]" aria-hidden="true">·</span>
@@ -1019,7 +1118,7 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                           onClick={(e) => e.stopPropagation()}
                         >
                           <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                            {group.expiryAlert.needsContact && (
+                            {!isClosed && group.expiryAlert.needsContact && (
                               <>
                                 <button
                                   type="button"
@@ -1046,8 +1145,30 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                               </>
                             )}
 
+                            {isClosed && disposition?.isManual && onRestoreCompany && group.mst && (
+                              <button
+                                type="button"
+                                disabled={restoringMst === nm}
+                                onClick={async () => {
+                                  setRestoringMst(nm);
+                                  try {
+                                    await onRestoreCompany(group.mst, group.ten_cty);
+                                  } finally {
+                                    setRestoringMst(null);
+                                  }
+                                }}
+                                title="Khôi phục lại theo dõi hết hạn tạm ngưng"
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-[#1D4ED8] bg-[#EFF6FF] hover:bg-[#DBEAFE] border border-[#BFDBFE] rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-50"
+                              >
+                                <RotateCcw className="w-3 h-3 shrink-0" />
+                                <span>
+                                  {restoringMst === nm ? 'Đang khôi phục...' : 'Khôi phục'}
+                                </span>
+                              </button>
+                            )}
+
                             {group.allLinks.length === 0 ? (
-                              !group.expiryAlert.needsContact && (
+                              !group.expiryAlert.needsContact && !isClosed && (
                                 <span className="text-xs text-[#94A3B8] mr-1">Chưa có link</span>
                               )
                             ) : group.allLinks.length === 1 ? (
@@ -1082,13 +1203,16 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                 <FileCheck2 className="w-3 h-3 shrink-0" />
                                 <span>Kê khai thuế</span>
                               </button>
-                            ) : !linkedAccClient && onQuickAddToTaxTracking && group.mst ? (
+                            ) : !linkedAccClient &&
+                              onQuickAddToTaxTracking &&
+                              group.mst &&
+                              (!isClosed || disposition?.outcome === 'dang_giai_the') ? (
                               <button
                                 type="button"
                                 onClick={() => onQuickAddToTaxTracking(group)}
                                 title="Thêm nhanh vào Khách hàng Kế toán để theo dõi tiến độ kê khai thuế"
                                 className={`inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                                  group.expiryAlert.needsContact
+                                  group.expiryAlert.needsContact || disposition?.outcome === 'dang_giai_the'
                                     ? 'text-[#0F766E] bg-[#F0FDFA] hover:bg-[#CCFBF1] border border-[#99F6E4]'
                                     : 'text-[#334155] bg-white hover:bg-[#F8FAFC] border border-[#E2E8F0]'
                                 }`}
@@ -1097,6 +1221,22 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                 <span>Theo dõi thuế</span>
                               </button>
                             ) : null}
+
+                            {onOpenClosureModal && group.mst && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenClosureModal(group, disposition)}
+                                title={
+                                  isClosed
+                                    ? 'Đổi trạng thái Giải thể / Bỏ luôn hoặc khôi phục'
+                                    : 'Đánh dấu Đang giải thể / Đã giải thể / Bỏ luôn'
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-[#475569] bg-white hover:bg-[#EEF2FF] hover:text-[#4338CA] border border-[#E2E8F0] rounded-md transition-colors whitespace-nowrap shrink-0"
+                              >
+                                <FileX2 className="w-3 h-3 shrink-0" />
+                                <span>{isClosed ? 'Đổi TT' : 'Đóng HS'}</span>
+                              </button>
+                            )}
 
                             <button
                               type="button"
@@ -1139,28 +1279,42 @@ export const SuspensionStatsView: React.FC<SuspensionStatsViewProps> = ({
                                 </span>
                               </div>
                               <div className="flex flex-wrap items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => handleCopyReminder(group, key)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] rounded-md transition-colors whitespace-nowrap shrink-0"
-                                >
-                                  {copiedReminderKey === key ? (
-                                    <Check className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
-                                  ) : (
-                                    <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
-                                  )}
-                                  <span>
-                                    {copiedReminderKey === key ? 'Đã chép tin nhắn' : 'Chép tin nhắc khách'}
-                                  </span>
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleCreateRenewal(group)}
-                                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap shrink-0"
-                                >
-                                  <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
-                                  <span>Tạo hồ sơ gia hạn</span>
-                                </button>
+                                {!isClosed && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyReminder(group, key)}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#B45309] bg-[#FFFBEB] hover:bg-[#FEF3C7] border border-[#FDE68A] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                    >
+                                      {copiedReminderKey === key ? (
+                                        <Check className="w-3.5 h-3.5 text-[#16A34A] shrink-0" />
+                                      ) : (
+                                        <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+                                      )}
+                                      <span>
+                                        {copiedReminderKey === key ? 'Đã chép tin nhắn' : 'Chép tin nhắc khách'}
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCreateRenewal(group)}
+                                      className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-white bg-[#1D4ED8] hover:bg-[#1E40AF] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                    >
+                                      <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
+                                      <span>Tạo hồ sơ gia hạn</span>
+                                    </button>
+                                  </>
+                                )}
+                                {onOpenClosureModal && group.mst && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenClosureModal(group, disposition)}
+                                    className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-[#4338CA] bg-[#EEF2FF] hover:bg-[#E0E7FF] border border-[#C7D2FE] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                  >
+                                    <FileX2 className="w-3.5 h-3.5 shrink-0" />
+                                    <span>{isClosed ? 'Cập nhật giải thể / bỏ luôn' : 'Đóng hồ sơ (Giải thể / Bỏ luôn)'}</span>
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => handleExportSingleCompany(group)}

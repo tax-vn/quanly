@@ -30,6 +30,8 @@ import {
   BankAllocationItem,
   BankTransaction,
   BankTransactionStatus,
+  CompanyClosureOutcome,
+  CompanyClosureRecord,
   CompanyDirectoryEntry,
   DialogState,
   JobProgress,
@@ -76,6 +78,7 @@ import {
   deleteAccountingDebtsBatch,
   deleteAccountingWebAccountsBatch,
   deleteBankTransactionDoc,
+  deleteCompanyClosureDoc,
   deleteJobDoc,
   deleteJobsBatch,
   deleteSavedEmailDoc,
@@ -119,6 +122,7 @@ import {
   updateSavedEmailNoteDoc,
   updateSuspensionDoc,
   upsertAccountingTaxFilingDoc,
+  upsertCompanyClosureDoc,
   upsertVirtualMailboxDoc,
 } from './utils/firestoreService';
 import { fetchBankWebhookInbox } from './utils/bankWebhookApi';
@@ -139,6 +143,7 @@ import {
   ExcelImportParseResult,
   getDefaultTaxPeriod,
   isTaxItemComplete,
+  normalizeMst,
   ParsedDebtCompanySummary,
 } from './utils/accountingHelpers';
 import {
@@ -147,11 +152,21 @@ import {
   SuspensionCompanySummary,
   SuspensionWarningDays,
 } from './utils/suspensionStats';
-import { buildAccountingClientPrefillFromSuspension } from './utils/taxSuspensionTracker';
+import {
+  buildAccountingClientPrefillFromSuspension,
+  buildCompanyDispositionMap,
+  buildLinkedSuspensionMap,
+  closureOutcomeToClientStatus,
+  evaluateClientTaxPeriodStatus,
+  getClosureOutcomeLabel,
+  ResolvedCompanyDisposition,
+  resolveClientSuspensionProfile,
+} from './utils/taxSuspensionTracker';
 import { Sidebar } from './components/Sidebar';
 import type { DeadlineFilterValue } from './components/JobsView';
 import type { SuspensionStatsStatusFilter } from './components/SuspensionStatsView';
 import type { AccountingClientsTab } from './components/AccountingClientsView';
+import type { CompanyClosureModalTarget } from './components/CompanyClosureModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { ToastContainer } from './components/ToastContainer';
 import { LoginScreen } from './components/LoginScreen';
@@ -216,6 +231,11 @@ const SuspensionModal = lazy(() =>
 const AccountingClientModal = lazy(() =>
   import('./components/AccountingClientModal').then((m) => ({
     default: m.AccountingClientModal,
+  }))
+);
+const CompanyClosureModal = lazy(() =>
+  import('./components/CompanyClosureModal').then((m) => ({
+    default: m.CompanyClosureModal,
   }))
 );
 const AppearanceSettingsDrawer = lazy(() =>
@@ -314,6 +334,7 @@ export default function App() {
   const [accountingClients, setAccountingClients] = useState<AccountingClient[]>([]);
   const [accountingTaxFilings, setAccountingTaxFilings] = useState<AccountingTaxFiling[]>([]);
   const [accountingDebts, setAccountingDebts] = useState<AccountingDebt[]>([]);
+  const [companyClosures, setCompanyClosures] = useState<CompanyClosureRecord[]>([]);
   const [bankTransactions, setBankTransactions] = useState<BankTransaction[]>([]);
   const [bankTransactionsLoaded, setBankTransactionsLoaded] = useState(false);
   const [bankWebhookBridgeUrl, setBankWebhookBridgeUrl] = useState('');
@@ -354,6 +375,8 @@ export default function App() {
     'general' | 'token' | 'accounts'
   >('general');
   const [pendingTaxSearchTerm, setPendingTaxSearchTerm] = useState<string>('');
+  const [closureModalTarget, setClosureModalTarget] =
+    useState<CompanyClosureModalTarget | null>(null);
 
   const [appearanceDrawerOpen, setAppearanceDrawerOpen] = useState(false);
   const [localBackupModalOpen, setLocalBackupModalOpen] = useState(false);
@@ -609,6 +632,12 @@ export default function App() {
     const canReadAccTax = allowMod('accounting_tax');
     const canReadAccDebt = allowMod('accounting_debt') || allowMod('bank_transactions');
     const canReadBank = allowMod('bank_transactions');
+    const canReadClosures =
+      allowMod('suspension_stats') ||
+      allowMod('accounting_clients') ||
+      allowMod('accounting_tax') ||
+      allowMod('accounting_debt') ||
+      allowMod('dashboard');
 
     const unsubs: Array<() => void> = [];
     let jobsReady = !canReadJobs;
@@ -634,6 +663,7 @@ export default function App() {
     if (!canReadAccClients) setAccountingClients([]);
     if (!canReadAccTax) setAccountingTaxFilings([]);
     if (!canReadAccDebt) setAccountingDebts([]);
+    if (!canReadClosures) setCompanyClosures([]);
     if (!canReadBank) {
       setBankWebhookBridgeUrl('');
       setBankTransactions([]);
@@ -936,6 +966,8 @@ export default function App() {
             tam_ngung_tu: data.tam_ngung_tu || '',
             tam_ngung_den: data.tam_ngung_den || '',
             ngay_hoat_dong_lai: data.ngay_hoat_dong_lai || '',
+            ngay_giai_the: data.ngay_giai_the || '',
+            ly_do_ngung: data.ly_do_ngung || '',
             ky_ke_khai: (data.ky_ke_khai === 'Tháng'
               ? 'Tháng'
               : 'Quý') as AccountingFilingCycle,
@@ -1118,6 +1150,39 @@ export default function App() {
       }
     ) : () => {};
 
+    const companyClosuresQuery = query(
+      collection(db, 'companyClosures'),
+      orderBy('updatedAt', 'desc'),
+      limit(500)
+    );
+    const unsubCompanyClosures = canReadClosures ? onSnapshot(
+      companyClosuresQuery,
+      (snapshot) => {
+        const list: CompanyClosureRecord[] = snapshot.docs.map((d) => {
+          const data = d.data();
+          const outcome: CompanyClosureOutcome =
+            data.outcome === 'da_giai_the' || data.outcome === 'bo_luon'
+              ? data.outcome
+              : 'dang_giai_the';
+          return {
+            docId: d.id,
+            mst: data.mst || '',
+            ten_cty: data.ten_cty || '',
+            outcome,
+            effectiveDate: data.effectiveDate || '',
+            note: data.note || '',
+            updatedByEmail: data.updatedByEmail || '',
+            updatedByName: data.updatedByName || '',
+            updatedAtMs: tsToMs(data.updatedAt),
+          };
+        });
+        setCompanyClosures(list);
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'companyClosures');
+      }
+    ) : () => {};
+
     unsubs.push(
       unsubJobs,
       unsubSusp,
@@ -1130,7 +1195,8 @@ export default function App() {
       unsubAccountingClients,
       unsubAccountingTax,
       unsubAccountingDebts,
-      unsubBankTransactions
+      unsubBankTransactions,
+      unsubCompanyClosures
     );
 
     return () => {
@@ -1466,32 +1532,53 @@ export default function App() {
     [jobs]
   );
 
+  const companyDispositionMap = useMemo(
+    () => buildCompanyDispositionMap(jobs, accountingClients, companyClosures),
+    [jobs, accountingClients, companyClosures]
+  );
+
   const suspensionStatsOverview = useMemo(() => {
     const summaries = buildSuspensionCompanySummaries(
       extractSuspensionJobs(jobs),
       suspensionWarningDays
     );
+    const activeSummaries = summaries.filter((g) => {
+      const nm = g.mst ? normalizeMst(g.mst) : '';
+      return !(nm && companyDispositionMap.get(nm)?.stopsSuspensionAlerts);
+    });
     return {
-      mstCount: summaries.length,
-      alertsCount: summaries.filter((g) => g.expiryAlert.needsContact).length,
+      mstCount: activeSummaries.length,
+      alertsCount: activeSummaries.filter((g) => g.expiryAlert.needsContact).length,
     };
-  }, [jobs, suspensionWarningDays]);
+  }, [jobs, suspensionWarningDays, companyDispositionMap]);
 
   const accountingSidebarOverview = useMemo(() => {
     const tokenAlertsCount = accountingClients.filter(
       (c) => computeTokenExpiryAlert(c.token_ngay_het_han, tokenWarningDays).needsAttention
     ).length;
 
-    const currentQuarterKey = getDefaultTaxPeriod('quarter').periodKey;
+    const currentQuarter = getDefaultTaxPeriod('quarter');
     const filingsByClient = new Map<string, AccountingTaxFiling>();
     accountingTaxFilings.forEach((f) => {
-      if (f.periodKey === currentQuarterKey) {
+      if (f.periodKey === currentQuarter.periodKey) {
         filingsByClient.set(f.clientId, f);
       }
     });
+    const linkedSuspMap = buildLinkedSuspensionMap(jobs, suspensionWarningDays);
     const coreQuarterCodes = ['GTGT', 'TNCN', 'TNDN'];
     const taxPendingCount = accountingClients.filter((c) => {
-      if (c.trang_thai !== 'Đang phục vụ' || !c.docId) return false;
+      if (!c.docId) return false;
+      const nm = normalizeMst(c.mst);
+      const taxEval = evaluateClientTaxPeriodStatus(
+        c,
+        nm ? linkedSuspMap.get(nm) || null : null,
+        'quarter',
+        currentQuarter.year,
+        currentQuarter.periodNumber,
+        suspensionWarningDays,
+        nm ? companyDispositionMap.get(nm) || null : null
+      );
+      if (!taxEval.mustFile) return false;
       const filing = filingsByClient.get(c.docId);
       if (!filing) return true;
       const byCode = new Map(filing.items.map((it) => [it.code, it]));
@@ -1513,7 +1600,15 @@ export default function App() {
       taxPendingCount,
       debtCount,
     };
-  }, [accountingClients, accountingTaxFilings, accountingDebts, jobs, tokenWarningDays]);
+  }, [
+    accountingClients,
+    accountingTaxFilings,
+    accountingDebts,
+    jobs,
+    tokenWarningDays,
+    suspensionWarningDays,
+    companyDispositionMap,
+  ]);
 
   const bankPendingCount = useMemo(
     () => bankTransactions.filter((t) => t.status === 'pending').length,
@@ -2303,10 +2398,130 @@ export default function App() {
   };
 
   const handleQuickAddClientFromSuspension = (summary: SuspensionCompanySummary) => {
+    const nm = normalizeMst(summary.mst);
+    const disp = nm ? companyDispositionMap.get(nm) || null : null;
     setEditingAccountingClient(null);
-    setAccountingClientPrefillDraft(buildAccountingClientPrefillFromSuspension(summary));
+    setAccountingClientPrefillDraft(buildAccountingClientPrefillFromSuspension(summary, disp));
     setAccountingClientModalTab('general');
     setAccountingClientModalOpen(true);
+  };
+
+  const handleOpenCompanyClosureModal = (input: {
+    mst: string;
+    ten_cty: string;
+    existingClient?: AccountingClient | null;
+    currentDisposition?: ResolvedCompanyDisposition | null;
+    initialOutcome?: CompanyClosureOutcome;
+  }) => {
+    const nm = normalizeMst(input.mst);
+    const matchedClient =
+      input.existingClient ||
+      (nm ? accountingClients.find((c) => normalizeMst(c.mst) === nm) || null : null);
+    const matchedClosure = nm
+      ? companyClosures.find((c) => normalizeMst(c.mst) === nm) || null
+      : null;
+    const matchedDisp =
+      input.currentDisposition ?? (nm ? companyDispositionMap.get(nm) || null : null);
+    setClosureModalTarget({
+      mst: input.mst,
+      ten_cty: input.ten_cty || matchedClient?.ten_cty || '',
+      existingClient: matchedClient,
+      existingClosure: matchedClosure,
+      currentDisposition: matchedDisp,
+      initialOutcome: input.initialOutcome,
+    });
+  };
+
+  const handleSaveCompanyClosure = async (payload: {
+    mst: string;
+    ten_cty: string;
+    outcome: CompanyClosureOutcome;
+    effectiveDate: string;
+    note: string;
+    existingClient?: AccountingClient | null;
+  }) => {
+    if (!user) return;
+    const nm = normalizeMst(payload.mst);
+    const outcomeLabel = getClosureOutcomeLabel(payload.outcome);
+    await upsertCompanyClosureDoc(user, {
+      mst: payload.mst,
+      ten_cty: payload.ten_cty,
+      outcome: payload.outcome,
+      effectiveDate: payload.effectiveDate,
+      note: payload.note,
+    });
+
+    const targetClient =
+      payload.existingClient ||
+      (nm ? accountingClients.find((c) => normalizeMst(c.mst) === nm) || null : null);
+
+    if (targetClient?.docId) {
+      await quickUpdateClientSuspensionStatusDoc(
+        user,
+        targetClient,
+        {
+          trang_thai: closureOutcomeToClientStatus(payload.outcome),
+          ngay_giai_the: payload.effectiveDate,
+          ly_do_ngung: payload.note,
+        },
+        `Cập nhật trạng thái doanh nghiệp → ${outcomeLabel}${
+          payload.note ? ` (${payload.note})` : ''
+        }`
+      );
+    }
+
+    pushToast(
+      `Đã ghi nhận "${outcomeLabel}"`,
+      'success',
+      `MST ${payload.mst} · ${payload.ten_cty}`
+    );
+  };
+
+  const handleRestoreCompanyTracking = async (mst: string, ten_cty: string) => {
+    if (!user) return;
+    const nm = normalizeMst(mst);
+    const existingClosure = nm
+      ? companyClosures.find((c) => normalizeMst(c.mst) === nm) || null
+      : null;
+    if (existingClosure?.docId) {
+      await deleteCompanyClosureDoc(user, existingClosure);
+    }
+
+    const targetClient = nm
+      ? accountingClients.find((c) => normalizeMst(c.mst) === nm) || null
+      : null;
+    if (
+      targetClient?.docId &&
+      (targetClient.trang_thai === 'Đang giải thể' ||
+        targetClient.trang_thai === 'Đã giải thể' ||
+        targetClient.trang_thai === 'Bỏ luôn')
+    ) {
+      const linkedMap = buildLinkedSuspensionMap(jobs, suspensionWarningDays);
+      const prof = resolveClientSuspensionProfile(
+        targetClient,
+        linkedMap.get(nm) ?? null,
+        suspensionWarningDays
+      );
+      const restoredStatus: AccountingClientStatus = prof.isCurrentlySuspendedToday
+        ? 'Tạm dừng'
+        : 'Đang phục vụ';
+      await quickUpdateClientSuspensionStatusDoc(
+        user,
+        targetClient,
+        {
+          trang_thai: restoredStatus,
+          ngay_giai_the: '',
+          ly_do_ngung: '',
+        },
+        `Khôi phục theo dõi doanh nghiệp → ${restoredStatus}`
+      );
+    }
+
+    pushToast(
+      'Đã khôi phục theo dõi doanh nghiệp',
+      'success',
+      `MST ${mst}${ten_cty ? ` · ${ten_cty}` : ''}`
+    );
   };
 
   const handleQuickResumeAccountingClient = async (
@@ -3232,6 +3447,7 @@ export default function App() {
               jobs={jobs}
               suspensions={suspensions}
               accountingClients={accountingClients}
+              companyClosures={companyClosures}
               storageStats={firebaseStorageStats}
               isLoading={isLoadingData}
               warningDays={suspensionWarningDays}
@@ -3259,6 +3475,13 @@ export default function App() {
               }}
               onNavigateTaxTracking={handleNavigateTaxTracking}
               onQuickAddClientFromSuspension={handleQuickAddClientFromSuspension}
+              onOpenClosureModal={(summary, disp) =>
+                handleOpenCompanyClosureModal({
+                  mst: summary.mst,
+                  ten_cty: summary.ten_cty,
+                  currentDisposition: disp,
+                })
+              }
               onEditJob={(idx) => {
                 setDuplicatingJobIndex(null);
                 setRenewalJobDraft(null);
@@ -3342,6 +3565,7 @@ export default function App() {
             <SuspensionStatsView
               jobs={jobs}
               accountingClients={accountingClients}
+              companyClosures={companyClosures}
               isLoading={isLoadingData}
               warningDays={suspensionWarningDays}
               onChangeWarningDays={handleChangeSuspensionWarningDays}
@@ -3358,6 +3582,14 @@ export default function App() {
               onViewTaxTracking={
                 canAccessView('accounting_tax') ? handleNavigateTaxTracking : undefined
               }
+              onOpenClosureModal={(summary, disp) =>
+                handleOpenCompanyClosureModal({
+                  mst: summary.mst,
+                  ten_cty: summary.ten_cty,
+                  currentDisposition: disp,
+                })
+              }
+              onRestoreCompany={handleRestoreCompanyTracking}
               onNavigateJobs={() => setActiveView('jobs')}
               onNotify={pushToast}
             />
@@ -3413,6 +3645,7 @@ export default function App() {
             <AccountingClientsView
               clients={accountingClients}
               jobs={jobs}
+              companyClosures={companyClosures}
               isLoading={isLoadingData}
               tokenWarningDays={tokenWarningDays}
               onChangeTokenWarningDays={handleChangeTokenWarningDays}
@@ -3437,6 +3670,13 @@ export default function App() {
               onQuickUpdateTokenDevice={handleQuickUpdateTokenDevice}
               onQuickUpdateDriveLink={handleQuickUpdateClientDriveLink}
               onQuickResumeClient={handleQuickResumeAccountingClient}
+              onOpenClosureModal={(client) =>
+                handleOpenCompanyClosureModal({
+                  mst: client.mst,
+                  ten_cty: client.ten_cty,
+                  existingClient: client,
+                })
+              }
               driveAccessToken={driveAccessToken}
               driveAccountEmail={driveAccountEmail}
               isConnectingDrive={isConnectingDrive}
@@ -3453,6 +3693,7 @@ export default function App() {
               clients={accountingClients}
               filings={accountingTaxFilings}
               jobs={jobs}
+              companyClosures={companyClosures}
               isLoading={isLoadingData}
               tokenWarningDays={tokenWarningDays}
               suspensionWarningDays={suspensionWarningDays}
@@ -3471,6 +3712,7 @@ export default function App() {
                     }
                   : undefined
               }
+              onOpenClosureModal={(target) => handleOpenCompanyClosureModal(target)}
               onNavigateTokens={() => {
                 setPendingAccountingClientsTab('tokens');
                 setActiveView('accounting_clients');
@@ -3484,6 +3726,7 @@ export default function App() {
               clients={accountingClients}
               debts={accountingDebts}
               jobs={jobs}
+              companyClosures={companyClosures}
               isLoading={isLoadingData}
               onGenerateBatch={handleGenerateAccountingDebtsBatch}
               onSaveDebt={handleSaveAccountingDebt}
@@ -3632,6 +3875,18 @@ export default function App() {
               setAccountingClientPrefillDraft(null);
             }}
             onSave={handleSaveAccountingClient}
+          />
+        )}
+
+        {closureModalTarget && (
+          <CompanyClosureModal
+            isOpen={Boolean(closureModalTarget)}
+            target={closureModalTarget}
+            onClose={() => setClosureModalTarget(null)}
+            onSave={handleSaveCompanyClosure}
+            onRestore={async (target) => {
+              await handleRestoreCompanyTracking(target.mst, target.ten_cty);
+            }}
           />
         )}
 

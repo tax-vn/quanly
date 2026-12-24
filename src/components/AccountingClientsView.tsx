@@ -19,6 +19,7 @@ import {
   Eye,
   EyeOff,
   FileSpreadsheet,
+  FileX2,
   FolderOpen,
   Globe,
   KeyRound,
@@ -38,6 +39,7 @@ import {
   AccountingClient,
   AccountingWebAccount,
   AccountingWebAccountGroup,
+  CompanyClosureRecord,
   JobRecord,
   ToastItem,
   TOKEN_HOLDER_OPTIONS,
@@ -67,6 +69,7 @@ import {
 } from '../utils/formatters';
 import {
   addDaysLocal,
+  buildCompanyDispositionMap,
   buildLinkedSuspensionMap,
   dateToIso,
   formatClientSuspensionSummaryLine,
@@ -82,6 +85,7 @@ type SortDirection = 'asc' | 'desc';
 interface AccountingClientsViewProps {
   clients: AccountingClient[];
   jobs?: JobRecord[];
+  companyClosures?: CompanyClosureRecord[];
   isLoading: boolean;
   tokenWarningDays: TokenWarningDays;
   onChangeTokenWarningDays: (days: TokenWarningDays) => void;
@@ -117,6 +121,7 @@ interface AccountingClientsViewProps {
   ) => Promise<void>;
   onQuickUpdateDriveLink: (client: AccountingClient, driveLink: string) => Promise<void>;
   onQuickResumeClient?: (client: AccountingClient, resumeDateIso: string) => Promise<void>;
+  onOpenClosureModal?: (client: AccountingClient) => void;
   onImportExcel: (
     result: ExcelImportParseResult,
     mergeMode: 'merge' | 'replace'
@@ -141,6 +146,7 @@ interface FlattenedAccountRow {
 export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   clients,
   jobs = [],
+  companyClosures = [],
   isLoading,
   tokenWarningDays,
   onChangeTokenWarningDays,
@@ -155,6 +161,7 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   onQuickUpdateTokenDevice,
   onQuickUpdateDriveLink,
   onQuickResumeClient,
+  onOpenClosureModal,
   onImportExcel,
   driveAccessToken,
   driveAccountEmail,
@@ -169,6 +176,10 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
   const linkedSuspensionMap = useMemo(
     () => (jobs.length > 0 ? buildLinkedSuspensionMap(jobs) : new Map()),
     [jobs]
+  );
+  const dispositionMap = useMemo(
+    () => buildCompanyDispositionMap(jobs, clients, companyClosures),
+    [jobs, clients, companyClosures]
   );
   const [searchTerm, setSearchTerm] = useState('');
   const deferredSearchTerm = useDeferredValue(searchTerm);
@@ -2120,6 +2131,10 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                     ? 'text-[#16A34A]'
                                     : client.trang_thai === 'Tạm dừng'
                                     ? 'text-[#D97706]'
+                                    : client.trang_thai === 'Đang giải thể'
+                                    ? 'text-[#4338CA]'
+                                    : client.trang_thai === 'Bỏ luôn'
+                                    ? 'text-[#9F1239]'
                                     : 'text-[#64748B]'
                                 }`}
                               >
@@ -2145,8 +2160,10 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                 {client.ghi_chu ? ` · ${client.ghi_chu}` : ''}
                               </div>
                               {(() => {
-                                const linked = linkedSuspensionMap.get(normalizeMst(client.mst)) || null;
-                                const suspLine = formatClientSuspensionSummaryLine(client, linked);
+                                const nm = normalizeMst(client.mst);
+                                const linked = linkedSuspensionMap.get(nm) || null;
+                                const disp = dispositionMap.get(nm) || null;
+                                const suspLine = formatClientSuspensionSummaryLine(client, linked, disp);
                                 if (!suspLine.hasSuspensionInfo) return null;
                                 const toneClass =
                                   suspLine.tone === 'rose'
@@ -2155,6 +2172,8 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                     ? 'text-[#D97706]'
                                     : suspLine.tone === 'emerald'
                                     ? 'text-[#16A34A]'
+                                    : suspLine.tone === 'indigo'
+                                    ? 'text-[#4338CA]'
                                     : 'text-[#64748B]';
                                 return (
                                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px]">
@@ -2312,6 +2331,17 @@ export const AccountingClientsView: React.FC<AccountingClientsViewProps> = ({
                                 >
                                   Token
                                 </button>
+                                {onOpenClosureModal && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onOpenClosureModal(client)}
+                                    title="Đóng hồ sơ / Giải thể / Bỏ luôn"
+                                    aria-label="Đóng hồ sơ / Giải thể / Bỏ luôn"
+                                    className="p-1.5 text-[#64748B] hover:text-[#4338CA] hover:bg-[#EEF2FF] rounded-md transition-colors"
+                                  >
+                                    <FileX2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
                                 <button
                                   type="button"
                                   onClick={() => onEdit(client, 'general')}

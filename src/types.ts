@@ -82,13 +82,36 @@ export interface SuspensionRecord {
 }
 
 // --- ACCOUNTING SERVICES CHANNEL TYPES ---
-export type AccountingClientStatus = 'Đang phục vụ' | 'Tạm dừng' | 'Ngừng dịch vụ';
+export type AccountingClientStatus =
+  | 'Đang phục vụ'
+  | 'Tạm dừng'
+  | 'Đang giải thể'
+  | 'Đã giải thể'
+  | 'Bỏ luôn'
+  | 'Ngừng dịch vụ';
 
 export const ACCOUNTING_CLIENT_STATUS_OPTIONS: AccountingClientStatus[] = [
   'Đang phục vụ',
   'Tạm dừng',
+  'Đang giải thể',
+  'Đã giải thể',
+  'Bỏ luôn',
   'Ngừng dịch vụ',
 ];
+
+export type CompanyClosureOutcome = 'dang_giai_the' | 'da_giai_the' | 'bo_luon';
+
+export interface CompanyClosureRecord {
+  docId?: string;
+  mst: string;
+  ten_cty: string;
+  outcome: CompanyClosureOutcome;
+  effectiveDate: string;
+  note: string;
+  updatedByEmail?: string;
+  updatedByName?: string;
+  updatedAtMs?: number;
+}
 
 export type AccountingFilingCycle = 'Tháng' | 'Quý';
 
@@ -142,10 +165,12 @@ export interface AccountingClient {
   nhan_vien: string;
   trang_thai: AccountingClientStatus;
   ngay_bat_dau: string;
-  // Manual/linked suspension & resumption date tracking for tax filing compliance
+  // Manual/linked suspension, resumption & dissolution/abandonment tracking
   tam_ngung_tu?: string;
   tam_ngung_den?: string;
   ngay_hoat_dong_lai?: string;
+  ngay_giai_the?: string;
+  ly_do_ngung?: string;
   ky_ke_khai: AccountingFilingCycle;
   chu_ky_phi: AccountingFilingCycle;
   phi_dich_vu: number;

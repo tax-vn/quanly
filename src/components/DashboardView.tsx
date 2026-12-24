@@ -10,6 +10,7 @@ import {
   Clock,
   Cloud,
   FileCheck2,
+  FileX2,
   HardDrive,
   KeyRound,
   MessageSquareText,
@@ -27,6 +28,7 @@ import {
 } from 'recharts';
 import {
   AccountingClient,
+  CompanyClosureRecord,
   JobDebtInfo,
   JobRecord,
   SuspensionRecord,
@@ -62,8 +64,10 @@ import {
   SuspensionWarningDays,
 } from '../utils/suspensionStats';
 import {
+  buildCompanyDispositionMap,
   buildLinkedSuspensionMap,
   findUnlistedSuspensionTaxAlerts,
+  ResolvedCompanyDisposition,
   resolveClientSuspensionProfile,
 } from '../utils/taxSuspensionTracker';
 import { SuspensionStatsStatusFilter } from './SuspensionStatsView';
@@ -72,6 +76,7 @@ interface DashboardViewProps {
   jobs: JobRecord[];
   suspensions: SuspensionRecord[];
   accountingClients: AccountingClient[];
+  companyClosures?: CompanyClosureRecord[];
   storageStats: FirebaseStorageSummary;
   isLoading: boolean;
   warningDays: SuspensionWarningDays;
@@ -85,6 +90,10 @@ interface DashboardViewProps {
   onNavigateTokenAlerts: () => void;
   onNavigateTaxTracking?: (mst?: string) => void;
   onQuickAddClientFromSuspension?: (summary: SuspensionCompanySummary) => void;
+  onOpenClosureModal?: (
+    summary: SuspensionCompanySummary,
+    disposition: ResolvedCompanyDisposition | null
+  ) => void;
   onEditJob: (index: number) => void;
   onMarkJobDone: (index: number) => void;
   onOpenDebtPayment: (index: number) => void;
@@ -98,6 +107,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   jobs,
   suspensions,
   accountingClients,
+  companyClosures = [],
   storageStats,
   isLoading,
   warningDays,
@@ -111,6 +121,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   onNavigateTokenAlerts,
   onNavigateTaxTracking,
   onQuickAddClientFromSuspension,
+  onOpenClosureModal,
   onEditJob,
   onMarkJobDone,
   onOpenDebtPayment,
@@ -125,6 +136,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   );
   const [copiedReminderKey, setCopiedReminderKey] = useState<string | null>(null);
 
+  const dispositionMap = useMemo(
+    () => buildCompanyDispositionMap(jobs, accountingClients, companyClosures),
+    [jobs, accountingClients, companyClosures]
+  );
+
   const suspensionExpiryStats = useMemo(() => {
     const summaries = buildSuspensionCompanySummaries(
       extractSuspensionJobs(jobs),
@@ -132,7 +148,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     );
     const expiringSoon: SuspensionCompanySummary[] = [];
     const expired: SuspensionCompanySummary[] = [];
+    let closedCount = 0;
+    let activeTotal = 0;
     for (const group of summaries) {
+      const disp = group.mst ? dispositionMap.get(normalizeMst(group.mst)) || null : null;
+      if (disp?.stopsSuspensionAlerts) {
+        closedCount += 1;
+        continue;
+      }
+      activeTotal += 1;
       if (group.expiryAlert.level === 'expiring_soon') expiringSoon.push(group);
       else if (group.expiryAlert.level === 'expired') expired.push(group);
     }
@@ -147,12 +171,13 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         (b.expiryAlert.daysUntilEnd ?? -99999) - (a.expiryAlert.daysUntilEnd ?? -99999)
     );
     return {
-      totalCompanies: summaries.length,
+      totalCompanies: activeTotal,
+      closedCount,
       expiringSoonCount: expiringSoon.length,
       expiredCount: expired.length,
       items: [...expiringSoon, ...expired],
     };
-  }, [jobs, warningDays]);
+  }, [jobs, warningDays, dispositionMap]);
 
   const taxSuspensionWatch = useMemo(() => {
     const clientMstSet = new Set(
@@ -161,15 +186,25 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
     const unlistedAlerts = findUnlistedSuspensionTaxAlerts(
       jobs,
       accountingClients,
-      warningDays
+      warningDays,
+      companyClosures
     );
     const linkedMap = buildLinkedSuspensionMap(jobs, warningDays);
     let stalePausedCount = 0;
     for (const client of accountingClients) {
-      if (client.trang_thai === 'Ngừng dịch vụ') continue;
+      if (
+        client.trang_thai === 'Ngừng dịch vụ' ||
+        client.trang_thai === 'Đang giải thể' ||
+        client.trang_thai === 'Đã giải thể' ||
+        client.trang_thai === 'Bỏ luôn'
+      ) {
+        continue;
+      }
+      const nm = normalizeMst(client.mst);
+      if (nm && dispositionMap.get(nm)?.stopsSuspensionAlerts) continue;
       const profile = resolveClientSuspensionProfile(
         client,
-        linkedMap.get(normalizeMst(client.mst)) ?? null,
+        linkedMap.get(nm) ?? null,
         warningDays
       );
       if (profile.needsStatusSyncToActive) stalePausedCount += 1;
@@ -180,7 +215,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
       stalePausedCount,
       totalNeedAttention: unlistedAlerts.length + stalePausedCount,
     };
-  }, [jobs, accountingClients, warningDays]);
+  }, [jobs, accountingClients, warningDays, companyClosures, dispositionMap]);
 
   const handleCopySuspensionReminder = (group: SuspensionCompanySummary, key: string) => {
     const msg = buildCustomerReminderMessage(group);
@@ -842,9 +877,37 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                     <span className="font-medium text-[#DC2626] tabular-nums">
                       {suspensionExpiryStats.expiredCount} đã quá hạn tạm ngưng
                     </span>
+                    {suspensionExpiryStats.closedCount > 0 && (
+                      <>
+                        <span className="mx-1.5 text-[#CBD5E1]">·</span>
+                        <button
+                          type="button"
+                          onClick={() => onNavigateSuspensionAlerts('closed')}
+                          className="font-medium text-[#4338CA] hover:underline tabular-nums"
+                        >
+                          {suspensionExpiryStats.closedCount} DN giải thể / bỏ luôn (đã tắt cảnh báo)
+                        </button>
+                      </>
+                    )}
                   </>
                 ) : (
-                  `Không có doanh nghiệp nào sắp hết hạn trong ${warningDays} ngày tới hoặc đang quá hạn tạm ngưng.`
+                  <>
+                    <span>
+                      Không có doanh nghiệp nào sắp hết hạn trong {warningDays} ngày tới hoặc đang quá hạn tạm ngưng.
+                    </span>
+                    {suspensionExpiryStats.closedCount > 0 && (
+                      <>
+                        <span className="mx-1.5 text-[#CBD5E1]">·</span>
+                        <button
+                          type="button"
+                          onClick={() => onNavigateSuspensionAlerts('closed')}
+                          className="font-medium text-[#4338CA] hover:underline tabular-nums"
+                        >
+                          {suspensionExpiryStats.closedCount} DN giải thể / bỏ luôn
+                        </button>
+                      </>
+                    )}
+                  </>
                 )}
               </p>
             </div>
@@ -1062,6 +1125,22 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                               <CalendarPlus className="w-3.5 h-3.5 shrink-0" />
                               <span>Tạo gia hạn</span>
                             </button>
+                            {onOpenClosureModal && group.mst && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onOpenClosureModal(
+                                    group,
+                                    dispositionMap.get(normalizeMst(group.mst)) || null
+                                  )
+                                }
+                                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-[#475569] bg-white hover:bg-[#EEF2FF] hover:text-[#4338CA] border border-[#E2E8F0] rounded-md transition-colors whitespace-nowrap shrink-0"
+                                title="Đánh dấu Đang giải thể / Đã giải thể / Bỏ luôn để tắt cảnh báo"
+                              >
+                                <FileX2 className="w-3.5 h-3.5 shrink-0" />
+                                <span>Đóng HS</span>
+                              </button>
+                            )}
                           </div>
                         </td>
                       </tr>
