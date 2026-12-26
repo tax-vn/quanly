@@ -2439,17 +2439,25 @@ export default function App() {
     effectiveDate: string;
     note: string;
     existingClient?: AccountingClient | null;
+    existingClosure?: CompanyClosureRecord | null;
   }) => {
     if (!user) return;
     const nm = normalizeMst(payload.mst);
     const outcomeLabel = getClosureOutcomeLabel(payload.outcome);
-    await upsertCompanyClosureDoc(user, {
-      mst: payload.mst,
-      ten_cty: payload.ten_cty,
-      outcome: payload.outcome,
-      effectiveDate: payload.effectiveDate,
-      note: payload.note,
-    });
+    const existingClosure =
+      payload.existingClosure ||
+      (nm ? companyClosures.find((c) => normalizeMst(c.mst) === nm) || null : null);
+    await upsertCompanyClosureDoc(
+      user,
+      {
+        mst: payload.mst,
+        ten_cty: payload.ten_cty,
+        outcome: payload.outcome,
+        effectiveDate: payload.effectiveDate,
+        note: payload.note,
+      },
+      existingClosure
+    );
 
     const targetClient =
       payload.existingClient ||

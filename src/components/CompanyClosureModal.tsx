@@ -38,8 +38,28 @@ interface CompanyClosureModalProps {
     effectiveDate: string;
     note: string;
     existingClient?: AccountingClient | null;
+    existingClosure?: CompanyClosureRecord | null;
   }) => Promise<void>;
   onRestore?: (target: CompanyClosureModalTarget) => Promise<void>;
+}
+
+function formatClosureModalError(err: unknown, fallback: string): string {
+  if (!(err instanceof Error) || !err.message) return fallback;
+  const raw = err.message.trim();
+  if (raw.startsWith('{') && raw.includes('"error"')) {
+    try {
+      const parsed = JSON.parse(raw) as { error?: string };
+      if (parsed?.error) {
+        if (/permission/i.test(parsed.error)) {
+          return 'Không đủ quyền lưu thay đổi này hoặc dữ liệu bị từ chối bởi hệ thống. Vui lòng thử lại hoặc liên hệ Quản trị viên.';
+        }
+        return parsed.error;
+      }
+    } catch {
+      // Fallback below
+    }
+  }
+  return raw;
 }
 
 const OUTCOME_OPTIONS: Array<{
@@ -144,13 +164,15 @@ export const CompanyClosureModal: React.FC<CompanyClosureModalProps> = ({
         effectiveDate: effectiveDate.trim(),
         note: note.trim(),
         existingClient: target.existingClient,
+        existingClosure: target.existingClosure,
       });
       onClose();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Không thể lưu trạng thái doanh nghiệp. Vui lòng thử lại.'
+        formatClosureModalError(
+          err,
+          'Không thể lưu trạng thái doanh nghiệp. Vui lòng thử lại.'
+        )
       );
     } finally {
       setIsSaving(false);
@@ -166,9 +188,10 @@ export const CompanyClosureModal: React.FC<CompanyClosureModalProps> = ({
       onClose();
     } catch (err) {
       setErrorMsg(
-        err instanceof Error
-          ? err.message
-          : 'Không thể khôi phục theo dõi. Vui lòng thử lại.'
+        formatClosureModalError(
+          err,
+          'Không thể khôi phục theo dõi. Vui lòng thử lại.'
+        )
       );
     } finally {
       setIsRestoring(false);
@@ -212,7 +235,7 @@ export const CompanyClosureModal: React.FC<CompanyClosureModalProps> = ({
         <form onSubmit={handleSubmit} className="flex-1 overflow-y-auto flex flex-col">
           <div className="p-5 space-y-4 flex-1">
             {errorMsg && (
-              <div className="px-3.5 py-2.5 text-xs font-medium text-[#DC2626] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg">
+              <div className="px-3.5 py-2.5 text-xs font-medium text-[#DC2626] bg-[#FFF1F2] border border-[#FECDD3] rounded-lg break-words overflow-hidden">
                 {errorMsg}
               </div>
             )}

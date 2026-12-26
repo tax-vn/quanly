@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   serverTimestamp,
   setDoc,
   updateDoc,
@@ -1504,9 +1505,20 @@ export async function upsertCompanyClosureDoc(
       ? 'Đã giải thể'
       : 'Bỏ luôn';
 
+  const docRef = doc(db, 'companyClosures', docId);
+  let isExisting = Boolean(existingClosure?.docId);
+  if (!isExisting) {
+    try {
+      const snap = await getDoc(docRef);
+      isExisting = snap.exists();
+    } catch {
+      // Proceed with create path if lookup fails; write handler surfaces any rule error.
+    }
+  }
+
   try {
-    if (existingClosure?.docId) {
-      await updateDoc(doc(db, 'companyClosures', docId), {
+    if (isExisting) {
+      await updateDoc(docRef, {
         mst: cleanMst,
         ten_cty: cleanCompany,
         outcome,
@@ -1518,7 +1530,7 @@ export async function upsertCompanyClosureDoc(
         updatedAt: serverTimestamp(),
       });
     } else {
-      await setDoc(doc(db, 'companyClosures', docId), {
+      await setDoc(docRef, {
         mst: cleanMst,
         ten_cty: cleanCompany,
         outcome,
@@ -1535,13 +1547,13 @@ export async function upsertCompanyClosureDoc(
   } catch (error) {
     handleFirestoreError(
       error,
-      existingClosure?.docId ? OperationType.UPDATE : OperationType.CREATE,
+      isExisting ? OperationType.UPDATE : OperationType.CREATE,
       path
     );
   }
 
   await writeAuditLog(user, {
-    action: existingClosure?.docId ? 'update' : 'create',
+    action: isExisting ? 'update' : 'create',
     module: 'accounting',
     mst: cleanMst,
     ten_cty: cleanCompany,
